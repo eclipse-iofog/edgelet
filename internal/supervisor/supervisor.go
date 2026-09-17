@@ -31,6 +31,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/pkg/containerd"
 	"github.com/eclipse-iofog/edgelet/pkg/engine"
+	"github.com/eclipse-iofog/edgelet/pkg/engine/admission"
 )
 
 const (
@@ -423,6 +424,24 @@ func (s *Supervisor) wireContainerEngine(eng engine.ContainerEngine) error {
 	defer s.engineWireMu.Unlock()
 	if s.containerEngine != nil {
 		return nil
+	}
+	// Signature admission. Applied here rather than at
+	// engine construction so every path that wires an engine -- including the
+	// docker/podman recovery path -- is covered, while the caller's own `eng`
+	// stays unwrapped for its healthcheck.HealthcheckEngine type assertion.
+	admissionCfg, err := admission.ConfigFromEnv()
+	if err != nil {
+		// Fail closed: an operator asked for enforcement and it cannot be honored.
+		logging.LogError(moduleName, "Signature admission misconfigured; refusing to start the process manager", err)
+		return fmt.Errorf("signature admission: %w", err)
+	}
+	eng, err = admission.Wrap(eng, admissionCfg)
+	if err != nil {
+		logging.LogError(moduleName, "Signature admission failed to initialize; refusing to start the process manager", err)
+		return fmt.Errorf("signature admission: %w", err)
+	}
+	if admissionCfg != nil {
+		logging.LogInfo(moduleName, fmt.Sprintf("Signature admission enforced (scope=%s, trusted keys=%d)", admissionCfg.Scope, len(admissionCfg.Keys)))
 	}
 	if err := s.processManager.Start(eng, s.fieldAgent); err != nil {
 		return err
