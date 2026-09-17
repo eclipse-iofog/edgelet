@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -369,4 +370,45 @@ func createEd25519JWKBase64(t *testing.T) string {
 		t.Fatalf("failed to marshal jwk: %v", err)
 	}
 	return base64.StdEncoding.EncodeToString(raw)
+}
+
+// A backward wall-clock step leaves a version directory whose UnixNano name is
+// larger than anything written afterwards. Cleanup must keep what ..data points
+// at, or every later rewrite deletes the copy it just activated (lab e63.25).
+func TestCleanupOldVersions_KeepsActiveDataTargetAfterBackwardClockStep(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.GetInstance()
+	cfg.DiskDirectory = tmp
+	utils.SNAPCommon = tmp
+	utils.VarRun = filepath.Join(tmp, "run")
+
+	m := NewManager()
+	if err := m.WriteProjection("ms-1", "first", []byte("ca-1"), []byte(`{"kty":"OKP"}`)); err != nil {
+		t.Fatalf("first WriteProjection: %v", err)
+	}
+	dir := m.ProjectionDir("ms-1")
+
+	// As if written while the clock was a day ahead.
+	future := filepath.Join(dir, fmt.Sprintf("..%d", time.Now().Add(24*time.Hour).UnixNano()))
+	if err := os.MkdirAll(future, 0o755); err != nil {
+		t.Fatalf("seed future version dir: %v", err)
+	}
+
+	if err := m.WriteProjection("ms-1", "second", []byte("ca-2"), []byte(`{"kty":"OKP"}`)); err != nil {
+		t.Fatalf("second WriteProjection: %v", err)
+	}
+
+	token, err := os.ReadFile(filepath.Join(dir, "token"))
+	if err != nil {
+		t.Fatalf("token symlink must resolve after rewrite: %v", err)
+	}
+	if string(token) != "second" {
+		t.Fatalf("unexpected token contents: %q", string(token))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ca.crt")); err != nil {
+		t.Fatalf("ca.crt symlink must resolve after rewrite: %v", err)
+	}
+	if _, err := os.Stat(future); !os.IsNotExist(err) {
+		t.Fatalf("the stale future-dated version dir should have been removed, stat err=%v", err)
+	}
 }

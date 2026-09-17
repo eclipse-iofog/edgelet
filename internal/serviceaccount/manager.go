@@ -338,15 +338,28 @@ func (m *Manager) cleanupOldVersions(projectionDir string) {
 	if err != nil {
 		return
 	}
-	var latest string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, "..") && name != "..data" && name != "..data.tmp" {
-			if name > latest {
-				latest = name
+	// Keep the directory the active ..data symlink points at. Keeping the
+	// largest name instead breaks after a backward wall-clock step: the
+	// version directory is named from time.Now().UnixNano(), so a directory
+	// written before the step outranks the one just written, and every
+	// rewrite deletes the fresh copy it just activated, leaving ca.crt and
+	// token dangling until the clock catches up. Observed in the lab: a node
+	// whose clock had been moved 24 h forward and back lost its router to a
+	// crash loop 2 h later, on the next service-account rewrite.
+	latest := ""
+	if target, linkErr := os.Readlink(filepath.Join(projectionDir, "..data")); linkErr == nil {
+		latest = filepath.Base(target)
+	}
+	if latest == "" {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if strings.HasPrefix(name, "..") && name != "..data" && name != "..data.tmp" {
+				if name > latest {
+					latest = name
+				}
 			}
 		}
 	}

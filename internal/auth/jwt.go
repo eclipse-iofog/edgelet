@@ -34,6 +34,13 @@ const (
 	tokenUseEdgeGuard               = "edgeguard"
 	rotationLeadFractionDenominator = 5
 	maxRotationLeadWindow           = 2 * time.Minute
+	// A token issued further ahead than this is treated as unusable and
+	// rotated at once. Without it, a backward wall-clock step leaves a token
+	// whose nbf/iat lie in the future: the local API rejects it
+	// (signature_required), while the lifetime rule below sees plenty of time
+	// left before exp and never rotates, so `edgelet` CLI stays locked out for
+	// as long as the step was large (24 h, observed in the lab).
+	maxFutureIssuedSkew = 30 * time.Second
 )
 
 // JWTManager handles JWT token generation and validation
@@ -411,6 +418,9 @@ func TokenSHA256(token string) string {
 // rotate when remaining lifetime is <=20% of TTL, capped by a max lead window.
 func ShouldRotateByLifetime(iat, exp int64, now time.Time) bool {
 	if exp <= 0 {
+		return true
+	}
+	if iat > 0 && time.Unix(iat, 0).After(now.Add(maxFutureIssuedSkew)) {
 		return true
 	}
 	remaining := time.Unix(exp, 0).Sub(now)

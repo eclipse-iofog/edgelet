@@ -356,3 +356,20 @@ func TestEdgeGuardLinksRoundTrip(t *testing.T) {
 		t.Fatalf("links = %+v, want %+v", got, want)
 	}
 }
+
+// After a backward wall-clock step the stored token keeps an iat/nbf in the
+// future: the local API rejects it while exp is still far away, so the
+// lifetime rule alone would not rotate it for as long as the step (lab e63.23).
+func TestShouldRotateByLifetime_FutureIssuedTokenRotatesNow(t *testing.T) {
+	now := time.Now()
+	iatSec := now.Add(24 * time.Hour).Unix()
+	expSec := now.Add(24*time.Hour + 10*time.Minute).Unix()
+
+	if !ShouldRotateByLifetime(iatSec, expSec, now) {
+		t.Fatal("a token issued in the future must rotate immediately")
+	}
+	// Small skew between the agent and whatever issued the token is normal.
+	if ShouldRotateByLifetime(now.Add(5*time.Second).Unix(), now.Add(10*time.Minute).Unix(), now) {
+		t.Fatal("a few seconds of skew must not force rotation")
+	}
+}
