@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	mediaOCIIndex        = "application/vnd.oci.image.index.v1+json"
-	mediaOCIManifest     = "application/vnd.oci.image.manifest.v1+json"
-	mediaDockerManifest  = "application/vnd.docker.distribution.manifest.v2+json"
-	mediaDockerList      = "application/vnd.docker.distribution.manifest.list.v2+json"
-	maxManifestBytes     = 4 << 20
-	maxBundleBytes       = 1 << 20
+	mediaOCIIndex         = "application/vnd.oci.image.index.v1+json"
+	mediaOCIManifest      = "application/vnd.oci.image.manifest.v1+json"
+	mediaDockerManifest   = "application/vnd.docker.distribution.manifest.v2+json"
+	mediaDockerList       = "application/vnd.docker.distribution.manifest.list.v2+json"
+	maxManifestBytes      = 4 << 20
+	maxBundleBytes        = 1 << 20
 	maxReferrersToInspect = 32
 )
 

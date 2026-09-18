@@ -47,13 +47,88 @@ const (
 
 // Config is the fully resolved admission configuration.
 type Config struct {
-	Keys               []crypto.PublicKey
+	Keys []crypto.PublicKey
+	// KeySources are the files and directories Keys were read from. A
+	// directory is the interesting case: it is how the Controller delivers a
+	// publisher key set to a node, as a volume mount, and how it rotates one.
+	// The verifier re-reads these while it runs, so a rotation does not need a
+	// restart.
+	KeySources         []string
 	Scope              Scope
 	InsecureRegistries []string
 	CacheDir           string // empty disables the on-disk cache
 	Timeout            time.Duration
 	HTTPClient         *http.Client
 	Credentials        Credentials
+}
+
+// LoadKeys reads public keys from files and directories. A directory
+// contributes every *.pub, *.pem and *.crt file directly inside it, sorted by
+// name, and skips dot-prefixed entries: that is exactly the shape the
+// Controller materialises a secret volume mount in (the payload sits behind a
+// "..data" symlink, with the keys as plain names next to it).
+//
+// The returned stamp is a fingerprint of the key material, used to notice a
+// rotation.
+func LoadKeys(sources []string) ([]crypto.PublicKey, string, error) {
+	var keys []crypto.PublicKey
+	for _, src := range sources {
+		info, err := os.Stat(src)
+		if err != nil {
+			return nil, "", fmt.Errorf("read admission public key %s: %w", src, err)
+		}
+		if !info.IsDir() {
+			k, err := readKeyFile(src)
+			if err != nil {
+				return nil, "", err
+			}
+			keys = append(keys, k...)
+			continue
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return nil, "", fmt.Errorf("read admission public key directory %s: %w", src, err)
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			switch strings.ToLower(filepath.Ext(name)) {
+			case ".pub", ".pem", ".crt":
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			k, err := readKeyFile(filepath.Join(src, name))
+			if err != nil {
+				return nil, "", err
+			}
+			keys = append(keys, k...)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, "", nil
+	}
+	stamp, err := keysetFingerprint(keys)
+	if err != nil {
+		return nil, "", err
+	}
+	return keys, stamp, nil
+}
+
+func readKeyFile(path string) ([]crypto.PublicKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read admission public key %s: %w", path, err)
+	}
+	k, err := ParsePublicKeysPEM(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse admission public key %s: %w", path, err)
+	}
+	return k, nil
 }
 
 // Verifier checks cosign signatures for image digests and remembers digests it
@@ -65,9 +140,15 @@ type Verifier struct {
 	registry *registryClient
 	keysetID string
 
-	mu       sync.Mutex
-	verified map[string]bool // "host/repo@digest" -> verified under this keyset
+	mu        sync.Mutex
+	verified  map[string]bool // "host/repo@digest" -> verified under this keyset
+	nextCheck time.Time       // when to look at KeySources again
 }
+
+// keyReloadInterval bounds how often the key sources are re-read: often enough
+// that a rotation takes effect in seconds, rarely enough that it costs nothing
+// per container.
+const keyReloadInterval = 10 * time.Second
 
 // ConfigFromEnv reads admission configuration from the environment. It returns
 // (nil, nil) when admission is disabled, and an error when it is enabled but
@@ -83,17 +164,10 @@ func ConfigFromEnv() (*Config, error) {
 		return nil, fmt.Errorf("%s=%q: must be \"enforce\" or \"disabled\"", EnvMode, mode)
 	}
 
-	var keys []crypto.PublicKey
-	for _, p := range splitList(os.Getenv(EnvPublicKeys)) {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return nil, fmt.Errorf("read admission public key %s: %w", p, err)
-		}
-		k, err := ParsePublicKeysPEM(data)
-		if err != nil {
-			return nil, fmt.Errorf("parse admission public key %s: %w", p, err)
-		}
-		keys = append(keys, k...)
+	sources := splitList(os.Getenv(EnvPublicKeys))
+	keys, _, err := LoadKeys(sources)
+	if err != nil {
+		return nil, err
 	}
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("%s=enforce but %s names no public keys", EnvMode, EnvPublicKeys)
@@ -124,6 +198,7 @@ func ConfigFromEnv() (*Config, error) {
 
 	return &Config{
 		Keys:               keys,
+		KeySources:         sources,
 		Scope:              scope,
 		InsecureRegistries: splitList(os.Getenv(EnvInsecure)),
 		CacheDir:           cacheDir,
@@ -156,10 +231,11 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 		return nil, err
 	}
 	v := &Verifier{
-		cfg:      cfg,
-		registry: &registryClient{http: hc, insecure: insecure, creds: cfg.Credentials},
-		keysetID: id,
-		verified: map[string]bool{},
+		cfg:       cfg,
+		registry:  &registryClient{http: hc, insecure: insecure, creds: cfg.Credentials},
+		keysetID:  id,
+		verified:  map[string]bool{},
+		nextCheck: time.Now().Add(keyReloadInterval),
 	}
 	v.loadCache()
 	return v, nil
@@ -183,7 +259,47 @@ func (v *Verifier) ResolveDigest(ctx context.Context, imageRef string) (string, 
 // VerifyDigest returns nil only if a trusted signature covers digest for the
 // repository imageRef names. A previously admitted digest is accepted from the
 // cache without contacting the registry.
+// refreshKeys re-reads the key sources at most every keyReloadInterval. When
+// the key set has changed, the digests admitted under the old one are dropped,
+// so a rotation is not silently trusted through the cache. Returns the new
+// keyset id when it changed, for the caller to log.
+//
+// A source that cannot be read keeps the previous keys: the Controller swaps a
+// volume mount by moving a symlink, and a read caught mid-swap must not turn
+// into a denial for a properly signed image. Losing trust in a key is a
+// control-plane decision, and it takes effect on the next daemon start.
+func (v *Verifier) refreshKeys() (string, bool) {
+	if len(v.cfg.KeySources) == 0 {
+		return "", false
+	}
+	v.mu.Lock()
+	due := time.Now().After(v.nextCheck)
+	if due {
+		v.nextCheck = time.Now().Add(keyReloadInterval)
+	}
+	v.mu.Unlock()
+	if !due {
+		return "", false
+	}
+	keys, stamp, err := LoadKeys(v.cfg.KeySources)
+	if err != nil || len(keys) == 0 {
+		return "", false
+	}
+	v.mu.Lock()
+	if stamp == v.keysetID {
+		v.mu.Unlock()
+		return "", false
+	}
+	v.cfg.Keys = keys
+	v.keysetID = stamp
+	v.verified = map[string]bool{}
+	v.mu.Unlock()
+	v.loadCache()
+	return stamp, true
+}
+
 func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) error {
+	v.refreshKeys()
 	if !strings.HasPrefix(digest, "sha256:") {
 		return fmt.Errorf("admission: refusing non-sha256 digest %q for %s", digest, imageRef)
 	}
@@ -208,9 +324,12 @@ func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) er
 	if len(bundles) == 0 {
 		return fmt.Errorf("admission: %s@%s: %w", imageRef, digest, ErrNotSigned)
 	}
+	v.mu.Lock()
+	trusted := v.cfg.Keys
+	v.mu.Unlock()
 	var lastErr error
 	for _, b := range bundles {
-		if lastErr = VerifyBundle(b, digest, v.cfg.Keys); lastErr == nil {
+		if lastErr = VerifyBundle(b, digest, trusted); lastErr == nil {
 			v.remember(key)
 			return nil
 		}
