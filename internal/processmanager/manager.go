@@ -1239,6 +1239,16 @@ func (pm *ProcessManager) retryTask(task *ContainerTask) {
 	checker := GetRestartStuckChecker()
 	delay := checker.ArmFailure(task.MicroserviceUUID)
 	if delay <= 0 {
+		// Back in the queue at once, so still in flight: UpdateContainer and
+		// AddContainer released the lock on return . A parked
+		// retry is left unlocked, as upstream does: the reconciler's own back-off
+		// (checker.Ready) holds it, and a lock held across ResetBackoff/Clear,
+		// which drop parked tasks, would never be released.
+		if pm.microserviceManager != nil {
+			if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil {
+				ms.SetIsUpdating(true)
+			}
+		}
 		pm.taskQueue.Add(task)
 		return
 	}
@@ -1593,7 +1603,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 			statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 				s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 			})
-			pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+			pm.enqueueUpdate(ms)
 			continue
 		}
 		if status.Status == models.MicroserviceStateCreated {
@@ -1640,7 +1650,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 					statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 						s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 					})
-					pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+					pm.enqueueUpdate(ms)
 					continue
 				}
 				pm.recordFailedStart(ms.MicroserviceUUID)
@@ -1705,6 +1715,22 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 	}
 
 	pm.logger.Debug("Finished handle latest microservices")
+}
+
+// enqueueUpdate queues a microservice for an update (a recreate), taking the
+// in-flight lock BEFORE enqueuing, exactly as addMicroservice does for an ADD.
+//
+// The reconciler skips a microservice while GetIsUpdating() is true, and that is
+// the only thing that stops it enqueuing the same task again on its next pass. The
+// UPDATE paths used to enqueue without taking it; the lock was only set later,
+// inside UpdateContainer, when the task finally ran. On a node whose task queue is
+// slow the reconciler therefore enqueued one UPDATE per pass: measured on an arm64
+// node under emulation, nine UPDATE tasks for its system nats in 77 seconds after
+// a reboot, which then ran one after another for the next hour, each recreating a
+// perfectly healthy nats while new work waited behind them.
+func (pm *ProcessManager) enqueueUpdate(ms *models.Microservice) {
+	ms.SetIsUpdating(true)
+	pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
 }
 
 // addMicroservice queues a microservice for creation.
@@ -1804,7 +1830,7 @@ func (pm *ProcessManager) updateMicroservice(container *engine.Container, ms *mo
 			status.ClearImagePullStatus(ms.MicroserviceUUID)
 			status.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 		})
-		pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+		pm.enqueueUpdate(ms)
 	}
 
 	pm.logger.Debug("Finished update microservice")
