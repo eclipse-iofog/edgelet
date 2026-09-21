@@ -62,7 +62,10 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process registries change
 		if registries, ok := changes["registries"].(bool); ok && (registries || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			// Dedup the reload the initialization phase does on its own, never a
+			// change the controller is reporting: see the microservice branch below
+			// for why skipping one is not the same as postponing it.
+			if initialization && !registries && fa.shouldSkipInitReload() {
 				logging.LogDebug(moduleName, "skipping init registries reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing registries change")
@@ -95,7 +98,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process volumeMounts change
 		if volumeMounts, ok := changes["volumeMounts"].(bool); ok && (volumeMounts || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if initialization && !volumeMounts && fa.shouldSkipInitReload() {
 				logging.LogDebug(moduleName, "skipping init volume mounts reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing volumeMounts change")
@@ -108,7 +111,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process models change
 		if modelsFlag, ok := changes["models"].(bool); ok && (modelsFlag || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if initialization && !modelsFlag && fa.shouldSkipInitReload() {
 				logging.LogDebug(moduleName, "skipping init models reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing models change")
@@ -121,7 +124,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process knowledge change
 		if knowledgeFlag, ok := changes["knowledge"].(bool); ok && (knowledgeFlag || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if initialization && !knowledgeFlag && fa.shouldSkipInitReload() {
 				logging.LogDebug(moduleName, "skipping init knowledge reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing knowledge change")
@@ -134,7 +137,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process runtimeClasses change
 		if runtimeClassesFlag, ok := changes["runtimeClasses"].(bool); ok && (runtimeClassesFlag || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if initialization && !runtimeClassesFlag && fa.shouldSkipInitReload() {
 				logging.LogDebug(moduleName, "skipping init runtime classes reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing runtimeClasses change")
@@ -168,7 +171,16 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 		}
 
 		if microserviceConfig || microserviceList || microserviceModels || microserviceKnowledge || initialization {
-			if initialization && fa.shouldSkipInitReload() {
+			// The dedup window keeps startup from loading the list twice. It must
+			// not swallow a change the controller is reporting: the news lives in
+			// the flag, and skipping the reload here still leaves resetChanges
+			// true, so the caller acknowledges the change and the controller
+			// deletes its ChangeTracking row. Nothing retries, and the node stays
+			// out of date until an unrelated change happens to create a new row --
+			// measured at 24 minutes in a lab, with the microservice sitting in the
+			// controller the whole time and the node's reconcile working off a
+			// desired state it never refreshed.
+			if initialization && !microserviceConfig && !microserviceList && !microserviceModels && !microserviceKnowledge && fa.shouldSkipInitReload() {
 				logging.LogDebug(moduleName, "skipping init microservices reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, fmt.Sprintf("Processing microservice related changes - microserviceConfig: %v, microserviceList: %v, microserviceModels: %v, microserviceKnowledge: %v",
