@@ -49,11 +49,16 @@ func TestGetAvailableRuntimes_DeterministicByEngineAndEmbeddedMode(t *testing.T)
 	originalLister := listRuntimeClassesForStatus
 	originalExternal := listExternalRuntimesForStatus
 	originalCatalog := listCatalogRuntimesForStatus
+	originalConfigured := listConfiguredContainerdRuntimes
 	t.Cleanup(func() {
 		listRuntimeClassesForStatus = originalLister
 		listExternalRuntimesForStatus = originalExternal
 		listCatalogRuntimesForStatus = originalCatalog
+		listConfiguredContainerdRuntimes = originalConfigured
 	})
+	// The containerd config is unreadable here, as on any host without an
+	// embedded engine: runtimes are then judged on their RuntimeClass alone.
+	listConfiguredContainerdRuntimes = func() (map[string]struct{}, bool) { return nil, false }
 
 	listExternalRuntimesForStatus = func(engineName string) ([]string, error) {
 		switch engineName {
@@ -90,9 +95,82 @@ func TestGetAvailableRuntimes_DeterministicByEngineAndEmbeddedMode(t *testing.T)
 		t.Fatalf("expected baseline edgelet runtimes without embedded mode, got: %v", runtimes)
 	}
 
+	// "runc" is in the catalog (its binary is in PATH) but no RuntimeClass answers
+	// to it, so a microservice asking for it would fail with "unknown runtime
+	// class". It used to be advertised anyway; it is not any more.
 	runtimes = getAvailableRuntimesForEngine("edgelet", true)
-	if strings.Join(runtimes, ",") != "crun,edgelet-wasmtime,runc,spin" {
-		t.Fatalf("expected embedded edgelet runtimes with runtime classes and catalog, got: %v", runtimes)
+	if strings.Join(runtimes, ",") != "crun,edgelet-wasmtime,spin" {
+		t.Fatalf("expected embedded edgelet runtimes backed by a runtime class, got: %v", runtimes)
+	}
+
+	// With the running containerd's config readable, a class whose runtime it
+	// was not started with is not advertised either.
+	listConfiguredContainerdRuntimes = func() (map[string]struct{}, bool) {
+		return map[string]struct{}{"crun": {}, "spin": {}}, true
+	}
+	runtimes = getAvailableRuntimesForEngine("edgelet", true)
+	if strings.Join(runtimes, ",") != "crun,spin" {
+		t.Fatalf("expected only runtimes the running containerd knows, got: %v", runtimes)
+	}
+}
+
+// The three states a Wasm shim went through on a lab node, in order. Only the
+// last one can run a workload, so only the last one may be advertised.
+func TestGetAvailableRuntimes_AdvertisesOnlyWhatTheNodeCanRun(t *testing.T) {
+	originalLister := listRuntimeClassesForStatus
+	originalCatalog := listCatalogRuntimesForStatus
+	originalConfigured := listConfiguredContainerdRuntimes
+	t.Cleanup(func() {
+		listRuntimeClassesForStatus = originalLister
+		listCatalogRuntimesForStatus = originalCatalog
+		listConfiguredContainerdRuntimes = originalConfigured
+	})
+	listCatalogRuntimesForStatus = func() []string { return []string{"wasmtime"} }
+
+	cases := []struct {
+		name       string
+		classes    []*models.LocalRuntimeClass
+		configured map[string]struct{}
+		want       string
+	}{
+		{"shim in PATH, no RuntimeClass", nil,
+			map[string]struct{}{"crun": {}}, "crun"},
+		{"RuntimeClass created, containerd started before the shim", []*models.LocalRuntimeClass{{Name: "wasmtime", Handler: "wasmtime"}},
+			map[string]struct{}{"crun": {}}, "crun"},
+		{"after the node restarted", []*models.LocalRuntimeClass{{Name: "wasmtime", Handler: "wasmtime"}},
+			map[string]struct{}{"crun": {}, "wasmtime": {}}, "crun,wasmtime"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			classes, configured := tc.classes, tc.configured
+			listRuntimeClassesForStatus = func() ([]*models.LocalRuntimeClass, error) { return classes, nil }
+			listConfiguredContainerdRuntimes = func() (map[string]struct{}, bool) { return configured, true }
+			if got := strings.Join(getAvailableRuntimesForEngine("edgelet", true), ","); got != tc.want {
+				t.Fatalf("advertised %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseConfiguredRuntimes_ReadsTheSectionsContainerdIsStartedWith(t *testing.T) {
+	// Shape of /var/lib/edgelet-containerd/config.toml as written on a node.
+	toml := `
+      [plugins."io.containerd.cri.v1.runtime".containerd.runtimes]
+        [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.crun]
+          runtime_type = "io.containerd.runc.v2"
+          [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.crun.options]
+            BinaryName = "crun"
+        [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.wasmtime]
+          runtime_type = "io.containerd.wasmtime.v1"
+`
+	got := parseConfiguredRuntimes(toml)
+	for _, want := range []string{"crun", "wasmtime"} {
+		if _, ok := got[want]; !ok {
+			t.Fatalf("missing %q in %v", want, got)
+		}
+	}
+	if _, ok := got["options"]; ok {
+		t.Fatalf("a runtime's options table was read as a runtime: %v", got)
 	}
 }
 

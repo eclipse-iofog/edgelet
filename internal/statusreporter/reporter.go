@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -51,6 +53,44 @@ var (
 	instance *StatusReporter
 	once     sync.Once
 )
+
+// listConfiguredContainerdRuntimes returns the runtime names the running
+// embedded containerd was started with, and whether that could be read at all.
+//
+// It reads the config file rather than asking containerd, because that file is
+// written when containerd starts and not otherwise: Edgelet deliberately keeps its
+// containerd running across its own restarts, so the file is exactly what the
+// running containerd knows. A shim installed after containerd started is on disk
+// and in PATH but absent from here, and containerd will refuse it with
+// "no runtime for <name> is configured" until it restarts.
+var listConfiguredContainerdRuntimes = func() (map[string]struct{}, bool) {
+	data, err := os.ReadFile(constants.EdgeletContainerdConfigFile)
+	if err != nil {
+		return nil, false
+	}
+	return parseConfiguredRuntimes(string(data)), true
+}
+
+var configuredRuntimeSection = regexp.MustCompile(`(?m)^\s*\[plugins\."[^"]+"\.containerd\.runtimes\.([A-Za-z0-9._-]+)\]\s*$`)
+
+func parseConfiguredRuntimes(toml string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range configuredRuntimeSection.FindAllStringSubmatch(toml, -1) {
+		out[strings.ToLower(m[1])] = struct{}{}
+	}
+	return out
+}
+
+// warnedUnrunnable keeps each "installed but not runnable" warning to one line
+// per runtime and reason: availableRuntimes is computed on every status post.
+var warnedUnrunnable sync.Map
+
+func warnUnrunnableOnce(runtime, reason string) {
+	if _, seen := warnedUnrunnable.LoadOrStore(runtime+"|"+reason, struct{}{}); seen {
+		return
+	}
+	logging.LogWarn(moduleName, fmt.Sprintf("runtime %q is not advertised: %s", runtime, reason))
+}
 
 var listRuntimeClassesForStatus = func() ([]*models.LocalRuntimeClass, error) {
 	db := store.GetInstance()
@@ -277,7 +317,26 @@ func getAvailableRuntimesForEngine(engineName string, embeddedEdgelet bool) []st
 			return baseline
 		}
 
+		// Advertise what this node can actually run, because the Controller uses
+		// this list to ACCEPT a microservice: anything listed here that the node
+		// cannot execute becomes a microservice that is accepted and then fails.
+		//
+		// A runtime is runnable when both of these hold:
+		//   * a RuntimeClass answers to that name -- resolveRuntimeHandler only
+		//     accepts a requested runtime that matches a class's Name or
+		//     RuntimeName, and fails with "unknown runtime class" otherwise;
+		//   * the running containerd has that class's handler configured, since
+		//     the class's Name is what reaches CRI.
+		//
+		// This used to add every shim found in PATH (the runtime catalog) whether
+		// or not either held. Measured in a lab: a wasmtime shim installed on a
+		// node was advertised at once, the Controller accepted a microservice for
+		// it, and the node failed it twice in turn -- "unknown runtime class:
+		// wasmtime", then, after a class was created, "no runtime for wasmtime is
+		// configured" until the node rebooted.
+		configured, knowConfigured := listConfiguredContainerdRuntimes()
 		extrasMap := map[string]struct{}{}
+		classNames := map[string]struct{}{}
 		items, err := listRuntimeClassesForStatus()
 		if err == nil {
 			for _, rc := range items {
@@ -285,17 +344,30 @@ func getAvailableRuntimesForEngine(engineName string, embeddedEdgelet bool) []st
 					continue
 				}
 				rc.Normalize()
+				if rc.Name == "" {
+					continue
+				}
+				classNames[rc.Name] = struct{}{}
+				if knowConfigured {
+					if _, ok := configured[rc.Name]; !ok {
+						warnUnrunnableOnce(rc.Name, "its RuntimeClass exists but the running containerd has no runtime configured for it; it was installed after containerd started, and the node must restart for containerd to load it")
+						continue
+					}
+				}
+				extrasMap[rc.Name] = struct{}{}
 				if rc.RuntimeName != "" {
 					extrasMap[rc.RuntimeName] = struct{}{}
 				}
 			}
 		}
 		for _, handler := range listCatalogRuntimesForStatus() {
-			handler = strings.TrimSpace(handler)
-			if handler == "" {
+			handler = strings.TrimSpace(strings.ToLower(handler))
+			if handler == "" || handler == "crun" {
 				continue
 			}
-			extrasMap[handler] = struct{}{}
+			if _, hasClass := classNames[handler]; !hasClass {
+				warnUnrunnableOnce(handler, "its shim is installed but no RuntimeClass answers to that name; create one with `edgelet deploy -f` (kind: RuntimeClass)")
+			}
 		}
 
 		extras := make([]string, 0, len(extrasMap))
