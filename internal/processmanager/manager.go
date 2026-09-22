@@ -1555,8 +1555,34 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		}
 
 		// Container exists and should keep running.
-		// Skip containers stuck in restart loop (unless a rebuild was explicitly requested).
+		// Skip containers stuck in restart loop (unless a rebuild was explicitly
+		// requested) -- or unless the desired state has changed since it was
+		// parked, which is the case this `continue` used to swallow: the whole
+		// reconciliation of a parked microservice stops here, before any status is
+		// read, so a new image never reached it and a crash-looping workload could
+		// not be rolled back at all. Measured: the node kept
+		// starting the old crashing container for 24 minutes while its own store
+		// already held the new image.
 		if ms.IsStuckInRestart && !ms.Rebuild {
+			if !pm.specDriftedFromContainer(ms, container) {
+				continue
+			}
+			pm.emitReconcileDecision(ms.MicroserviceUUID, "UPDATE", "stuck_new_desired_state",
+				"recreating a parked microservice: its desired state changed", runtimeops.LevelWarn, map[string]any{
+					"containerId": container.ID,
+					"imageName":   ms.ImageName,
+				})
+			// The new desired state gets its own attempts, not the ones the old one
+			// used up; otherwise the first recreation trips the threshold again.
+			GetRestartStuckChecker().Clear(ms.MicroserviceUUID)
+			ms.IsStuckInRestart = false
+			if stats != nil {
+				stats.scheduledUpdate++
+			}
+			statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
+				s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
+			})
+			pm.enqueueUpdate(ms)
 			continue
 		}
 
@@ -1572,6 +1598,39 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 			checker.ObserveRunning(ms.MicroserviceUUID)
 		}
 		skip := pm.recreateSkipReason(ms)
+		// Whatever state this container is in, if it is no longer what the control
+		// plane asks for, the answer is to recreate it -- not to keep starting it,
+		// and not to park it. The crash-loop paths below never asked: measured on a
+		// node whose canary was rolled back, the reconciler went on trying to start
+		// the old fleet-app:1.2-crash container every five seconds, and parking it,
+		// while its own store already held fleet-app:1.1. A guard
+		// against recreating the same thing for ever must not refuse a different
+		// thing, because that is the change that fixes the node.
+		// Not while a task for this microservice is already in flight: that flag is
+		// what keeps the reconciler from flooding its own queue.
+		if status.Status != models.MicroserviceStateRunning && !ms.GetIsUpdating() && pm.specDriftedFromContainer(ms, container) {
+			// A running container that drifted is left to updateMicroservice, as upstream.
+			pm.emitReconcileDecision(ms.MicroserviceUUID, "UPDATE", "new_desired_state",
+				"recreating: the container is no longer what the microservice asks for", runtimeops.LevelInfo, map[string]any{
+					"containerId": container.ID,
+					"imageName":   ms.ImageName,
+				})
+			// The new desired state gets its own attempts, not the ones the old one
+			// used up; otherwise the first recreation trips the threshold again.
+			checker.Clear(ms.MicroserviceUUID)
+			ms.IsStuckInRestart = false
+			if pm.deferVolumeCreate(ms, status) {
+				continue
+			}
+			if stats != nil {
+				stats.scheduledUpdate++
+			}
+			statusreporter.GetInstance().UpdateProcessManagerStatus(func(st *models.ProcessManagerStatus) {
+				st.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
+			})
+			pm.enqueueUpdate(ms)
+			continue
+		}
 		if forceRecreate, reason, exitCode := shouldForceRecreateFromStatus(status); forceRecreate {
 			if !ms.Rebuild {
 				pm.recordRestart(ms.MicroserviceUUID)
@@ -1836,6 +1895,22 @@ func (pm *ProcessManager) updateMicroservice(container *engine.Container, ms *mo
 	pm.logger.Debug("Finished update microservice")
 }
 
+// specDriftedFromContainer answers the one question a parked microservice has to
+// be asked: is what the control plane wants still what this container is? The
+// crash-loop guard exists to stop recreating the *same* thing for ever, and must
+// not also refuse a *different* thing -- the change that fixes the node is
+// precisely the one that would be refused.
+func (pm *ProcessManager) specDriftedFromContainer(ms *models.Microservice, container *engine.Container) bool {
+	if pm.engine == nil || container == nil {
+		return false
+	}
+	registry, regErr := resolveRegistryForMicroservice(pm.microserviceManager, ms)
+	if regErr != nil {
+		pm.logger.Warnf("stuck drift check: %v microservice=%s", regErr, ms.MicroserviceUUID)
+	}
+	return !pm.engine.AreMicroserviceAndContainerEqual(container.ID, ms, registry)
+}
+
 // shouldContainerBeUpdated determines if a running container needs to be rebuilt.
 func (pm *ProcessManager) shouldContainerBeUpdated(ms *models.Microservice, container *engine.Container, status *models.MicroserviceStatus) bool {
 	pm.logger.Debug("Start should Container Be Updated")
@@ -1852,9 +1927,18 @@ func (pm *ProcessManager) shouldContainerBeUpdated(ms *models.Microservice, cont
 
 	switch status.Status {
 	case models.MicroserviceStateQueued,
-		models.MicroserviceStateUpdating,
-		models.MicroserviceStateStuckInRestart:
+		models.MicroserviceStateUpdating:
 		return false
+	case models.MicroserviceStateStuckInRestart:
+		// Second door to the same room: a microservice the *status* reports as
+		// parked, whose in-memory flag the reconcile loop above did not catch.
+		// Same rule -- the same spec stays parked, a different one is recreated.
+		if !pm.specDriftedFromContainer(ms, container) {
+			return false
+		}
+		GetRestartStuckChecker().Clear(ms.MicroserviceUUID)
+		pm.logger.Infof("Stuck microservice %s has a new desired state - recreating", ms.MicroserviceUUID)
+		return true
 	default:
 	}
 

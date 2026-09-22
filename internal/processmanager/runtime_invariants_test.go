@@ -57,7 +57,6 @@ func TestShouldContainerBeUpdated_GuardRails(t *testing.T) {
 	blockedStates := []models.MicroserviceState{
 		models.MicroserviceStateQueued,
 		models.MicroserviceStateUpdating,
-		models.MicroserviceStateStuckInRestart,
 	}
 	for _, st := range blockedStates {
 		st := st
@@ -81,5 +80,70 @@ func TestExecuteTask_CreateExecIsFacadeOnly(t *testing.T) {
 	task := NewContainerTask(TaskActionCreateExec, ms.MicroserviceUUID)
 	if err := pm.executeTask(task); err != nil {
 		t.Fatalf("expected nil error for create-exec task façade path, got %v", err)
+	}
+}
+
+// stuckDriftEngine answers the one question the stuck branch asks.
+type stuckDriftEngine struct {
+	*execTestEngine
+	equal bool
+}
+
+func (e *stuckDriftEngine) AreMicroserviceAndContainerEqual(_ string, _ *models.Microservice, _ *models.Registry) bool {
+	return e.equal
+}
+
+// A microservice parked as STUCK_IN_RESTART keeps refusing to recreate the same
+// container, and takes a new desired state -- which is what makes a rollback of a
+// crash-looping workload possible at all.
+func TestShouldContainerBeUpdated_StuckTakesANewDesiredState(t *testing.T) {
+	container := &engine.Container{ID: "c1"}
+	status := models.NewMicroserviceStatusWithState(models.MicroserviceStateStuckInRestart)
+
+	for _, tc := range []struct {
+		name  string
+		equal bool
+		want  bool
+	}{
+		{"same spec: still parked", true, false},
+		{"new spec: recreate", false, true},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			ms := models.NewMicroservice("ms-stuck", "nginx:latest")
+			pm := &ProcessManager{
+				logger:              logging.NewModuleLogger(ProcessManagerModuleName),
+				engine:              &stuckDriftEngine{execTestEngine: &execTestEngine{}, equal: tc.equal},
+				microserviceManager: &invariantMicroserviceManager{microservice: ms},
+			}
+			if got := pm.shouldContainerBeUpdated(ms, container, status); got != tc.want {
+				t.Fatalf("shouldContainerBeUpdated = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// And the attempts the old, crashing spec used up do not count against the new one.
+func TestShouldContainerBeUpdated_StuckClearsTheRestartHistory(t *testing.T) {
+	ms := models.NewMicroservice("ms-stuck-clear", "nginx:latest")
+	checker := GetRestartStuckChecker()
+	for i := 0; i < AbnormalNumberOfRestarts+1; i++ {
+		checker.RecordIfNew(ms.MicroserviceUUID) // rc.8: IsStuck no longer records
+		checker.ObserveRunning(ms.MicroserviceUUID)
+	}
+	if !checker.IsStuck(ms.MicroserviceUUID) {
+		t.Fatal("expected the microservice to be stuck before the new desired state")
+	}
+	pm := &ProcessManager{
+		logger:              logging.NewModuleLogger(ProcessManagerModuleName),
+		engine:              &stuckDriftEngine{execTestEngine: &execTestEngine{}, equal: false},
+		microserviceManager: &invariantMicroserviceManager{microservice: ms},
+	}
+	if !pm.shouldContainerBeUpdated(ms, &engine.Container{ID: "c1"},
+		models.NewMicroserviceStatusWithState(models.MicroserviceStateStuckInRestart)) {
+		t.Fatal("expected an update for a new desired state")
+	}
+	if checker.IsStuck(ms.MicroserviceUUID) {
+		t.Fatal("expected the restart history to be cleared for the new desired state")
 	}
 }

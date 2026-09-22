@@ -22,6 +22,13 @@ func (e *exitedAfterRebootEngine) GetContainerStatus(string, string) (*models.Mi
 	return &models.MicroserviceStatus{Status: models.MicroserviceStateCreated}, nil
 }
 
+// The reconciler asks this of every existing container now: a container that no
+// longer matches its microservice is recreated before any crash-loop handling.
+// This test is about the in-flight lock, so here the container does match.
+func (e *exitedAfterRebootEngine) AreMicroserviceAndContainerEqual(string, *models.Microservice, *models.Registry) bool {
+	return true
+}
+
 func (e *exitedAfterRebootEngine) StartContainer(id string) error {
 	return &engine.NonRestartableContainerError{
 		ContainerID: id,
@@ -77,5 +84,82 @@ func TestReconcile_DoesNotEnqueueASecondUpdateWhileOneIsPending(t *testing.T) {
 	}
 	if !ms.GetIsUpdating() {
 		t.Fatal("the microservice should be marked in flight while its UPDATE is queued")
+	}
+}
+
+// parkedDriftEngine models the state a halted rollout leaves behind: the
+// microservice is parked as STUCK_IN_RESTART, the container on the node is the
+// crashing image, and the control plane has already asked for a different one.
+type parkedDriftEngine struct {
+	lifecycleTestEngine
+	equal bool
+}
+
+func (e *parkedDriftEngine) GetContainerStatus(string, string) (*models.MicroserviceStatus, error) {
+	return &models.MicroserviceStatus{Status: models.MicroserviceStateStuckInRestart}, nil
+}
+
+func (e *parkedDriftEngine) AreMicroserviceAndContainerEqual(string, *models.Microservice, *models.Registry) bool {
+	return e.equal
+}
+
+// A parked microservice takes a new desired state and is left alone when the
+// desired state is what it is already running. Before this, the
+// reconciler skipped a parked microservice entirely -- and, where the container
+// was merely failing to start, kept starting it and parking it again -- so a
+// crash-looping workload could not be rolled back at all.
+func TestReconcile_ParkedMicroserviceTakesANewDesiredState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		equal  bool
+		queued int
+	}{
+		{"a different image: recreate", false, 1},
+		{"the same image: stay parked", true, 0},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() { statusreporter.GetInstance().ResetProcessManagerStatus() })
+			captureEvents(t)
+
+			eng := &parkedDriftEngine{lifecycleTestEngine: lifecycleTestEngine{
+				workload: &engine.Container{
+					ID:    "cid-crashing",
+					Image: "fleet-app:1.2-crash",
+					Labels: map[string]string{
+						workloadmeta.LabelAppManagedBy:    workloadmeta.ManagedByValue,
+						workloadmeta.LabelMicroserviceUID: "ms-telemetry",
+					},
+				},
+			}, equal: tc.equal}
+			ms := models.NewMicroservice("ms-telemetry", "fleet-app:1.1")
+			ms.IsStuckInRestart = true
+			cm := NewContainerManager(eng, &lifecycleTestMSM{registry: &models.Registry{}}, "docker")
+			cm.logger = logging.NewModuleLogger("test-container-manager")
+			pm := &ProcessManager{
+				engineName:          "docker",
+				ctx:                 context.Background(),
+				logger:              logging.NewModuleLogger(ProcessManagerModuleName),
+				microserviceManager: &invariantMicroserviceManager{microservice: ms},
+				containerManager:    cm,
+				engine:              eng,
+				taskQueue:           NewTaskQueue(10),
+			}
+
+			pm.handleLatestMicroservices(&reconcileCycleStats{})
+
+			if got := pm.taskQueue.Size(); got != tc.queued {
+				t.Fatalf("queued %d tasks, want %d", got, tc.queued)
+			}
+			if tc.queued == 1 {
+				task, _ := pm.taskQueue.TryGet()
+				if task.Action != TaskActionUpdate || task.MicroserviceUUID != "ms-telemetry" {
+					t.Fatalf("unexpected task %s for %s", task.Action, task.MicroserviceUUID)
+				}
+				if ms.IsStuckInRestart {
+					t.Fatal("the parked flag should be cleared when the desired state changed")
+				}
+			}
+		})
 	}
 }
