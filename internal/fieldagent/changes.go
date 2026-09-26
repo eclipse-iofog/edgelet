@@ -388,7 +388,7 @@ func (fa *FieldAgent) getFogConfig() error {
 	}
 
 	if fa.state.IsInitialization() {
-		// Post config instead
+		// Post config instead (postFogConfig adopts the fields the control plane owns).
 		return fa.postFogConfig()
 	}
 
@@ -475,8 +475,78 @@ func (fa *FieldAgent) getFogConfig() error {
 	return nil
 }
 
-// postFogConfig posts the fog configuration to controller
+// adoptControllerGuardFrequency applies the Controller's edgeGuardFrequency locally
+// when it differs. Best effort: if the Controller cannot be read, the post goes out
+// as before and the next config sync corrects it.
+func (fa *FieldAgent) adoptControllerGuardFrequency() {
+	client := fa.getAPIClient()
+	if client == nil {
+		return
+	}
+	parent := fa.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	configs, err := client.Request(ctx, "config", GET, nil, nil)
+	cancel()
+	if err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("could not read the Controller's edgeGuardFrequency before the start-up post: %v", err))
+		return
+	}
+	if instanceConfig, ok := configs["instance-config"].(map[string]any); ok {
+		configs = instanceConfig
+	} else if agentConfig, ok := configs["agent-config"].(map[string]any); ok {
+		configs = agentConfig
+	}
+	want, ok := configs["edgeGuardFrequency"]
+	if !ok {
+		return
+	}
+	cfg := config.GetInstance()
+	changed := cfg.FilterChangedConfigKeys(map[string]any{"egf": want})
+	if len(changed) == 0 {
+		return
+	}
+	if errs := cfg.SetConfig(changed); len(errs) > 0 {
+		logging.LogWarn(moduleName, fmt.Sprintf("could not adopt the Controller's edgeGuardFrequency: %+v", errs))
+		return
+	}
+	logging.LogInfo(moduleName, fmt.Sprintf("adopted the Controller's edgeGuardFrequency=%v before the start-up post", want))
+}
+
+// postFogConfig posts the node's configuration to the Controller, which is how
+// Edgelet tells it what it runs -- except for the hardware watch, which it first
+// takes from the Controller.
+//
+// The agent sends its configuration far more often than it reads the Controller's:
+// at start-up (initialization posts instead of getting), after every configuration
+// reload -- which happens at every start too -- and on reconnection. Each of those
+// posts made the local file win. For edgeGuardFrequency that is a hole in a
+// security control. Measured in the lab: editing a node's
+// config.yaml to edgeGuardFrequency "0" and restarting Edgelet switched the node's
+// EdgeGuard off *and* rewrote the Controller's record to 0 within ten seconds, so
+// anyone able to edit the disk -- for instance after moving it to other hardware,
+// the very case EdgeGuard exists to catch -- could disable the watch and make the
+// control plane say so. The same path switched off the guard of a freshly built
+// node at its first reboot: it had been armed seconds after provisioning, before
+// it applied the change, and posted its stale local 0 at the next start.
+//
+// A first version of this fix patched the two initialization call sites and
+// changed nothing on a node: the post that ran was the one after the configuration
+// reload. So the rule lives here, on every post, and exactly one caller opts out:
+// the post right after provisioning (postFogConfigAsProvisioned), which must still
+// send the local 0 a deprovision leaves behind, so that a node EdgeGuard removed for
+// a hardware change comes back unwatched until a person decides otherwise.
 func (fa *FieldAgent) postFogConfig() error {
+	fa.adoptControllerGuardFrequency()
+	return fa.postFogConfigAsProvisioned()
+}
+
+// postFogConfigAsProvisioned posts the local configuration as it is, without
+// adopting anything from the Controller. Only for the post right after
+// provisioning: see postFogConfig.
+func (fa *FieldAgent) postFogConfigAsProvisioned() error {
 	logging.LogDebug(moduleName, "Post ioFog config")
 
 	// Check if provisioned and connected

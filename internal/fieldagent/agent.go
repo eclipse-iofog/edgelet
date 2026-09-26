@@ -740,8 +740,11 @@ func (fa *FieldAgent) Provision(key string) error {
 		fa.loadInitialControllerData(true)
 
 		// Post fog config to controller
-		// This sends the agent configuration to the controller and establishes the connection
-		if err := fa.postFogConfig(); err != nil {
+		// This sends the agent configuration to the controller and establishes the connection.
+		// As provisioned, without adopting the Controller's edgeGuardFrequency: after a
+		// deprovision the local value is 0 and has to reach the Controller, so a node
+		// EdgeGuard removed for a hardware change is not re-armed behind anyone's back.
+		if err := fa.postFogConfigAsProvisioned(); err != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("Failed to post fog config after provisioning (non-critical): %v", err))
 			// Don't fail provisioning for this
 		}

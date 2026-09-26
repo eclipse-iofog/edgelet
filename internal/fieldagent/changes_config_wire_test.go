@@ -56,8 +56,8 @@ func TestPostFogConfig_UsesControllerConfigKeys(t *testing.T) {
 	fa.state.SetControllerStatus(models.ControllerStatusOK)
 	fa.state.SetControllerVerified(true)
 
-	if err := fa.postFogConfig(); err != nil {
-		t.Fatalf("postFogConfig: %v", err)
+	if err := fa.postFogConfigAsProvisioned(); err != nil {
+		t.Fatalf("postFogConfigAsProvisioned: %v", err)
 	}
 
 	assertConfigKeyFloat(t, body, "diskLimit", 500)
@@ -357,4 +357,105 @@ func assertConfigKeyFloat(t *testing.T, body map[string]any, key string, want fl
 	default:
 		t.Fatalf("%s has unexpected type %T", key, raw)
 	}
+}
+
+// Every config post adopts the Controller's edgeGuardFrequency before sending
+// anything, so a node cannot switch its own hardware watch off by starting with a
+// stale or edited config.yaml -- measured in the lab, where it did exactly that and
+// rewrote the Controller's record to 0.
+func TestPostFogConfig_AdoptsTheControllersGuardFrequency(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		local      int64
+		controller float64
+	}{
+		{"a stale local 0 does not disarm the Controller's 3600", 0, 3600},
+		{"the operator's 0 wins over a local 3600", 3600, 0},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.GetInstance()
+			cfg.IOFogUUID = "agent-guard"
+			cfg.EdgeGuardFrequency = tc.local
+			cfg.NetworkInterface = "eth0"
+			cfg.LogLevel = "INFO"
+
+			var patched map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
+					_ = json.NewEncoder(w).Encode(map[string]any{"edgeGuardFrequency": tc.controller})
+				case r.Method == http.MethodPatch && r.URL.Path == "/agent/config":
+					if err := json.NewDecoder(r.Body).Decode(&patched); err != nil {
+						t.Fatalf("decode body: %v", err)
+					}
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			fa := &FieldAgent{
+				config: cfg,
+				state:  NewState(),
+				ctx:    context.Background(),
+				apiClient: &APIClient{
+					baseURL:    server.URL,
+					httpClient: server.Client(),
+					jwtManager: auth.GetJWTManager(),
+				},
+			}
+			fa.state.SetControllerStatus(models.ControllerStatusOK)
+			fa.state.SetControllerVerified(true)
+
+			if err := fa.postFogConfig(); err != nil {
+				t.Fatalf("postFogConfig: %v", err)
+			}
+			if cfg.EdgeGuardFrequency != int64(tc.controller) {
+				t.Fatalf("local edgeGuardFrequency=%d, want the Controller's %v", cfg.EdgeGuardFrequency, tc.controller)
+			}
+			assertConfigKeyFloat(t, patched, "edgeGuardFrequency", tc.controller)
+		})
+	}
+}
+
+// The one exception: the post right after provisioning sends the local value, so a
+// node EdgeGuard deprovisioned (local 0) is not re-armed by the Controller's old value.
+func TestPostFogConfigAsProvisioned_SendsTheLocalGuardFrequency(t *testing.T) {
+	cfg := config.GetInstance()
+	cfg.IOFogUUID = "agent-provisioned"
+	cfg.EdgeGuardFrequency = 0
+	cfg.NetworkInterface = "eth0"
+	cfg.LogLevel = "INFO"
+
+	var patched map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/agent/config" {
+			t.Fatalf("the provisioning post must not read the Controller: %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&patched); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+
+	fa := &FieldAgent{
+		config: cfg,
+		state:  NewState(),
+		ctx:    context.Background(),
+		apiClient: &APIClient{
+			baseURL:    server.URL,
+			httpClient: server.Client(),
+			jwtManager: auth.GetJWTManager(),
+		},
+	}
+	fa.state.SetControllerStatus(models.ControllerStatusOK)
+	fa.state.SetControllerVerified(true)
+
+	if err := fa.postFogConfigAsProvisioned(); err != nil {
+		t.Fatalf("postFogConfigAsProvisioned: %v", err)
+	}
+	assertConfigKeyFloat(t, patched, "edgeGuardFrequency", 0)
 }
