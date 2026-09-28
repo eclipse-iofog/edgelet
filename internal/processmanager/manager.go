@@ -41,6 +41,11 @@ const (
 
 // ProcessManager manages container lifecycle via a ContainerEngine.
 type ProcessManager struct {
+	// deniedRetry holds, per microservice refused by signature admission, when
+	// its creation may be tried again.
+	deniedMu    sync.Mutex
+	deniedRetry map[string]deniedBackoff
+
 	engine                       engine.ContainerEngine
 	engineMu                     sync.RWMutex
 	engineName                   string
@@ -1217,6 +1222,9 @@ func (pm *ProcessManager) finishTask(task *ContainerTask, err error) {
 		return
 	}
 	pm.logger.Errorf("Error executing task %s for microservice %s: %v", task.Action, task.MicroserviceUUID, err)
+	if pm.parkAdmissionDenied(task, err) {
+		return
+	}
 	if task.Retries < maxTaskRetries {
 		pm.retryTask(task)
 		return
@@ -1231,6 +1239,85 @@ func (pm *ProcessManager) finishTask(task *ContainerTask, err error) {
 	if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil {
 		ms.SetIsUpdating(false)
 	}
+}
+
+// Admission back-off. A container refused by
+// signature admission used to be retried five times in a row -- a pull and a
+// verification each, all refused -- and then marked FAILED, which the reconciler
+// never looks at again unless the Controller asks for a rebuild. Both halves were
+// wrong for a refusal: the quick retries cannot succeed, and "never again" is too
+// long, because a refusal stops applying when a signature is published or a lost
+// key source comes back (measured on node-04: after the keys returned, no new
+// attempt in four minutes; it took a redeploy). Now a refusal fails the task at
+// once, with the reason in the status, and the reconciler tries again after a
+// back-off that doubles from deniedRetryInitial to deniedRetryMax.
+var (
+	deniedRetryInitial = time.Minute
+	deniedRetryMax     = 15 * time.Minute
+)
+
+type deniedBackoff struct {
+	next  time.Time
+	delay time.Duration
+}
+
+// parkAdmissionDenied handles a task that failed on an admission refusal, and
+// reports whether it did.
+func (pm *ProcessManager) parkAdmissionDenied(task *ContainerTask, err error) bool {
+	if !errors.Is(err, engine.ErrAdmissionDenied) {
+		return false
+	}
+	if task.Action != TaskActionAdd && task.Action != TaskActionUpdate {
+		return false
+	}
+	pm.deniedMu.Lock()
+	if pm.deniedRetry == nil {
+		pm.deniedRetry = map[string]deniedBackoff{}
+	}
+	b := pm.deniedRetry[task.MicroserviceUUID]
+	switch {
+	case b.delay == 0:
+		b.delay = deniedRetryInitial
+	case b.delay < deniedRetryMax:
+		b.delay *= 2
+		if b.delay > deniedRetryMax {
+			b.delay = deniedRetryMax
+		}
+	}
+	b.next = time.Now().Add(b.delay)
+	pm.deniedRetry[task.MicroserviceUUID] = b
+	pm.deniedMu.Unlock()
+
+	pm.emitTaskFailed(task, err)
+	pm.logger.Warnf("Task %s for microservice %s refused by admission; next attempt in %s", task.Action, task.MicroserviceUUID, b.delay)
+	statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
+		s.SetMicroservicesState(task.MicroserviceUUID, models.MicroserviceStateFailed)
+		s.SetMicroservicesStatusErrorMessage(task.MicroserviceUUID,
+			fmt.Sprintf("%v (next attempt in %s)", err, b.delay))
+	})
+	if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil {
+		ms.SetIsUpdating(false)
+	}
+	return true
+}
+
+// admissionRetryDue reports whether a microservice refused by admission may be
+// tried again now. ok is false when it was never refused.
+func (pm *ProcessManager) admissionRetryDue(uuid string) (due, ok bool) {
+	pm.deniedMu.Lock()
+	defer pm.deniedMu.Unlock()
+	b, ok := pm.deniedRetry[uuid]
+	if !ok {
+		return false, false
+	}
+	return !time.Now().Before(b.next), true
+}
+
+// admissionCleared forgets a microservice's refusal: it was created, or it is gone.
+func (pm *ProcessManager) admissionCleared(uuid string) {
+	pm.deniedMu.Lock()
+	defer pm.deniedMu.Unlock()
+	delete(pm.deniedRetry, uuid)
 }
 
 func (pm *ProcessManager) retryTask(task *ContainerTask) {
@@ -1376,6 +1463,9 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 	}
 
 	if err == nil {
+		if task.Action == TaskActionAdd || task.Action == TaskActionUpdate || task.Action == TaskActionRemove || task.Action == TaskActionRemoveWithCleanup {
+			pm.admissionCleared(task.MicroserviceUUID)
+		}
 		runtimeops.Emit(opCtx, runtimeops.RuntimeEvent{
 			Event:      runtimeops.EventTaskCompleted,
 			Level:      runtimeops.LevelInfo,
@@ -1505,12 +1595,26 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 					continue
 				}
 			}
-			// If status is FAILED and Rebuild not requested, skip — do not re-add
+			admissionRetry := false
+			// If status is FAILED and Rebuild not requested, skip — do not re-add.
+			// Unless the failure was an admission refusal whose back-off is over:
+			// that one is tried again, slowly, for ever.
 			if pmStatus := statusreporter.GetInstance().GetProcessManagerStatus(); pmStatus != nil {
 				if st := pmStatus.LookupMicroserviceStatus(ms.MicroserviceUUID); st != nil &&
 					st.Status == models.MicroserviceStateFailed && !ms.Rebuild && !hasCatalogItems(ms) {
-					pm.logger.Debugf("Skipping failed microservice %s (rebuild not requested)", ms.MicroserviceUUID)
-					continue
+					due, refused := pm.admissionRetryDue(ms.MicroserviceUUID)
+					if !due {
+						if refused {
+							pm.logger.Debugf("Skipping microservice %s refused by admission until its back-off ends", ms.MicroserviceUUID)
+						} else {
+							pm.logger.Debugf("Skipping failed microservice %s (rebuild not requested)", ms.MicroserviceUUID)
+						}
+						continue
+					}
+					pm.emitReconcileDecision(ms.MicroserviceUUID, "ADD", "admission_retry", "retrying a microservice refused by admission after its back-off", runtimeops.LevelInfo, map[string]any{
+						"imageName": ms.ImageName,
+					})
+					admissionRetry = true
 				}
 			}
 			if pm.deferVolumeCreate(ms, nil) {
@@ -1521,7 +1625,8 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 			if released {
 				pm.clearVolumeWait(ms.MicroserviceUUID)
 			}
-			if crashDrivenMissing(existing) && !ms.Rebuild && !released {
+			// An admission retry has already waited out its own back-off.
+			if crashDrivenMissing(existing) && !ms.Rebuild && !released && !admissionRetry {
 				pm.recordRestart(ms.MicroserviceUUID)
 			}
 			if !GetRestartStuckChecker().PullReady(ms.MicroserviceUUID, ms.ImageName, skip) {

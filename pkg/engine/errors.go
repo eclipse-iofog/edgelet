@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+// ErrAdmissionDenied marks an error from a signature-admission decorator: the
+// engine refused to create a container for the image it was given. It is not a
+// transient failure the next attempt can fix -- the same digest is refused until
+// a signature is published or a key is trusted -- so the process manager does
+// not spend its quick retries on it.
+var ErrAdmissionDenied = errors.New("admission denied")
+
 const (
 	// CRIReasonContainerExited is reported by CRI when a dead container object
 	// cannot be started and must be recreated.

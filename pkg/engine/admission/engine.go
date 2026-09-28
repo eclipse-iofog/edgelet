@@ -90,10 +90,10 @@ func (a *admissionEngine) CreateContainer(ms *models.Microservice, hostname stri
 
 	digest, err := a.digestToRun(ctx, ms.ImageName)
 	if err != nil {
-		return "", fmt.Errorf("admission denied for microservice %s (%s): %w", ms.MicroserviceUUID, ms.ImageName, err)
+		return "", fmt.Errorf("%w for microservice %s (%s): %w", engine.ErrAdmissionDenied, ms.MicroserviceUUID, ms.ImageName, err)
 	}
 	if err := a.v.VerifyDigest(ctx, ms.ImageName, digest); err != nil {
-		return "", fmt.Errorf("admission denied for microservice %s: %w", ms.MicroserviceUUID, err)
+		return "", fmt.Errorf("%w for microservice %s: %w", engine.ErrAdmissionDenied, ms.MicroserviceUUID, err)
 	}
 	id, err := a.ContainerEngine.CreateContainer(ms, hostname)
 	if err != nil {
@@ -101,7 +101,7 @@ func (a *admissionEngine) CreateContainer(ms *models.Microservice, hostname stri
 	}
 	if err := a.confirmCreatedFrom(id, digest); err != nil {
 		_ = a.ContainerEngine.RemoveContainer(id, true)
-		return "", fmt.Errorf("admission denied for microservice %s: %w", ms.MicroserviceUUID, err)
+		return "", fmt.Errorf("%w for microservice %s: %w", engine.ErrAdmissionDenied, ms.MicroserviceUUID, err)
 	}
 	return id, nil
 }
