@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -48,6 +49,11 @@ const (
 // Config is the fully resolved admission configuration.
 type Config struct {
 	Keys []crypto.PublicKey
+	// KeyScopes restricts keys to repositories: key
+	// fingerprint (keyFingerprint) -> path.Match patterns over the repository
+	// path, e.g. "vendor-b/*". A key with no entry is trusted for every
+	// repository, which is how every key behaved before scopes existed.
+	KeyScopes map[string][]string
 	// KeySources are the files and directories Keys were read from. A
 	// directory is the interesting case: it is how the Controller delivers a
 	// publisher key set to a node, as a volume mount, and how it rotates one.
@@ -68,26 +74,53 @@ type Config struct {
 // Controller materialises a secret volume mount in (the payload sits behind a
 // "..data" symlink, with the keys as plain names next to it).
 //
-// The returned stamp is a fingerprint of the key material, used to notice a
-// rotation.
-func LoadKeys(sources []string) ([]crypto.PublicKey, string, error) {
+// A key file may have a scope file beside it, the same name with the extension
+// ".scope" (vendor-b.pub -> vendor-b.scope): one path.Match pattern per line over
+// the repository path, '#' comments allowed. Its keys then admit only
+// repositories a pattern matches. The scope travels in the same secret as the
+// key, so it is delivered and rotated the same way (before scopes,
+// any trusted key admitted any repository, so vendor-b could sign "lab" images).
+//
+// The returned stamp is a fingerprint of the key material and the scopes, used
+// to notice a rotation.
+func LoadKeys(sources []string) ([]crypto.PublicKey, map[string][]string, string, error) {
 	var keys []crypto.PublicKey
+	scopes := map[string][]string{}
+	addFile := func(path string) error {
+		k, err := readKeyFile(path)
+		if err != nil {
+			return err
+		}
+		pats, scoped, err := readScopeFile(strings.TrimSuffix(path, filepath.Ext(path)) + ".scope")
+		if err != nil {
+			return err
+		}
+		if scoped {
+			for _, key := range k {
+				fp, err := keyFingerprint(key)
+				if err != nil {
+					return err
+				}
+				scopes[fp] = append(scopes[fp], pats...)
+			}
+		}
+		keys = append(keys, k...)
+		return nil
+	}
 	for _, src := range sources {
 		info, err := os.Stat(src)
 		if err != nil {
-			return nil, "", fmt.Errorf("read admission public key %s: %w", src, err)
+			return nil, nil, "", fmt.Errorf("read admission public key %s: %w", src, err)
 		}
 		if !info.IsDir() {
-			k, err := readKeyFile(src)
-			if err != nil {
-				return nil, "", err
+			if err := addFile(src); err != nil {
+				return nil, nil, "", err
 			}
-			keys = append(keys, k...)
 			continue
 		}
 		entries, err := os.ReadDir(src)
 		if err != nil {
-			return nil, "", fmt.Errorf("read admission public key directory %s: %w", src, err)
+			return nil, nil, "", fmt.Errorf("read admission public key directory %s: %w", src, err)
 		}
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
@@ -102,21 +135,73 @@ func LoadKeys(sources []string) ([]crypto.PublicKey, string, error) {
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			k, err := readKeyFile(filepath.Join(src, name))
-			if err != nil {
-				return nil, "", err
+			if err := addFile(filepath.Join(src, name)); err != nil {
+				return nil, nil, "", err
 			}
-			keys = append(keys, k...)
 		}
 	}
 	if len(keys) == 0 {
-		return nil, "", nil
+		return nil, nil, "", nil
 	}
 	stamp, err := keysetFingerprint(keys)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
-	return keys, stamp, nil
+	if len(scopes) > 0 {
+		var lines []string
+		for fp, pats := range scopes {
+			lines = append(lines, fp+"="+strings.Join(pats, ","))
+		}
+		sort.Strings(lines)
+		sum := sha256.Sum256([]byte(stamp + "|" + strings.Join(lines, ";")))
+		stamp = hex.EncodeToString(sum[:])
+	}
+	return keys, scopes, stamp, nil
+}
+
+// readScopeFile returns the patterns of a scope file, and whether there is one.
+// A scope file that exists but cannot be read, or holds a malformed pattern, is
+// an error: a restriction that cannot be honoured must not become no restriction.
+func readScopeFile(path string) ([]string, bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read admission key scope %s: %w", path, err)
+	}
+	var pats []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if _, err := pathpkg.Match(line, ""); err != nil {
+			return nil, false, fmt.Errorf("admission key scope %s: bad pattern %q: %w", path, line, err)
+		}
+		pats = append(pats, line)
+	}
+	// An empty scope file restricts the key to nothing, which is a legitimate
+	// way to park a key; it is not the same as having no scope file.
+	return pats, true, nil
+}
+
+func keyFingerprint(k crypto.PublicKey) (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(k)
+	if err != nil {
+		return "", fmt.Errorf("fingerprint public key: %w", err)
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func scopeAllows(patterns []string, repo string) bool {
+	for _, p := range patterns {
+		if ok, _ := pathpkg.Match(p, repo); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func readKeyFile(path string) ([]crypto.PublicKey, error) {
@@ -140,10 +225,25 @@ type Verifier struct {
 	registry *registryClient
 	keysetID string
 
-	mu        sync.Mutex
-	verified  map[string]bool // "host/repo@digest" -> verified under this keyset
-	nextCheck time.Time       // when to look at KeySources again
+	mu sync.Mutex
+	// verified holds, per "host/repo@digest", the signature bundles that admitted
+	// it. It is evidence, not a verdict: an entry admits only while one of its
+	// bundles still verifies against a key trusted, and scoped, right now.
+	// It used to be a set of admitted digests, persisted with
+	// nothing binding it to a signature, so whoever could write the file granted
+	// admission, and a revoked key kept admitting what it had signed.
+	verified  map[string][][]byte
+	nextCheck time.Time // when to look at KeySources again
 }
+
+// keyReadRetry is how long a failed read of the key sources is retried before
+// the verifier stops trusting the keys it last read. A volume swap is a symlink
+// move, over in milliseconds; a source still unreadable after this is gone, not
+// swapping. A var for the tests.
+var keyReadRetry = 3 * time.Second
+
+// ErrNoTrustedKey is returned when no trusted key is scoped to the repository.
+var ErrNoTrustedKey = errors.New("no trusted publisher key covers this repository")
 
 // keyReloadInterval bounds how often the key sources are re-read: often enough
 // that a rotation takes effect in seconds, rarely enough that it costs nothing
@@ -165,7 +265,7 @@ func ConfigFromEnv() (*Config, error) {
 	}
 
 	sources := splitList(os.Getenv(EnvPublicKeys))
-	keys, _, err := LoadKeys(sources)
+	keys, scopes, _, err := LoadKeys(sources)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +298,7 @@ func ConfigFromEnv() (*Config, error) {
 
 	return &Config{
 		Keys:               keys,
+		KeyScopes:          scopes,
 		KeySources:         sources,
 		Scope:              scope,
 		InsecureRegistries: splitList(os.Getenv(EnvInsecure)),
@@ -230,14 +331,24 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(cfg.KeyScopes) > 0 && len(cfg.KeySources) > 0 {
+		// Same stamp LoadKeys gives, so the first reload is not a false rotation.
+		if _, _, stamp, err := LoadKeys(cfg.KeySources); err == nil && stamp != "" {
+			id = stamp
+		}
+	}
 	v := &Verifier{
 		cfg:       cfg,
 		registry:  &registryClient{http: hc, insecure: insecure, creds: cfg.Credentials},
 		keysetID:  id,
-		verified:  map[string]bool{},
+		verified:  map[string][][]byte{},
 		nextCheck: time.Now().Add(keyReloadInterval),
 	}
 	v.loadCache()
+	if cfg.CacheDir != "" {
+		// The unauthenticated cache of earlier builds is never read again.
+		_ = os.Remove(filepath.Join(cfg.CacheDir, "verified-v2.json"))
+	}
 	return v, nil
 }
 
@@ -256,18 +367,22 @@ func (v *Verifier) ResolveDigest(ctx context.Context, imageRef string) (string, 
 	return v.registry.ResolveDigest(ctx, loc)
 }
 
-// VerifyDigest returns nil only if a trusted signature covers digest for the
-// repository imageRef names. A previously admitted digest is accepted from the
-// cache without contacting the registry.
 // refreshKeys re-reads the key sources at most every keyReloadInterval. When
-// the key set has changed, the digests admitted under the old one are dropped,
-// so a rotation is not silently trusted through the cache. Returns the new
-// keyset id when it changed, for the caller to log.
+// the key set or its scopes have changed, the new ones take effect at once.
+// Admissions remembered under the old set are reloaded, not trusted: each is
+// re-verified against the new keys when it is next used. Returns the new keyset
+// id when it changed, for the caller to log.
 //
-// A source that cannot be read keeps the previous keys: the Controller swaps a
-// volume mount by moving a symlink, and a read caught mid-swap must not turn
-// into a denial for a properly signed image. Losing trust in a key is a
-// control-plane decision, and it takes effect on the next daemon start.
+// A source that cannot be read, or reads empty, is read again for up to
+// keyReadRetry. The Controller swaps a volume mount by moving a symlink, and a
+// read caught mid-swap must not deny a properly signed image. A source still
+// unreadable after that is not swapping, and the verifier stops trusting any key
+// -- it admits nothing -- until the source reads again. It used to keep the last
+// keys forever, which made revoking a key by removing it fail open.
+// A first version of the fix measured a 60 s grace from the
+// first failed read, but reads only happen when there is something to admit, so
+// the first admission after the keys went away opened the grace and passed on
+// the old keys: measured on node-04.
 func (v *Verifier) refreshKeys() (string, bool) {
 	if len(v.cfg.KeySources) == 0 {
 		return "", false
@@ -281,23 +396,62 @@ func (v *Verifier) refreshKeys() (string, bool) {
 	if !due {
 		return "", false
 	}
-	keys, stamp, err := LoadKeys(v.cfg.KeySources)
-	if err != nil || len(keys) == 0 {
-		return "", false
+	keys, scopes, stamp, err := LoadKeys(v.cfg.KeySources)
+	for deadline := time.Now().Add(keyReadRetry); (err != nil || len(keys) == 0) && time.Now().Before(deadline); {
+		time.Sleep(250 * time.Millisecond)
+		keys, scopes, stamp, err = LoadKeys(v.cfg.KeySources)
 	}
 	v.mu.Lock()
+	if err != nil || len(keys) == 0 {
+		defer v.mu.Unlock()
+		if len(v.cfg.Keys) == 0 {
+			return "", false
+		}
+		v.cfg.Keys = nil
+		v.cfg.KeyScopes = nil
+		v.keysetID = ""
+		v.verified = map[string][][]byte{}
+		return "", true
+	}
 	if stamp == v.keysetID {
 		v.mu.Unlock()
 		return "", false
 	}
 	v.cfg.Keys = keys
+	v.cfg.KeyScopes = scopes
 	v.keysetID = stamp
-	v.verified = map[string]bool{}
+	v.verified = map[string][][]byte{}
 	v.mu.Unlock()
 	v.loadCache()
 	return stamp, true
 }
 
+// keysFor returns the trusted keys whose scope admits repo.
+func (v *Verifier) keysFor(repo string) []crypto.PublicKey {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var out []crypto.PublicKey
+	for _, k := range v.cfg.Keys {
+		if pats, scoped := v.cfg.KeyScopes[mustFingerprint(k)]; scoped && !scopeAllows(pats, repo) {
+			continue
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+func mustFingerprint(k crypto.PublicKey) string {
+	fp, err := keyFingerprint(k)
+	if err != nil {
+		return ""
+	}
+	return fp
+}
+
+// VerifyDigest returns nil only if a signature by a key trusted, and scoped to
+// the repository imageRef names, covers digest. A previously admitted digest is
+// accepted without contacting the registry, but only by re-verifying the
+// signature it was admitted on against the keys trusted now.
 func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) error {
 	v.refreshKeys()
 	if !strings.HasPrefix(digest, "sha256:") {
@@ -307,6 +461,10 @@ func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) er
 	if err != nil {
 		return fmt.Errorf("admission: %w", err)
 	}
+	trusted := v.keysFor(loc.Repo)
+	if len(trusted) == 0 {
+		return fmt.Errorf("admission: %s@%s: repository %s: %w", imageRef, digest, loc.Repo, ErrNoTrustedKey)
+	}
 	// Cache per repository, not per digest: cosign stores signatures per
 	// repository, so identical content pushed to an unsigned repository must
 	// not inherit an admission granted to a signed one.
@@ -314,8 +472,15 @@ func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) er
 	v.mu.Lock()
 	cached := v.verified[key]
 	v.mu.Unlock()
-	if cached {
-		return nil
+	for _, b := range cached {
+		if VerifyBundle(b, digest, trusted) == nil {
+			return nil
+		}
+	}
+	if len(cached) > 0 {
+		// Nothing it was admitted on verifies any more: a key was removed or
+		// rescoped, or the entry was never genuine. Ask the registry afresh.
+		v.forget(key)
 	}
 	bundles, err := v.registry.FetchBundles(ctx, loc, digest)
 	if err != nil {
@@ -324,29 +489,43 @@ func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) er
 	if len(bundles) == 0 {
 		return fmt.Errorf("admission: %s@%s: %w", imageRef, digest, ErrNotSigned)
 	}
-	v.mu.Lock()
-	trusted := v.cfg.Keys
-	v.mu.Unlock()
 	var lastErr error
 	for _, b := range bundles {
 		if lastErr = VerifyBundle(b, digest, trusted); lastErr == nil {
-			v.remember(key)
+			v.remember(key, b)
 			return nil
+		}
+	}
+	// Say so when the signature is genuine but its key is scoped elsewhere: "no
+	// valid signature" reads like a broken image, and this is a publisher signing
+	// outside its namespace.
+	v.mu.Lock()
+	all := v.cfg.Keys
+	v.mu.Unlock()
+	if len(all) > len(trusted) {
+		for _, b := range bundles {
+			if VerifyBundle(b, digest, all) == nil {
+				return fmt.Errorf("admission: %s@%s: signed only by a publisher whose key is not scoped to repository %s: %w",
+					imageRef, digest, loc.Repo, ErrNoTrustedKey)
+			}
 		}
 	}
 	return fmt.Errorf("admission: %s@%s: %w", imageRef, digest, lastErr)
 }
 
+// cacheFile is the persisted form of Verifier.verified. Version 3: the bundles
+// themselves, so nothing in the file is taken on trust. Version 2
+// was a keyset id and a list of digests.
 type cacheFile struct {
-	Keyset   string   `json:"keyset"`
-	Verified []string `json:"verified"`
+	Version    int                 `json:"version"`
+	Admissions map[string][][]byte `json:"admissions"`
 }
 
 func (v *Verifier) cachePath() string {
 	if v.cfg.CacheDir == "" {
 		return ""
 	}
-	return filepath.Join(v.cfg.CacheDir, "verified-v2.json")
+	return filepath.Join(v.cfg.CacheDir, "verified-v3.json")
 }
 
 func (v *Verifier) loadCache() {
@@ -359,32 +538,42 @@ func (v *Verifier) loadCache() {
 		return
 	}
 	var cf cacheFile
-	if json.Unmarshal(data, &cf) != nil || cf.Keyset != v.keysetID {
-		// A different trusted keyset invalidates every prior admission.
+	if json.Unmarshal(data, &cf) != nil || cf.Version != 3 {
 		return
 	}
-	for _, d := range cf.Verified {
-		v.verified[d] = true
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for k, bundles := range cf.Admissions {
+		v.verified[k] = bundles
 	}
 }
 
-func (v *Verifier) remember(key string) {
+func (v *Verifier) remember(key string, bundle []byte) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.verified[key] {
-		return
+	for _, b := range v.verified[key] {
+		if string(b) == string(bundle) {
+			return
+		}
 	}
-	v.verified[key] = true
+	v.verified[key] = append(v.verified[key], bundle)
+	v.persistLocked()
+}
+
+func (v *Verifier) forget(key string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.verified, key)
+	v.persistLocked()
+}
+
+// persistLocked writes the cache; v.mu must be held.
+func (v *Verifier) persistLocked() {
 	p := v.cachePath()
 	if p == "" {
 		return
 	}
-	cf := cacheFile{Keyset: v.keysetID}
-	for d := range v.verified {
-		cf.Verified = append(cf.Verified, d)
-	}
-	sort.Strings(cf.Verified)
-	data, err := json.Marshal(cf)
+	data, err := json.Marshal(cacheFile{Version: 3, Admissions: v.verified})
 	if err != nil {
 		return
 	}

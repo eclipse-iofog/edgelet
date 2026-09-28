@@ -26,6 +26,17 @@ type admissionEngine struct {
 	engine.ContainerEngine
 	v     *Verifier
 	creds *credentialStore
+	// refLocks serialises pulls and admissions of one image reference:
+	// normalized reference -> *sync.Mutex.
+	refLocks sync.Map
+}
+
+// CreatedImageReporter is implemented by engines that can say which image a
+// container was actually created from, as the runtime pinned it at creation:
+// the manifest or index digests of the local images it can be. Admission uses it
+// to check the container it let through, not only the tag it looked at.
+type CreatedImageReporter interface {
+	ContainerImageDigests(containerID string) ([]string, error)
 }
 
 // Wrap returns inner unchanged when cfg is nil (admission disabled), otherwise
@@ -49,6 +60,7 @@ func Wrap(inner engine.ContainerEngine, cfg *Config) (engine.ContainerEngine, er
 // PullImage records private-registry credentials so admission can later read
 // signature bundles from the same registry, then delegates unchanged.
 func (a *admissionEngine) PullImage(imageRef string, registry *models.Registry, opts *engine.PullImageOptions) error {
+	defer a.lockRef(imageRef)()
 	if registry != nil && !registry.IsPublic && registry.UserName != "" {
 		if host := imageref.SanitizeRegistryHost(registry.URL); host != "" {
 			a.creds.set(host, registry.UserName, registry.Password)
@@ -64,6 +76,15 @@ func (a *admissionEngine) CreateContainer(ms *models.Microservice, hostname stri
 	if isPlatformWorkload(ms) && a.v.Scope() == ScopeCatalog {
 		return a.ContainerEngine.CreateContainer(ms, hostname)
 	}
+	// Verification and creation used to be two looks at the same tag: the digest
+	// verified was the one the local tag named at the time, and the runtime then
+	// resolved the tag again when it created the container, so a pull or retag in
+	// between ran something that was never verified. Two things
+	// close it. Holding the reference's lock from verification through creation
+	// keeps this daemon's own pulls from moving the tag in between. And afterwards
+	// the runtime is asked which image it actually pinned: a container that is not
+	// the verified digest is removed before anything starts it.
+	defer a.lockRef(ms.ImageName)()
 	ctx, cancel := context.WithTimeout(context.Background(), a.v.Timeout())
 	defer cancel()
 
@@ -74,7 +95,46 @@ func (a *admissionEngine) CreateContainer(ms *models.Microservice, hostname stri
 	if err := a.v.VerifyDigest(ctx, ms.ImageName, digest); err != nil {
 		return "", fmt.Errorf("admission denied for microservice %s: %w", ms.MicroserviceUUID, err)
 	}
-	return a.ContainerEngine.CreateContainer(ms, hostname)
+	id, err := a.ContainerEngine.CreateContainer(ms, hostname)
+	if err != nil {
+		return id, err
+	}
+	if err := a.confirmCreatedFrom(id, digest); err != nil {
+		_ = a.ContainerEngine.RemoveContainer(id, true)
+		return "", fmt.Errorf("admission denied for microservice %s: %w", ms.MicroserviceUUID, err)
+	}
+	return id, nil
+}
+
+// confirmCreatedFrom checks that container id was created from digest. Engines
+// that cannot say (docker, podman) are left to the reference lock alone.
+func (a *admissionEngine) confirmCreatedFrom(id, digest string) error {
+	r, ok := a.ContainerEngine.(CreatedImageReporter)
+	if !ok {
+		return nil
+	}
+	got, err := r.ContainerImageDigests(id)
+	if err != nil {
+		return fmt.Errorf("admission: cannot tell which image container %s was created from: %w", id, err)
+	}
+	for _, d := range got {
+		if d == digest {
+			return nil
+		}
+	}
+	return fmt.Errorf("admission: container %s was created from %s, not from the verified %s", id, strings.Join(got, ", "), digest)
+}
+
+// lockRef locks one image reference and returns the unlock.
+func (a *admissionEngine) lockRef(imageRef string) func() {
+	key := strings.TrimSpace(imageRef)
+	if n, err := normalizedRef(imageRef); err == nil {
+		key = n
+	}
+	m, _ := a.refLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // isPlatformWorkload reports whether ms is one of the platform's own workloads

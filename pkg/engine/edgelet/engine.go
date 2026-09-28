@@ -1465,6 +1465,57 @@ func (e *Engine) GetContainerStartedAt(containerID string) (int64, error) {
 	return time.Now().UnixMilli(), nil
 }
 
+// ContainerImageDigests reports which image a container was created from, as
+// the digests (manifest or index, what a signature covers) of the local images
+// it could be. CRI pins a container to an image at creation and reports it as
+// "repo@sha256:<digest>" when the image has a repo digest, but images this
+// engine pulls itself have none, and CRI then reports the image ID: the digest
+// of the image's config. That is translated here into the target digests of the
+// local images with that config. The container record's own Image field is the
+// name it was asked for, which a tag can make mean something else later; this is
+// what the container actually runs. Signature admission uses it to confirm the
+// container it let through is the digest it verified.
+func (e *Engine) ContainerImageDigests(containerID string) ([]string, error) {
+	if e.criClient == nil {
+		return nil, errors.New("no CRI client")
+	}
+	ctx := e.ctx()
+	resp, err := e.criClient.ContainerStatus(ctx, containerID)
+	if err != nil {
+		return nil, err
+	}
+	ref := ""
+	if resp.GetStatus() != nil {
+		ref = resp.GetStatus().GetImageRef()
+	}
+	if ref == "" {
+		return nil, fmt.Errorf("CRI reports no image for container %s", containerID)
+	}
+	if at := strings.LastIndex(ref, "@"); at >= 0 {
+		return []string{ref[at+1:]}, nil
+	}
+	imgs, err := e.client.ListImages(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list images to resolve %s: %w", ref, err)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, img := range imgs {
+		cfg, err := img.Config(ctx)
+		if err != nil || cfg.Digest.String() != ref {
+			continue
+		}
+		if d := img.Target().Digest.String(); !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no local image has config %s, which container %s was created from", ref, containerID)
+	}
+	return out, nil
+}
+
 func (e *Engine) InspectContainerRaw(containerID string) (map[string]any, error) {
 	ctx := e.ctx()
 	c, err := e.client.LoadContainer(ctx, containerID)
