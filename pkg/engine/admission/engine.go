@@ -211,3 +211,24 @@ func (s *credentialStore) lookup(host string) (string, string) {
 	c := s.byHost[host]
 	return c[0], c[1]
 }
+
+// The process manager finds optional engine capabilities by type assertion on
+// the engine it holds, which is this wrapper; embedding the interface hides
+// every method the interface does not declare. Forward the two it looks for,
+// or rc.8's reconcile scheduler never enables the OCI spec comparison and exec
+// sessions left behind are never swept.
+
+// SetContainerSpecCompare forwards to the wrapped engine when it has the gate.
+func (a *admissionEngine) SetContainerSpecCompare(allow bool) {
+	if g, ok := a.ContainerEngine.(interface{ SetContainerSpecCompare(bool) }); ok {
+		g.SetContainerSpecCompare(allow)
+	}
+}
+
+// SweepOrphanExecSessions forwards to the wrapped engine when it can sweep.
+func (a *admissionEngine) SweepOrphanExecSessions(containerID string, keepRuntimeExecIDs map[string]struct{}) error {
+	if s, ok := a.ContainerEngine.(engine.ExecOrphanSweeper); ok {
+		return s.SweepOrphanExecSessions(containerID, keepRuntimeExecIDs)
+	}
+	return nil
+}
