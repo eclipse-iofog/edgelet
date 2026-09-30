@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"errors"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,7 +157,73 @@ func TestPeriodicInterval_EmptyVsSet(t *testing.T) {
 	mgr.currentIPAddress = "10.0.0.5"
 	mgr.mu.Unlock()
 
+	if got := mgr.periodicInterval(); got != networkPeriodicIntervalEmpty {
+		t.Fatalf("unverified IP interval = %v, want %v", got, networkPeriodicIntervalEmpty)
+	}
+
+	mgr.mu.Lock()
+	mgr.verified = true
+	mgr.mu.Unlock()
+
 	if got := mgr.periodicInterval(); got != networkPeriodicIntervalSet {
-		t.Fatalf("set IP interval = %v, want %v", got, networkPeriodicIntervalSet)
+		t.Fatalf("verified IP interval = %v, want %v", got, networkPeriodicIntervalSet)
+	}
+}
+
+// A partition must not turn the node's address into its container bridge's:
+// once an address has reached the Controller, an unverified
+// candidate -- the CNI bridge, or the first IPv4 found -- does not replace it,
+// and a verified one does.
+func TestUpdate_KeepsLastVerifiedAddressWhileControllerUnreachable(t *testing.T) {
+	mgr := newTestManager(&config.Config{
+		ControllerURL:    "http://127.0.0.1:51121",
+		NetworkInterface: "dynamic",
+	})
+	next := &NetworkInterfaceInfo{Address: net.ParseIP("10.150.90.240"), Verified: true}
+	mgr.resolveNetworkInterfaceHook = func(_, _ string) (*NetworkInterfaceInfo, error) { return next, nil }
+	mgr.getAnyIPv4AddressHook = func() (string, error) { return "172.18.0.1", nil }
+
+	if err := mgr.UpdateNetworkInterface(); err != nil {
+		t.Fatal(err)
+	}
+	if ip := mgr.GetCurrentIPAddress(); ip != "10.150.90.240" {
+		t.Fatalf("before the partition: %q, want 10.150.90.240", ip)
+	}
+
+	// Partition: only the CNI bridge answers, unverified.
+	next = &NetworkInterfaceInfo{Address: net.ParseIP("172.18.0.1")}
+	if err := mgr.UpdateNetworkInterface(); err != nil {
+		t.Fatal(err)
+	}
+	if ip := mgr.GetCurrentIPAddress(); ip != "10.150.90.240" {
+		t.Fatalf("during the partition (CNI bridge): %q, want the last verified 10.150.90.240", ip)
+	}
+	if got := mgr.periodicInterval(); got != networkPeriodicIntervalEmpty {
+		t.Fatalf("while unverified the manager must re-check at %v, got %v", networkPeriodicIntervalEmpty, got)
+	}
+
+	// No interface at all: the fallback scan would return the bridge.
+	mgr.resolveNetworkInterfaceHook = func(_, _ string) (*NetworkInterfaceInfo, error) {
+		return nil, errors.New("no suitable network interface found")
+	}
+	if err := mgr.UpdateNetworkInterface(); err != nil {
+		t.Fatal(err)
+	}
+	if ip := mgr.GetCurrentIPAddress(); ip != "10.150.90.240" {
+		t.Fatalf("during the partition (fallback): %q, want 10.150.90.240", ip)
+	}
+
+	// Healed, on a new address: the verified one wins.
+	mgr.resolveNetworkInterfaceHook = func(_, _ string) (*NetworkInterfaceInfo, error) {
+		return &NetworkInterfaceInfo{Address: net.ParseIP("10.150.90.241"), Verified: true}, nil
+	}
+	if err := mgr.UpdateNetworkInterface(); err != nil {
+		t.Fatal(err)
+	}
+	if ip := mgr.GetCurrentIPAddress(); ip != "10.150.90.241" {
+		t.Fatalf("after the heal: %q, want 10.150.90.241", ip)
+	}
+	if got := mgr.periodicInterval(); got != networkPeriodicIntervalSet {
+		t.Fatalf("verified again: interval %v, want %v", got, networkPeriodicIntervalSet)
 	}
 }

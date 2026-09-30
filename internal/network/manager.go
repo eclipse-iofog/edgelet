@@ -39,11 +39,22 @@ const (
 type NetworkInterfaceInfo struct {
 	Interface *net.Interface
 	Address   net.IP
+	// Verified is true when a TCP connection to the Controller from Address
+	// succeeded: the address is one the Controller can be reached from, not
+	// merely the first IPv4 address found.
+	Verified bool
 }
 
 // Manager manages network interface detection and IP address management
 type Manager struct {
-	currentIPAddress  string
+	currentIPAddress string
+	// verified: currentIPAddress reached the Controller on the last update.
+	// lastVerifiedIP: the last address that did. While no interface reaches the
+	// Controller (a partition), the manager keeps reporting lastVerifiedIP rather
+	// than the container bridge or the first IPv4 it finds, and re-checks at the
+	// short interval until an address is verified again.
+	verified          bool
+	lastVerifiedIP    string
 	networkInterface  *NetworkInterfaceInfo
 	hostName          string
 	pid               int
@@ -213,7 +224,7 @@ func (m *Manager) periodicUpdate() {
 func (m *Manager) periodicInterval() time.Duration {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.currentIPAddress == "" {
+	if m.currentIPAddress == "" || !m.verified {
 		if m.testPeriodicEmpty > 0 {
 			return m.testPeriodicEmpty
 		}
@@ -233,30 +244,51 @@ func (m *Manager) UpdateNetworkInterface() error {
 	defer m.mu.Unlock()
 
 	// Get network interface first (this will also help us get IP)
+	var candidate string
+	candidateVerified := false
 	netInterface, err := m.getNetworkInterface()
 	if err != nil {
 		// Log warning but don't fail - try to get IP from any interface
 		logging.LogWarn(moduleName, fmt.Sprintf("Unable to get network interface: %v, trying fallback", err))
 		// Try fallback: get any non-loopback IPv4 address
 		ipAddress, fallbackErr := m.getAnyIPv4Address()
-		if fallbackErr != nil {
+		if fallbackErr != nil && m.lastVerifiedIP == "" {
 			return fmt.Errorf("unable to get network interface or fallback IP: %w (fallback: %w)", err, fallbackErr)
 		}
-		m.currentIPAddress = ipAddress
-		m.networkInterface = nil // Set to nil if we couldn't find the specific interface
+		candidate = ipAddress
+		netInterface = nil
+	} else if netInterface != nil && netInterface.Address != nil {
+		candidate = netInterface.Address.String()
+		candidateVerified = netInterface.Verified
 	} else {
-		m.networkInterface = netInterface
-		// Get IP from the found interface
-		if netInterface != nil && netInterface.Address != nil {
-			m.currentIPAddress = netInterface.Address.String()
-		} else {
-			// Fallback to any IPv4 address
-			ipAddress, fallbackErr := m.getAnyIPv4Address()
-			if fallbackErr != nil {
-				return fmt.Errorf("unable to get IP address from interface: %w", fallbackErr)
-			}
-			m.currentIPAddress = ipAddress
+		// Fallback to any IPv4 address
+		ipAddress, fallbackErr := m.getAnyIPv4Address()
+		if fallbackErr != nil && m.lastVerifiedIP == "" {
+			return fmt.Errorf("unable to get IP address from interface: %w", fallbackErr)
 		}
+		candidate = ipAddress
+	}
+
+	switch {
+	case candidateVerified:
+		m.currentIPAddress = candidate
+		m.networkInterface = netInterface
+		m.verified = true
+		m.lastVerifiedIP = candidate
+	case m.lastVerifiedIP != "":
+		// No interface reaches the Controller -- the uplink is down, or the site
+		// is partitioned. An unverified candidate is the container bridge or the
+		// first IPv4 address on the host, not the node's address: keep the last
+		// one the Controller was reached from.
+		if candidate != m.lastVerifiedIP {
+			logging.LogWarn(moduleName, fmt.Sprintf("Controller unreachable from every interface; keeping the last verified address %s rather than %q", m.lastVerifiedIP, candidate))
+		}
+		m.currentIPAddress = m.lastVerifiedIP
+		m.verified = false
+	default:
+		m.currentIPAddress = candidate
+		m.networkInterface = netInterface
+		m.verified = false
 	}
 
 	// Store IP address in memory only
@@ -557,6 +589,7 @@ func (m *Manager) getConnectedAddress(_ *url.URL, controllerHost, controllerPort
 			return &NetworkInterfaceInfo{
 				Interface: networkInterface,
 				Address:   ip,
+				Verified:  true,
 			}
 		}
 	}
