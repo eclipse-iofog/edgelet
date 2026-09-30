@@ -20,7 +20,7 @@ func prependRuntimePath(bundleDir string) error {
 		return err
 	}
 	cniPath := filepath.Join(root, "cni")
-	binDir := filepath.Join(bundleDir, "bin")
+	binDir := filepath.Join(stableBundlePath(root, bundleDir), "bin")
 	auxDir := filepath.Join(binDir, "aux")
 
 	seen := make(map[string]struct{})
@@ -64,4 +64,23 @@ func bundleModprobePath(bundleDir string) string {
 		return p
 	}
 	return ""
+}
+
+// stableBundlePath names bundleDir through data/current when that symlink points
+// at it. The PATH set here is inherited by edgelet-containerd, which outlives
+// Edgelet restarts and upgrades (KillMode=process); with the hash directory in
+// its PATH, the second upgrade prunes that directory and the CNI bridge plugin
+// can no longer find iptables, so no new pod gets a network (measured on every lab node after v1.0.3-13 -> -14 -> v1.1.0-rc.8). The
+// symlink follows every upgrade, so the path stays valid.
+func stableBundlePath(root, bundleDir string) string {
+	current := filepath.Join(root, "current")
+	resolved, err := filepath.EvalSymlinks(current)
+	if err != nil {
+		return bundleDir
+	}
+	want, err := filepath.EvalSymlinks(bundleDir)
+	if err != nil || resolved != want {
+		return bundleDir
+	}
+	return current
 }
