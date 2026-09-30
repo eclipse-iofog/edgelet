@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -33,9 +34,25 @@ var (
 	}
 )
 
+// ExternalIPLookupEnv switches the public-address lookup off when set to "off".
+// The lookup is an outbound call to a third party (Cloudflare Radar) at every
+// start and every configuration reload, and it had no switch: a site that must
+// not talk to anything but its Controller could not stop it, and one without
+// egress logged a failure each time.
+const ExternalIPLookupEnv = "EDGELET_EXTERNAL_IP_LOOKUP"
+
+// externalIPLookupDisabled reports whether the operator switched the lookup off.
+func externalIPLookupDisabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(ExternalIPLookupEnv)), "off")
+}
+
 // ScheduleIPAddressExternalRefresh looks up the public address in the background.
 // A failed lookup leaves the previous address in place and does not block the caller.
 func ScheduleIPAddressExternalRefresh() {
+	if externalIPLookupDisabled() {
+		logging.LogDebug(externalIPModuleName, "external address lookup off ("+ExternalIPLookupEnv+"=off)")
+		return
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
