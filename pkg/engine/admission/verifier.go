@@ -53,6 +53,9 @@ type Config struct {
 	// fingerprint (keyFingerprint) -> path.Match patterns over the repository
 	// path, e.g. "vendor-b/*". A key with no entry is trusted for every
 	// repository, which is how every key behaved before scopes existed.
+	// Entries that start with "+" are not patterns but capabilities the key
+	// may sign for (CapHostNetwork, CapPrivileged). A key with
+	// no entry holds no capabilities.
 	KeyScopes map[string][]string
 	// KeySources are the files and directories Keys were read from. A
 	// directory is the interesting case: it is how the Controller delivers a
@@ -176,6 +179,13 @@ func readScopeFile(path string) ([]string, bool, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		if strings.HasPrefix(line, "+") {
+			if !knownCapability(line[1:]) {
+				return nil, false, fmt.Errorf("admission key scope %s: unknown capability %q", path, line)
+			}
+			pats = append(pats, line)
+			continue
+		}
 		if _, err := pathpkg.Match(line, ""); err != nil {
 			return nil, false, fmt.Errorf("admission key scope %s: bad pattern %q: %w", path, line, err)
 		}
@@ -195,8 +205,40 @@ func keyFingerprint(k crypto.PublicKey) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// Capabilities a workload can ask for that admission reserves for keys whose
+// scope grants them, as "+host-network" and "+privileged" lines in the scope
+// file: an image signed by any other key is not admitted to run
+// in the node's network namespace or as a privileged container, whoever the
+// Controller lets ask for it.
+const (
+	CapHostNetwork = "host-network"
+	CapPrivileged  = "privileged"
+)
+
+func knownCapability(c string) bool { return c == CapHostNetwork || c == CapPrivileged }
+
+// scopeGrants reports whether a scope holds every one of caps.
+func scopeGrants(entries []string, caps []string) bool {
+	for _, c := range caps {
+		found := false
+		for _, e := range entries {
+			if e == "+"+c {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 func scopeAllows(patterns []string, repo string) bool {
 	for _, p := range patterns {
+		if strings.HasPrefix(p, "+") {
+			continue
+		}
 		if ok, _ := pathpkg.Match(p, repo); ok {
 			return true
 		}
@@ -426,13 +468,17 @@ func (v *Verifier) refreshKeys() (string, bool) {
 	return stamp, true
 }
 
-// keysFor returns the trusted keys whose scope admits repo.
-func (v *Verifier) keysFor(repo string) []crypto.PublicKey {
+// keysFor returns the trusted keys whose scope admits repo and grants caps.
+func (v *Verifier) keysFor(repo string, caps []string) []crypto.PublicKey {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	var out []crypto.PublicKey
 	for _, k := range v.cfg.Keys {
-		if pats, scoped := v.cfg.KeyScopes[mustFingerprint(k)]; scoped && !scopeAllows(pats, repo) {
+		pats, scoped := v.cfg.KeyScopes[mustFingerprint(k)]
+		if scoped && !scopeAllows(pats, repo) {
+			continue
+		}
+		if len(caps) > 0 && !scopeGrants(pats, caps) {
 			continue
 		}
 		out = append(out, k)
@@ -453,6 +499,12 @@ func mustFingerprint(k crypto.PublicKey) string {
 // accepted without contacting the registry, but only by re-verifying the
 // signature it was admitted on against the keys trusted now.
 func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) error {
+	return v.VerifyDigestWith(ctx, imageRef, digest, nil)
+}
+
+// VerifyDigestWith is VerifyDigest for a workload that asks for caps: only a
+// key whose scope also grants every one of them counts.
+func (v *Verifier) VerifyDigestWith(ctx context.Context, imageRef, digest string, caps []string) error {
 	v.refreshKeys()
 	if !strings.HasPrefix(digest, "sha256:") {
 		return fmt.Errorf("admission: refusing non-sha256 digest %q for %s", digest, imageRef)
@@ -461,8 +513,12 @@ func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) er
 	if err != nil {
 		return fmt.Errorf("admission: %w", err)
 	}
-	trusted := v.keysFor(loc.Repo)
+	trusted := v.keysFor(loc.Repo, caps)
 	if len(trusted) == 0 {
+		if len(caps) > 0 {
+			return fmt.Errorf("admission: %s@%s: no trusted key scoped to repository %s grants %s: %w",
+				imageRef, digest, loc.Repo, strings.Join(caps, ", "), ErrNoTrustedKey)
+		}
 		return fmt.Errorf("admission: %s@%s: repository %s: %w", imageRef, digest, loc.Repo, ErrNoTrustedKey)
 	}
 	// Cache per repository, not per digest: cosign stores signatures per
@@ -477,9 +533,11 @@ func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) er
 			return nil
 		}
 	}
-	if len(cached) > 0 {
+	if len(cached) > 0 && len(caps) == 0 {
 		// Nothing it was admitted on verifies any more: a key was removed or
 		// rescoped, or the entry was never genuine. Ask the registry afresh.
+		// (With caps, a cached bundle may just be by a key that does not grant
+		// them, and still stand for the image without them.)
 		v.forget(key)
 	}
 	bundles, err := v.registry.FetchBundles(ctx, loc, digest)
@@ -505,6 +563,10 @@ func (v *Verifier) VerifyDigest(ctx context.Context, imageRef, digest string) er
 	if len(all) > len(trusted) {
 		for _, b := range bundles {
 			if VerifyBundle(b, digest, all) == nil {
+				if len(caps) > 0 {
+					return fmt.Errorf("admission: %s@%s: signed only by a publisher whose key is not scoped to repository %s with %s: %w",
+						imageRef, digest, loc.Repo, strings.Join(caps, ", "), ErrNoTrustedKey)
+				}
 				return fmt.Errorf("admission: %s@%s: signed only by a publisher whose key is not scoped to repository %s: %w",
 					imageRef, digest, loc.Repo, ErrNoTrustedKey)
 			}

@@ -92,7 +92,7 @@ func (a *admissionEngine) CreateContainer(ms *models.Microservice, hostname stri
 	if err != nil {
 		return "", fmt.Errorf("%w for microservice %s (%s): %w", engine.ErrAdmissionDenied, ms.MicroserviceUUID, ms.ImageName, err)
 	}
-	if err := a.v.VerifyDigest(ctx, ms.ImageName, digest); err != nil {
+	if err := a.v.VerifyDigestWith(ctx, ms.ImageName, digest, requiredCaps(ms)); err != nil {
 		return "", fmt.Errorf("%w for microservice %s: %w", engine.ErrAdmissionDenied, ms.MicroserviceUUID, err)
 	}
 	id, err := a.ContainerEngine.CreateContainer(ms, hostname)
@@ -135,6 +135,20 @@ func (a *admissionEngine) lockRef(imageRef string) func() {
 	mu := m.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
+}
+
+// requiredCaps lists the capabilities ms asks for that only a key granted them
+// may sign for. The Controller lets any application ask for the
+// host network or privilege; admission is where the node decides who gets it.
+func requiredCaps(ms *models.Microservice) []string {
+	var caps []string
+	if ms.HostNetworkMode {
+		caps = append(caps, CapHostNetwork)
+	}
+	if ms.IsPrivileged {
+		caps = append(caps, CapPrivileged)
+	}
+	return caps
 }
 
 // isPlatformWorkload reports whether ms is one of the platform's own workloads
