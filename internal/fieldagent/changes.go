@@ -78,7 +78,9 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process prune change (images + unused local models + unused local
 		// Knowledge). Persistent VOLUME data is reclaimed only by explicit
-		// volume commands.
+		// volume commands -- unless EDGELET_REMOTE_PRUNE_VOLUMES opts in, which
+		// makes the Controller's prune also destroy the volumes of removed
+		// workloads.
 		if prune, ok := changes["prune"].(bool); ok && prune && !initialization {
 			logging.LogDebug(moduleName, "Processing prune change")
 			if err := fa.pruneDanglingImages(); err != nil {
@@ -93,7 +95,12 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 				logging.LogError(moduleName, "Unable to prune unused local knowledge", err)
 				resetChanges = false
 			}
-			_ = fa.pruneVolumesFn
+			if remotePruneVolumesMode() != remotePruneVolumesOff {
+				if err := fa.pruneOrphanVolumes(); err != nil {
+					logging.LogError(moduleName, "Unable to prune orphaned persistent volumes", err)
+					resetChanges = false
+				}
+			}
 		}
 
 		// Process volumeMounts change

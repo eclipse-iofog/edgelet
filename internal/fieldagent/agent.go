@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/internal/version"
+	"github.com/eclipse-iofog/edgelet/internal/volumereclaim"
 )
 
 const (
@@ -387,6 +390,77 @@ func (fa *FieldAgent) pruneDanglingImages() error {
 	}
 	_, err := fa.processManager.PruneDanglingImages()
 	return err
+}
+
+// EDGELET_REMOTE_PRUNE_VOLUMES: what the Controller's
+// prune does to persistent VOLUME data whose workload is gone.
+//
+//	off (default)  nothing, as upstream: only `edgelet volume prune` on the node
+//	orphans        destroy unreferenced workload volumes older than the 24 h grace
+//	orphans-now    destroy them whatever their age
+//
+// Without it a workload removed through the Controller leaves its data volume on
+// the node for good unless someone logs in, and a remote demise is incomplete.
+const (
+	remotePruneVolumesOff        = "off"
+	remotePruneVolumesOrphans    = "orphans"
+	remotePruneVolumesOrphansNow = "orphans-now"
+)
+
+func remotePruneVolumesMode() string {
+	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("EDGELET_REMOTE_PRUNE_VOLUMES"))); v {
+	case remotePruneVolumesOrphans, remotePruneVolumesOrphansNow:
+		return v
+	default:
+		return remotePruneVolumesOff
+	}
+}
+
+// pruneOrphanVolumes is `edgelet volume prune --orphans --yes [--force]`, run for
+// the Controller's prune. Control-plane and still-referenced volumes are never
+// candidates (volumereclaim.PruneOrphans).
+func (fa *FieldAgent) pruneOrphanVolumes() error {
+	if fa != nil && fa.pruneVolumesFn != nil {
+		return fa.pruneVolumesFn()
+	}
+	if fa == nil || fa.config == nil {
+		return errors.New("field agent is not initialized")
+	}
+	db := store.GetInstance()
+	cleanup, err := db.ListPersistentVolumeCleanupUUIDs()
+	if err != nil {
+		return err
+	}
+	res, err := volumereclaim.New(db, fa.config.DiskDirectory).PruneOrphans(volumereclaim.PruneOrphansOptions{
+		Confirm:      true,
+		Force:        remotePruneVolumesMode() == remotePruneVolumesOrphansNow,
+		CleanupUUIDs: cleanup,
+	})
+	if err != nil {
+		return err
+	}
+	if res != nil {
+		for _, c := range res.Deleted {
+			removeEmptyWorkloadVolumeDir(fa.config.DiskDirectory, c)
+		}
+		logging.LogInfo(moduleName, fmt.Sprintf("Remote prune: %d orphaned persistent volume(s) destroyed, %d skipped",
+			len(res.Deleted), len(res.Skipped)))
+	}
+	return nil
+}
+
+// removeEmptyWorkloadVolumeDir removes volumes/data/<uuid> once its last private
+// volume is gone: an empty directory still names the removed workload. os.Remove
+// leaves a directory that is not empty.
+func removeEmptyWorkloadVolumeDir(diskDirectory string, c volumereclaim.Candidate) {
+	if c.Scope == models.VolumeScopeShared || strings.TrimSpace(c.UUID) == "" {
+		return
+	}
+	dir := filepath.Dir(store.PersistentVolumeHostPath(diskDirectory, c.UUID, c.Name, c.Scope))
+	if filepath.Base(dir) != c.UUID {
+		return
+	}
+	_ = os.Remove(dir)
 }
 
 func (fa *FieldAgent) pruneUnusedLocalModels() error {
