@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	pathpkg "path"
@@ -449,12 +450,23 @@ func ConfigFromEnv() (*Config, error) {
 	}
 
 	sources := splitList(os.Getenv(EnvPublicKeys))
+	if len(sources) == 0 {
+		return nil, fmt.Errorf("%s=enforce but %s names no public keys", EnvMode, EnvPublicKeys)
+	}
+	// A key source that is not there yet does not stop the daemon: it starts
+	// trusting no key, so it admits nothing, and takes the keys up when the
+	// source appears (refreshKeys), as it does after losing them at run time.
+	// The Controller delivers the publisher key set as a secret volume, which
+	// exists only on a provisioned node, and a deprovision's local cleanup
+	// removes it: refusing to start then left the node with no daemon to be
+	// provisioned again by (measured on node-01 and node-09).
+	// A source that exists but is malformed is still an error.
 	keys, scopes, _, err := LoadKeys(sources)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	if len(keys) == 0 {
-		return nil, fmt.Errorf("%s=enforce but %s names no public keys", EnvMode, EnvPublicKeys)
+	if err != nil {
+		keys, scopes = nil, nil
 	}
 
 	scope := Scope(strings.ToLower(strings.TrimSpace(os.Getenv(EnvScope))))
@@ -496,7 +508,9 @@ func ConfigFromEnv() (*Config, error) {
 // NewVerifier builds a Verifier and loads any previously persisted admissions
 // for the same trusted keyset.
 func NewVerifier(cfg Config) (*Verifier, error) {
-	if len(cfg.Keys) == 0 {
+	// No keys is allowed only with sources to read them from later: the
+	// verifier then admits nothing until they appear (ConfigFromEnv).
+	if len(cfg.Keys) == 0 && len(cfg.KeySources) == 0 {
 		return nil, errors.New("admission verifier needs at least one public key")
 	}
 	if cfg.Timeout <= 0 {
@@ -513,9 +527,12 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 	for _, h := range cfg.InsecureRegistries {
 		insecure[h] = true
 	}
-	id, err := keysetFingerprint(cfg.Keys)
-	if err != nil {
-		return nil, err
+	id := ""
+	if len(cfg.Keys) > 0 {
+		var err error
+		if id, err = keysetFingerprint(cfg.Keys); err != nil {
+			return nil, err
+		}
 	}
 	if len(cfg.KeyScopes) > 0 && len(cfg.KeySources) > 0 {
 		// Same stamp LoadKeys gives, so the first reload is not a false rotation.

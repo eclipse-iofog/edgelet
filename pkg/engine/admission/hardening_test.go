@@ -358,3 +358,57 @@ func TestVerifier_UnreadableSourceFailsClosedAfterTheRetry(t *testing.T) {
 		t.Fatalf("expected the key back, have %d", len(v.cfg.Keys))
 	}
 }
+
+// A key source that is not there at start -- a node deprovisioned, whose
+// Controller-delivered key set its cleanup removed -- does not stop the daemon:
+// admission starts trusting no key, admits nothing, and takes the keys up once
+// the source appears.
+func TestConfigFromEnv_MissingKeySourceStartsAdmittingNothing(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "edgeai-publisher-keys")
+	t.Setenv(EnvMode, "enforce")
+	t.Setenv(EnvPublicKeys, src)
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatalf("a key source not there yet must not stop the daemon: %v", err)
+	}
+	if len(cfg.Keys) != 0 {
+		t.Fatalf("expected no keys, have %d", len(cfg.Keys))
+	}
+	cfg.Timeout = 2 * time.Second
+	v, err := NewVerifier(*cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = v.VerifyDigest(t.Context(), "registry.example/lab/app:1", "sha256:"+strings.Repeat("a", 64))
+	if !errors.Is(err, ErrNoTrustedKey) {
+		t.Fatalf("with no key set nothing is admitted, got %v", err)
+	}
+
+	key := mustKey(t)
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "publisher.pub"), pubPEM(t, key.Public()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	v.nextCheck = time.Now().Add(-time.Second)
+	v.mu.Unlock()
+	if _, changed := v.refreshKeys(); !changed {
+		t.Fatal("the keys must be taken up when the source appears")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.cfg.Keys) != 1 {
+		t.Fatalf("expected the delivered key, have %d", len(v.cfg.Keys))
+	}
+}
+
+// Enforcement with no key source named at all is still a misconfiguration.
+func TestConfigFromEnv_NoKeySourceNamedIsAnError(t *testing.T) {
+	t.Setenv(EnvMode, "enforce")
+	t.Setenv(EnvPublicKeys, "")
+	if _, err := ConfigFromEnv(); err == nil {
+		t.Fatal("enforce with no key source must be an error")
+	}
+}

@@ -442,6 +442,9 @@ func (s *Supervisor) wireContainerEngine(eng engine.ContainerEngine) error {
 	}
 	if admissionCfg != nil {
 		logging.LogInfo(moduleName, fmt.Sprintf("Signature admission enforced (scope=%s, trusted keys=%d)", admissionCfg.Scope, len(admissionCfg.Keys)))
+		if len(admissionCfg.Keys) == 0 {
+			logging.LogWarn(moduleName, fmt.Sprintf("Signature admission has no trusted key yet: nothing is admitted until %v can be read", admissionCfg.KeySources))
+		}
 	}
 	if err := s.processManager.Start(eng, s.fieldAgent); err != nil {
 		return err
