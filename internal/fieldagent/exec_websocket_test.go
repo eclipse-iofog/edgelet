@@ -34,17 +34,17 @@ func TestConvertToWebSocketURL(t *testing.T) {
 		{
 			name:     "HTTP URL",
 			input:    "http://controller.example.com:54421/api/v2/",
-			expected: "ws://controller.example.com:54421/api/v2/",
+			expected: "ws://controller.example.com:54421/api/v2",
 		},
 		{
 			name:     "HTTPS URL",
 			input:    "https://controller.example.com:54421/api/v2/",
-			expected: "wss://controller.example.com:54421/api/v2/",
+			expected: "wss://controller.example.com:54421/api/v2",
 		},
 		{
 			name:     "Already WebSocket URL",
 			input:    "ws://controller.example.com:54421/api/v2/",
-			expected: "ws://controller.example.com:54421/api/v2/",
+			expected: "ws://controller.example.com:54421/api/v2",
 		},
 	}
 
@@ -507,5 +507,14 @@ func TestExecCallback_execTimeoutIs24Hours(t *testing.T) {
 	}
 	if execTimeout != 24*time.Hour {
 		t.Fatalf("execTimeout = %v, want 24h", execTimeout)
+	}
+}
+
+// The session URL callers build must not carry "//": the Controller's WebSocket
+// router refuses /api/v3//agent/....
+func TestConvertToWebSocketURL_NoDoubleSlashInSessionURL(t *testing.T) {
+	got := convertToWebSocketURL("https://10.150.90.1:51443/api/v3/") + "/agent/exec/microservice/m/s"
+	if got != "wss://10.150.90.1:51443/api/v3/agent/exec/microservice/m/s" {
+		t.Fatalf("session URL: %s", got)
 	}
 }

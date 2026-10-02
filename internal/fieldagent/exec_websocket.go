@@ -160,6 +160,12 @@ func newExecSessionWebSocketHandler(sessionID, microserviceUUID string) *ExecSes
 
 // convertToWebSocketURL converts HTTP/HTTPS URL to WebSocket URL
 func convertToWebSocketURL(httpURL string) string {
+	// The configured controllerUrl ends in "/api/v3/", and callers append
+	// "/agent/...": the doubled slash reached the Controller as
+	// /api/v3//agent/exec/... and its WebSocket router refused every agent
+	// connection ("No registered route found"), so no exec or log session ever
+	// paired. HTTP routes tolerate it; WebSocket does not.
+	httpURL = strings.TrimRight(httpURL, "/")
 	if strings.HasPrefix(httpURL, "http://") {
 		return "ws://" + httpURL[7:]
 	} else if strings.HasPrefix(httpURL, "https://") {
