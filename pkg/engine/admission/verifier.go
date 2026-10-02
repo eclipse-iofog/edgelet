@@ -14,6 +14,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -180,6 +181,13 @@ func readScopeFile(path string) ([]string, bool, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "+") {
+			if g, ok := strings.CutPrefix(line[1:], generationFloorPrefix); ok {
+				if n, err := strconv.ParseInt(g, 10, 64); err != nil || n < 0 {
+					return nil, false, fmt.Errorf("admission key scope %s: bad generation floor %q", path, line)
+				}
+				pats = append(pats, line)
+				continue
+			}
 			if !knownCapability(line[1:]) {
 				return nil, false, fmt.Errorf("admission key scope %s: unknown capability %q", path, line)
 			}
@@ -216,6 +224,66 @@ const (
 )
 
 func knownCapability(c string) bool { return c == CapHostNetwork || c == CapPrivileged }
+
+// Freshness without a clock: a scope line
+// "+min-generation=N" makes the key's signatures count only if the signed
+// payload carries org.edgeai.generation >= N (`cosign sign -a
+// org.edgeai.generation=N`). Raising N in the key set the Controller delivers
+// retires every older signature of that publisher fleet-wide, and a partitioned
+// node with a wrong clock judges it the same way. No annotation is generation 0.
+const (
+	generationFloorPrefix = "min-generation="
+	GenerationAnnotation  = "org.edgeai.generation"
+)
+
+// ErrStaleSignature: the signature is genuine but older than its publisher's floor.
+var ErrStaleSignature = errors.New("signature is below its publisher's generation floor")
+
+func generationFloor(entries []string) int64 {
+	var floor int64
+	for _, e := range entries {
+		if g, ok := strings.CutPrefix(e, "+"+generationFloorPrefix); ok {
+			if n, err := strconv.ParseInt(g, 10, 64); err == nil && n > floor {
+				floor = n
+			}
+		}
+	}
+	return floor
+}
+
+func signedGeneration(ann map[string]string) int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(ann[GenerationAnnotation]), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// accept reports whether bundle b, for digest, is a signature by one of keys that
+// also meets that key's generation floor. Each key is tried on its own so the
+// floor applied is the one of the key that actually verified it.
+func (v *Verifier) accept(b []byte, digest string, keys []crypto.PublicKey) error {
+	v.mu.Lock()
+	scopes := v.cfg.KeyScopes
+	v.mu.Unlock()
+	var stale error
+	for _, k := range keys {
+		ann, err := VerifyBundleAnnotations(b, digest, []crypto.PublicKey{k})
+		if err != nil {
+			continue
+		}
+		floor := generationFloor(scopes[mustFingerprint(k)])
+		if gen := signedGeneration(ann); gen < floor {
+			stale = fmt.Errorf("%w: signed at generation %d, the floor is %d", ErrStaleSignature, gen, floor)
+			continue
+		}
+		return nil
+	}
+	if stale != nil {
+		return stale
+	}
+	return VerifyBundle(b, digest, keys)
+}
 
 // scopeGrants reports whether a scope holds every one of caps.
 func scopeGrants(entries []string, caps []string) bool {
@@ -529,7 +597,7 @@ func (v *Verifier) VerifyDigestWith(ctx context.Context, imageRef, digest string
 	cached := v.verified[key]
 	v.mu.Unlock()
 	for _, b := range cached {
-		if VerifyBundle(b, digest, trusted) == nil {
+		if v.accept(b, digest, trusted) == nil {
 			return nil
 		}
 	}
@@ -549,10 +617,15 @@ func (v *Verifier) VerifyDigestWith(ctx context.Context, imageRef, digest string
 	}
 	var lastErr error
 	for _, b := range bundles {
-		if lastErr = VerifyBundle(b, digest, trusted); lastErr == nil {
+		if lastErr = v.accept(b, digest, trusted); lastErr == nil {
 			v.remember(key, b)
 			return nil
 		}
+	}
+	// A genuine signature below its publisher's floor is stale, not mis-scoped:
+	// the trusted key did verify it, so the scope message below would mislead.
+	if errors.Is(lastErr, ErrStaleSignature) {
+		return fmt.Errorf("admission: %s@%s: %w", imageRef, digest, lastErr)
 	}
 	// Say so when the signature is genuine but its key is scoped elsewhere: "no
 	// valid signature" reads like a broken image, and this is a publisher signing

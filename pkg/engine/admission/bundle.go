@@ -70,7 +70,8 @@ type dsseSignature struct {
 type inTotoStatement struct {
 	Type    string `json:"_type"`
 	Subject []struct {
-		Digest map[string]string `json:"digest"`
+		Digest      map[string]string `json:"digest"`
+		Annotations map[string]string `json:"annotations"`
 	} `json:"subject"`
 	PredicateType string `json:"predicateType"`
 }
@@ -96,34 +97,42 @@ func pae(payloadType string, payload []byte) []byte {
 //
 // The signature is checked before any field of the payload is trusted.
 func VerifyBundle(raw []byte, digest string, keys []crypto.PublicKey) error {
+	_, err := VerifyBundleAnnotations(raw, digest, keys)
+	return err
+}
+
+// VerifyBundleAnnotations is VerifyBundle that also returns the annotations of
+// the subject the signature covers (`cosign sign -a k=v`). They are inside the
+// signed payload, so they are as authentic as the digest.
+func VerifyBundleAnnotations(raw []byte, digest string, keys []crypto.PublicKey) (map[string]string, error) {
 	if len(keys) == 0 {
-		return errors.New("no trusted public keys configured")
+		return nil, errors.New("no trusted public keys configured")
 	}
 	algo, hexDigest, ok := strings.Cut(digest, ":")
 	if !ok || algo == "" || hexDigest == "" {
-		return fmt.Errorf("malformed digest %q", digest)
+		return nil, fmt.Errorf("malformed digest %q", digest)
 	}
 
 	var b sigstoreBundle
 	if err := json.Unmarshal(raw, &b); err != nil {
-		return fmt.Errorf("decode bundle: %w", err)
+		return nil, fmt.Errorf("decode bundle: %w", err)
 	}
 	if b.MediaType != "" && b.MediaType != BundleMediaType {
-		return fmt.Errorf("unsupported bundle media type %q", b.MediaType)
+		return nil, fmt.Errorf("unsupported bundle media type %q", b.MediaType)
 	}
 	env := b.DSSEEnvelope
 	if env == nil {
-		return errors.New("bundle has no DSSE envelope (message-signature bundles are not supported)")
+		return nil, errors.New("bundle has no DSSE envelope (message-signature bundles are not supported)")
 	}
 	if env.PayloadType != inTotoPayloadType {
-		return fmt.Errorf("unsupported DSSE payload type %q", env.PayloadType)
+		return nil, fmt.Errorf("unsupported DSSE payload type %q", env.PayloadType)
 	}
 	payload, err := base64.StdEncoding.DecodeString(env.Payload)
 	if err != nil {
-		return fmt.Errorf("decode DSSE payload: %w", err)
+		return nil, fmt.Errorf("decode DSSE payload: %w", err)
 	}
 	if len(env.Signatures) == 0 {
-		return errors.New("DSSE envelope carries no signatures")
+		return nil, errors.New("DSSE envelope carries no signatures")
 	}
 
 	msg := pae(env.PayloadType, payload)
@@ -144,26 +153,26 @@ func VerifyBundle(raw []byte, digest string, keys []crypto.PublicKey) error {
 		}
 	}
 	if !verified {
-		return ErrNoValidSignature
+		return nil, ErrNoValidSignature
 	}
 
 	// Only now is the payload authenticated and safe to interpret.
 	var st inTotoStatement
 	if err := json.Unmarshal(payload, &st); err != nil {
-		return fmt.Errorf("decode in-toto statement: %w", err)
+		return nil, fmt.Errorf("decode in-toto statement: %w", err)
 	}
 	if st.Type != inTotoStatementType {
-		return fmt.Errorf("unexpected statement type %q", st.Type)
+		return nil, fmt.Errorf("unexpected statement type %q", st.Type)
 	}
 	if st.PredicateType != cosignPredicateType {
-		return fmt.Errorf("unexpected predicate type %q", st.PredicateType)
+		return nil, fmt.Errorf("unexpected predicate type %q", st.PredicateType)
 	}
 	for _, subj := range st.Subject {
 		if strings.EqualFold(subj.Digest[algo], hexDigest) {
-			return nil
+			return subj.Annotations, nil
 		}
 	}
-	return fmt.Errorf("%w: signature is valid but covers a different digest", ErrNoValidSignature)
+	return nil, fmt.Errorf("%w: signature is valid but covers a different digest", ErrNoValidSignature)
 }
 
 func verifySignature(key crypto.PublicKey, msg, sig []byte) bool {
