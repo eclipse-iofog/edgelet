@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -220,6 +221,7 @@ func ContainerConfigFromMicroservice(ms *models.Microservice, hostname string, e
 	secCtx := &runtimeapi.LinuxContainerSecurityContext{
 		Privileged: ms.IsPrivileged,
 	}
+	applyWorkloadConfinement(ms, secCtx)
 
 	// CapAdd / CapDrop
 	if len(ms.CapAdd) > 0 || len(ms.CapDrop) > 0 {
@@ -529,4 +531,24 @@ func LogPathsForCRI(logDir, microserviceUUID string) (logDirectory, logPath stri
 	logDirectory = filepath.Join(logDir, microserviceUUID)
 	logPath = "0.log"
 	return logDirectory, logPath
+}
+
+// EnvWorkloadConfinement: "runtime-default"
+// gives every non-privileged container containerd's default seccomp filter and
+// its default AppArmor profile (cri-containerd.apparmor.d). Unset, a container
+// ran with no seccomp filter and AppArmor unconfined -- measured on a lab node
+// -- which is upstream's behaviour and stays the default. A privileged
+// container is left as it asks: confining it would be meaningless.
+const EnvWorkloadConfinement = "EDGELET_WORKLOAD_CONFINEMENT"
+
+func workloadConfinementEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(EnvWorkloadConfinement)), "runtime-default")
+}
+
+func applyWorkloadConfinement(ms *models.Microservice, secCtx *runtimeapi.LinuxContainerSecurityContext) {
+	if ms == nil || secCtx == nil || ms.IsPrivileged || !workloadConfinementEnabled() {
+		return
+	}
+	secCtx.Seccomp = &runtimeapi.SecurityProfile{ProfileType: runtimeapi.SecurityProfile_RuntimeDefault}
+	secCtx.Apparmor = &runtimeapi.SecurityProfile{ProfileType: runtimeapi.SecurityProfile_RuntimeDefault}
 }
