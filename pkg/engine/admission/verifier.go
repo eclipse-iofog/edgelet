@@ -75,6 +75,15 @@ type Config struct {
 	// org.edgeai.lifecycle=production`). A production node refuses a version
 	// signed only as "test"; empty admits any, as before.
 	Lifecycles []string
+	// BundleDirs hold signature bundles delivered beside the image instead of
+	// fetched from the registry: for a node that
+	// cannot reach a registry, the image is loaded from a transferred archive
+	// and its bundles arrive the same way, or through the Controller as a
+	// config-map volume. A file counts for a digest when its name contains the
+	// digest's hex and it holds one bundle or a JSON array of them. Nothing in
+	// such a file is trusted: each bundle is verified against the trusted keys,
+	// scopes, floors and lifecycle exactly as a fetched one.
+	BundleDirs []string
 }
 
 // LoadKeys reads public keys from files and directories. A directory
@@ -242,10 +251,44 @@ const (
 	LifecycleAnnotation   = "org.edgeai.lifecycle"
 	// EnvLifecycle lists the lifecycle states a node admits (Config.Lifecycles).
 	EnvLifecycle = "EDGELET_ADMISSION_LIFECYCLE"
+	// EnvBundleDirs lists directories of locally delivered bundles (Config.BundleDirs).
+	EnvBundleDirs = "EDGELET_ADMISSION_BUNDLE_DIRS"
 )
 
 // ErrLifecycle: the signature is genuine but not for a lifecycle state this node admits.
 var ErrLifecycle = errors.New("signature is not for a lifecycle state this node admits")
+
+// localBundles returns the bundles in BundleDirs whose file name contains
+// digest's hex. Unreadable files and directories are skipped: a bundle that
+// cannot be read only means the registry is asked, as before.
+func (v *Verifier) localBundles(digest string) [][]byte {
+	hex := strings.TrimPrefix(digest, "sha256:")
+	var out [][]byte
+	for _, dir := range v.cfg.BundleDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.Contains(e.Name(), hex) {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				continue
+			}
+			var many []json.RawMessage
+			if json.Unmarshal(data, &many) == nil {
+				for _, b := range many {
+					out = append(out, []byte(b))
+				}
+				continue
+			}
+			out = append(out, data)
+		}
+	}
+	return out
+}
 
 func (v *Verifier) lifecycleAllows(ann map[string]string) (string, bool) {
 	got := strings.TrimSpace(ann[LifecycleAnnotation])
@@ -446,6 +489,7 @@ func ConfigFromEnv() (*Config, error) {
 		CacheDir:           cacheDir,
 		Timeout:            timeout,
 		Lifecycles:         splitList(os.Getenv(EnvLifecycle)),
+		BundleDirs:         splitList(os.Getenv(EnvBundleDirs)),
 	}, nil
 }
 
@@ -640,8 +684,20 @@ func (v *Verifier) VerifyDigestWith(ctx context.Context, imageRef, digest string
 		// them, and still stand for the image without them.)
 		v.forget(key)
 	}
+	local := v.localBundles(digest)
+	var localErr error
+	for _, b := range local {
+		if localErr = v.accept(b, digest, trusted); localErr == nil {
+			v.remember(key, b)
+			return nil
+		}
+	}
 	bundles, err := v.registry.FetchBundles(ctx, loc, digest)
 	if err != nil {
+		if len(local) > 0 {
+			return fmt.Errorf("admission: %s@%s: registry unreachable (%v), and no local bundle is acceptable: %w",
+				imageRef, digest, err, localErr)
+		}
 		return fmt.Errorf("admission: %s@%s: %w", imageRef, digest, err)
 	}
 	if len(bundles) == 0 {
