@@ -70,6 +70,11 @@ type Config struct {
 	Timeout            time.Duration
 	HTTPClient         *http.Client
 	Credentials        Credentials
+	// Lifecycles, when set, are the lifecycle states this node admits: a signature counts only if its signed payload
+	// carries org.edgeai.lifecycle with one of them (`cosign sign -a
+	// org.edgeai.lifecycle=production`). A production node refuses a version
+	// signed only as "test"; empty admits any, as before.
+	Lifecycles []string
 }
 
 // LoadKeys reads public keys from files and directories. A directory
@@ -234,7 +239,26 @@ func knownCapability(c string) bool { return c == CapHostNetwork || c == CapPriv
 const (
 	generationFloorPrefix = "min-generation="
 	GenerationAnnotation  = "org.edgeai.generation"
+	LifecycleAnnotation   = "org.edgeai.lifecycle"
+	// EnvLifecycle lists the lifecycle states a node admits (Config.Lifecycles).
+	EnvLifecycle = "EDGELET_ADMISSION_LIFECYCLE"
 )
+
+// ErrLifecycle: the signature is genuine but not for a lifecycle state this node admits.
+var ErrLifecycle = errors.New("signature is not for a lifecycle state this node admits")
+
+func (v *Verifier) lifecycleAllows(ann map[string]string) (string, bool) {
+	got := strings.TrimSpace(ann[LifecycleAnnotation])
+	if len(v.cfg.Lifecycles) == 0 {
+		return got, true
+	}
+	for _, want := range v.cfg.Lifecycles {
+		if strings.EqualFold(got, want) {
+			return got, true
+		}
+	}
+	return got, false
+}
 
 // ErrStaleSignature: the signature is genuine but older than its publisher's floor.
 var ErrStaleSignature = errors.New("signature is below its publisher's generation floor")
@@ -275,6 +299,13 @@ func (v *Verifier) accept(b []byte, digest string, keys []crypto.PublicKey) erro
 		floor := generationFloor(scopes[mustFingerprint(k)])
 		if gen := signedGeneration(ann); gen < floor {
 			stale = fmt.Errorf("%w: signed at generation %d, the floor is %d", ErrStaleSignature, gen, floor)
+			continue
+		}
+		if got, ok := v.lifecycleAllows(ann); !ok {
+			if got == "" {
+				got = "none"
+			}
+			stale = fmt.Errorf("%w: signed for %q, this node admits %s", ErrLifecycle, got, strings.Join(v.cfg.Lifecycles, ", "))
 			continue
 		}
 		return nil
@@ -414,6 +445,7 @@ func ConfigFromEnv() (*Config, error) {
 		InsecureRegistries: splitList(os.Getenv(EnvInsecure)),
 		CacheDir:           cacheDir,
 		Timeout:            timeout,
+		Lifecycles:         splitList(os.Getenv(EnvLifecycle)),
 	}, nil
 }
 
@@ -624,7 +656,7 @@ func (v *Verifier) VerifyDigestWith(ctx context.Context, imageRef, digest string
 	}
 	// A genuine signature below its publisher's floor is stale, not mis-scoped:
 	// the trusted key did verify it, so the scope message below would mislead.
-	if errors.Is(lastErr, ErrStaleSignature) {
+	if errors.Is(lastErr, ErrStaleSignature) || errors.Is(lastErr, ErrLifecycle) {
 		return fmt.Errorf("admission: %s@%s: %w", imageRef, digest, lastErr)
 	}
 	// Say so when the signature is genuine but its key is scoped elsewhere: "no
