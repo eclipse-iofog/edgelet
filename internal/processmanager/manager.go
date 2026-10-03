@@ -2598,7 +2598,19 @@ func (pm *ProcessManager) KillMicroservice(microserviceUUID string) error {
 }
 
 // RestartMicroservice performs stop then start for a runtime microservice container.
+//
+// A Controller-managed microservice is marked in flight for the whole restart,
+// stop included, so the reconciler leaves it alone meanwhile. It used to be marked
+// only for the recreate: a container slow to stop (its full grace period) was seen
+// stopped by a reconcile pass, which started it while the restart recreated it,
+// and one of the two creates failed ("failed to create shim task: ttrpc: closed").
 func (pm *ProcessManager) RestartMicroservice(microserviceUUID string) error {
+	if pm.microserviceManager != nil {
+		if managedMS := pm.microserviceManager.FindLatestMicroserviceByUUID(microserviceUUID); managedMS != nil {
+			managedMS.SetIsUpdating(true)
+			defer managedMS.SetIsUpdating(false)
+		}
+	}
 	if err := pm.StopMicroservice(microserviceUUID); err != nil {
 		return err
 	}
