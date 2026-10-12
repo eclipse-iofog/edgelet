@@ -109,7 +109,64 @@ func (vmm *VolumeMountManager) init() {
 	// Rebuild type cache after loading from store
 	vmm.rebuildTypeCache()
 
+	vmm.retrackExistingMounts()
+
 	logging.LogInfo(moduleName, "Volume mount manager initialized successfully")
+}
+
+// retrackExistingMounts records, for every volume mount, the microservices that
+// already have a per-microservice copy of it on disk, and brings each copy up to
+// the volume's current version. A container that outlives an agent restart keeps
+// its copy; without this, a copy that was current when its container was
+// recreated was never recorded as a user of the volume (the fast path of
+// PrepareMicroserviceVolumeMount returned before tracking it), and no later update
+// of the volume reached it -- measured on a lab node whose NATS kept the account
+// JWTs and leaf configuration of eleven days earlier while the node's own copy
+// was current, refusing every new account's users.
+func (vmm *VolumeMountManager) retrackExistingMounts() {
+	vmm.indexLock.Lock()
+	defer vmm.indexLock.Unlock()
+	msRoot := filepath.Join(vmm.baseDirectory, microservicesDir)
+	entries, err := os.ReadDir(msRoot)
+	if err != nil {
+		return
+	}
+	type vol struct {
+		name   string
+		vmType VolumeMountType
+	}
+	seen := map[vol]bool{}
+	changed := 0
+	for _, ms := range entries {
+		if !ms.IsDir() {
+			continue
+		}
+		for _, vmType := range []VolumeMountType{VolumeMountTypeConfigMap, VolumeMountTypeSecret} {
+			dir := filepath.Join(msRoot, ms.Name(), "volumes", getTypePrefix(vmType))
+			vols, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, v := range vols {
+				if !v.IsDir() {
+					continue
+				}
+				if vmm.trackMicroserviceUsageUnsafe(v.Name(), ms.Name(), true) {
+					changed++
+				}
+				seen[vol{v.Name(), vmType}] = true
+			}
+		}
+	}
+	for v := range seen {
+		vmm.syncMicroserviceSymlinksUnsafe(v.name, v.vmType)
+	}
+	if changed > 0 {
+		vmm.persistToStore()
+	}
+	if len(seen) > 0 {
+		logging.LogInfo(moduleName, fmt.Sprintf("Synced %d volume mount(s) to their per-microservice copies on disk (%d use(s) newly tracked)", len(seen), changed))
+	}
 }
 
 // loadFromStore loads the in-memory mount index from controller_volume_mounts SQLite.
@@ -1042,7 +1099,11 @@ func (vmm *VolumeMountManager) PrepareMicroserviceVolumeMount(microserviceUUID, 
 		if currentTarget == versionedDirName {
 			_ = os.Chmod(mountPath, bindMountDirMode)                                  // #nosec G302 -- migrate legacy 0700 dirs
 			_ = os.Chmod(filepath.Join(mountPath, versionedDirName), bindMountDirMode) // #nosec G302 -- migrate legacy 0700 dirs
-			return mountPath                                                           // already up to date
+			// Up to date now, but later updates must reach it too: track it, as the
+			// slow path does (it returned untracked, and a recreated container whose
+			// copy was current never saw another update).
+			vmm.trackMicroserviceUsage(volumeName, microserviceUUID, true)
+			return mountPath
 		}
 	}
 
@@ -1088,12 +1149,17 @@ func (vmm *VolumeMountManager) PrepareMicroserviceVolumeMount(microserviceUUID, 
 func (vmm *VolumeMountManager) trackMicroserviceUsage(volumeName, microserviceUUID string, add bool) {
 	vmm.indexLock.Lock()
 	defer vmm.indexLock.Unlock()
-	vmm.trackMicroserviceUsageUnsafe(volumeName, microserviceUUID, add)
+	// Persisted at once: the list is what later updates are synced to, and an
+	// agent restart reloads it from the store.
+	if vmm.trackMicroserviceUsageUnsafe(volumeName, microserviceUUID, add) {
+		vmm.persistToStore()
+	}
 }
 
 // trackMicroserviceUsageUnsafe is the lock-free variant of trackMicroserviceUsage.
-// Caller must already hold indexLock (read or write).
-func (vmm *VolumeMountManager) trackMicroserviceUsageUnsafe(volumeName, microserviceUUID string, add bool) {
+// Caller must already hold indexLock (read or write). It reports whether the
+// volume's list of microservices changed.
+func (vmm *VolumeMountManager) trackMicroserviceUsageUnsafe(volumeName, microserviceUUID string, add bool) bool {
 	for uuid, mountDataValue := range vmm.mountIndex {
 		mountData, ok := mountDataValue.(map[string]any)
 		if !ok {
@@ -1123,9 +1189,12 @@ func (vmm *VolumeMountManager) trackMicroserviceUsageUnsafe(volumeName, microser
 			}
 		}
 
-		if add && !found {
+		if add == found {
+			return false
+		}
+		if add {
 			microservicesArray = append(microservicesArray, microserviceUUID)
-		} else if !add && found {
+		} else {
 			// Remove microservice from list
 			newArray := []any{}
 			for _, ms := range microservicesArray {
@@ -1145,8 +1214,9 @@ func (vmm *VolumeMountManager) trackMicroserviceUsageUnsafe(volumeName, microser
 
 		// Update index (using uuid to update the correct entry)
 		vmm.mountIndex[uuid] = newMountData
-		break
+		return true
 	}
+	return false
 }
 
 // GetVolumeMountByName gets volume mount info by name
