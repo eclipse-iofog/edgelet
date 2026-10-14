@@ -144,26 +144,30 @@ func (fa *FieldAgent) loadMicroservices(fromFile bool) ([]*models.Microservice, 
 		// Parse the controller response
 		if msArray, ok := result["microservices"].([]any); ok {
 			logging.LogDebug(moduleName, fmt.Sprintf("Received %d microservices from controller", len(msArray)))
+			// A microservice that cannot be read fails the whole load, so the
+			// change is not acknowledged and is fetched again at the next poll.
+			// Skipping it let the load succeed and the change be acknowledged
+			// without that microservice, which then never arrived.
 			for i, ms := range msArray {
 				msMap, ok := ms.(map[string]any)
 				if !ok {
-					continue
+					return nil, fmt.Errorf("microservice at index %d is not an object", i)
 				}
 				microservice, err := parseMicroservice(msMap)
 				if err != nil {
-					logging.LogError(moduleName, fmt.Sprintf("Unable to parse microservice at index %d: %v", i, err), err)
-					if uuid, ok := msMap["uuid"].(string); ok {
-						logging.LogDebug(moduleName, fmt.Sprintf("Failed microservice UUID: %s", uuid))
-					}
-					continue
+					uuid, _ := msMap["uuid"].(string)
+					logging.LogError(moduleName, fmt.Sprintf("Unable to parse microservice at index %d (%s): %v", i, uuid, err), err)
+					return nil, fmt.Errorf("unable to parse microservice %s: %w", uuid, err)
 				}
 				microserviceList = append(microserviceList, microservice)
 			}
 			logging.LogDebug(moduleName, fmt.Sprintf("Successfully parsed %d out of %d microservices", len(microserviceList), len(msArray)))
 
 			// Persist to SQLite store
+			// Not persisted is not received: a restart reloads from the store.
 			if err := saveControllerMicroservicesToStore(microserviceList); err != nil {
 				logging.LogError(moduleName, "Failed to save microservices to store", err)
+				return nil, fmt.Errorf("unable to save microservices to the store: %w", err)
 			}
 		} else {
 			return nil, errors.New("error loading microservices from IOFog controller: invalid response format")
