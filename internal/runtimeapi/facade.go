@@ -1141,8 +1141,18 @@ func (f *Facade) removeLocalWorkloadRecord(local *models.LocalDeployedMicroservi
 	local.LastTransitionAt = nowSec
 	local.DeletedAt = &nowSec
 	_ = f.db.UpsertLocalWorkload(local)
-	if strings.TrimSpace(local.ContainerID) != "" {
-		_ = processmanager.GetInstance().RemoveContainerByContainerID(local.ContainerID)
+	// The recorded container, and then every container labelled with this
+	// deployment: a deployment removed while it was being created has no
+	// container id yet, and one whose container was recreated holds a stale
+	// one. Removing by the recorded id alone left the container running with
+	// no record, listed as <unknown> (three on one lab node, 2026-10-14).
+	if cid := strings.TrimSpace(local.ContainerID); cid != "" {
+		if err := processmanager.GetInstance().RemoveContainerByContainerID(cid); err != nil {
+			logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("local rm: removing container %s of %s: %v", cid, uuid, err))
+		}
+	}
+	if err := processmanager.GetInstance().RemoveMicroservice(uuid); err != nil && !containerGone(err) {
+		logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("local rm: removing the containers of %s: %v", uuid, err))
 	}
 	disk := ""
 	if f.cfg != nil {
@@ -1159,6 +1169,16 @@ func (f *Facade) removeLocalWorkloadRecord(local *models.LocalDeployedMicroservi
 		}
 	}
 	return uuid, nil
+}
+
+// containerGone: nothing left to remove, or a process manager without a runtime (tests).
+func containerGone(err error) bool {
+	if err == nil {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "no such container") ||
+		strings.Contains(msg, "not initialized")
 }
 
 func (f *Facade) RemoveRuntimeMicroservice(selector string) (string, error) {
@@ -1275,11 +1295,16 @@ func (f *Facade) DeleteLocalDeployment(id string) error {
 			return fmt.Errorf("%d local deployments are named %q: delete one by its id", len(matches), uuid)
 		}
 	}
-	if err := f.db.DeleteLocalWorkload(uuid); err != nil {
+	// The same removal as `edgelet ms rm`: the deployment's containers go with
+	// its record. Deleting the record alone left the container running, listed
+	// as <unknown> -- a released application kept running on the node (lab:
+	// six such containers on two nodes, 2026-10-14).
+	local, err := f.db.GetLocalWorkload(uuid)
+	if err != nil {
 		return err
 	}
-	processmanager.GetInstance().MarkReconcile(uuid)
-	return nil
+	_, err = f.removeLocalWorkloadRecord(local, false)
+	return err
 }
 
 func (f *Facade) ensureRuntimeClassSupported() error {
@@ -1673,6 +1698,16 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 	localItem.ObservedGeneration = localItem.Generation
 	localItem.LastError = ""
 	localItem.LastTransitionAt = time.Now().Unix()
+	// Deleted while it was being created: the delete found no container to
+	// remove, and persisting "running" now would bring the deployment back.
+	// Remove what this apply started instead.
+	if cur, getErr := f.db.GetLocalWorkload(deploymentID); errors.Is(getErr, sql.ErrNoRows) || (getErr == nil && cur != nil && cur.DeletedAt != nil) {
+		if rmErr := processmanager.GetInstance().RemoveContainerByContainerID(containerID); rmErr != nil {
+			logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("local deploy deleted during apply deploymentId=%s: removing container %s: %v", deploymentID, containerID, rmErr))
+		}
+		logging.LogInfo(runtimeAPIModuleName, fmt.Sprintf("local deploy deleted during apply deploymentId=%s; its container removed", deploymentID))
+		return "", nil, fmt.Errorf("local deployment %s was deleted while it was being applied", deploymentID)
+	}
 	emitDeployProgress(progress, DeployStagePersisting, "saving running deployment state")
 	if err := f.UpsertLocalDeployment(localItem); err != nil {
 		if container, lookupErr := processmanager.GetInstance().GetContainerByID(containerID); lookupErr == nil && container != nil {
