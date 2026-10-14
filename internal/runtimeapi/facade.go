@@ -1245,11 +1245,40 @@ func (f *Facade) GetLocalDeployment(id string) (*models.LocalDeployedMicroservic
 }
 
 // DeleteLocalDeployment removes local deployment by id.
+// DeleteLocalDeployment deletes a local deployment by its id, or by its name
+// when no deployment has that id. A name matched nothing and the delete still
+// answered success, so a deployment asked away by name ran on (measured in the
+// lab: over ten minutes). It now resolves the name, and when nothing matches
+// returns sql.ErrNoRows, which the API answers as 404.
 func (f *Facade) DeleteLocalDeployment(id string) error {
-	if err := f.db.DeleteLocalWorkload(id); err != nil {
+	uuid := strings.TrimSpace(id)
+	if _, err := f.db.GetLocalWorkload(uuid); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		items, listErr := f.db.ListLocalWorkloads()
+		if listErr != nil {
+			return listErr
+		}
+		var matches []string
+		for _, item := range items {
+			if item != nil && strings.EqualFold(strings.TrimSpace(item.MicroserviceName), uuid) {
+				matches = append(matches, item.LocalUUID)
+			}
+		}
+		switch len(matches) {
+		case 0:
+			return fmt.Errorf("no local deployment with id or name %q: %w", uuid, sql.ErrNoRows)
+		case 1:
+			uuid = matches[0]
+		default:
+			return fmt.Errorf("%d local deployments are named %q: delete one by its id", len(matches), uuid)
+		}
+	}
+	if err := f.db.DeleteLocalWorkload(uuid); err != nil {
 		return err
 	}
-	processmanager.GetInstance().MarkReconcile(id)
+	processmanager.GetInstance().MarkReconcile(uuid)
 	return nil
 }
 

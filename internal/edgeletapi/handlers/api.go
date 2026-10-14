@@ -1427,6 +1427,10 @@ func (h *EdgeletAPIHandler) HandleDeployMicroservices(w http.ResponseWriter, r *
 		writeSuccess(w, http.StatusOK, item)
 	case http.MethodDelete:
 		if err := h.facade.DeleteLocalDeployment(id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, err.Error(), nil)
+				return
+			}
 			writeAPIError(w, http.StatusInternalServerError, ErrCodeInternal, err.Error(), nil)
 			return
 		}
