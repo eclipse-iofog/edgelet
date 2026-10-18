@@ -10,6 +10,7 @@ import (
 
 	"github.com/eclipse-iofog/edgelet/internal/config"
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/observedgen"
 	"github.com/eclipse-iofog/edgelet/internal/serviceaccount"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/internal/volumemount"
@@ -267,6 +268,22 @@ func parseMicroservice(data map[string]any) (*models.Microservice, error) {
 	}
 	if rebuild, ok := data["rebuild"].(bool); ok {
 		microservice.Rebuild = rebuild
+	}
+	if g, ok := jsonInt64(data["generation"]); ok {
+		microservice.Generation = g
+	}
+	if g, ok := jsonInt64(data["rebuildGeneration"]); ok {
+		microservice.RebuildGeneration = g
+	}
+	// The Controller clears rebuild as it hands it out, so a response that never
+	// arrived lost it. It now also sends the generation of the rebuild, kept, and
+	// a rebuild this node has not converged past is done whatever the flag says.
+	// Only for a microservice the node has converged at before: one it never ran
+	// is created anyway.
+	if microservice.RebuildGeneration > 0 && microservice.MicroserviceUUID != "" {
+		if seen, ok := observedgen.Get(microservice.MicroserviceUUID); ok && microservice.RebuildGeneration > seen {
+			microservice.Rebuild = true
+		}
 	}
 	if hostNetworkMode, ok := data["hostNetworkMode"].(bool); ok {
 		microservice.HostNetworkMode = hostNetworkMode

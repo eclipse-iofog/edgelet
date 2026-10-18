@@ -15,6 +15,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/gps"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/network"
+	"github.com/eclipse-iofog/edgelet/internal/observedgen"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
 	"github.com/eclipse-iofog/edgelet/internal/runtimestate"
 	"github.com/eclipse-iofog/edgelet/internal/serviceaccount"
@@ -340,6 +341,7 @@ func (fa *FieldAgent) getFogStatus() map[string]any {
 		GetExecSessionManager().ListActiveControllerSessionIDs,
 	)
 	microserviceStatusJSON = annotateMicroserviceStatusForControlRestart(microserviceStatusJSON)
+	microserviceStatusJSON = annotateMicroserviceStatusObservedGeneration(microserviceStatusJSON, observedgen.Snapshot())
 
 	// Get repository status JSON
 	repositoryStatusJSON := processManagerStatus.GetJSONRegistriesStatus()
@@ -420,6 +422,8 @@ func (fa *FieldAgent) getFogStatus() map[string]any {
 	if processmanager.IsQuiesced() {
 		status["controlPlaneQuiesced"] = true
 	}
+	// Each status item carries observedGeneration.
+	status["observesGeneration"] = true
 
 	return status
 }

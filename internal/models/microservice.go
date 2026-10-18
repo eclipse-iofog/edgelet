@@ -14,17 +14,21 @@ type Microservice struct {
 	ImageName        string `json:"imageName" yaml:"imageName"`
 
 	// Optional fields
-	PortMappings           []*PortMapping    `json:"portMappings,omitempty" yaml:"portMappings,omitempty"`
-	Config                 *string           `json:"config,omitempty" yaml:"config,omitempty"`
-	RunAsUser              *string           `json:"runAsUser,omitempty" yaml:"runAsUser,omitempty"`
-	RunAsGroup             *string           `json:"runAsGroup,omitempty" yaml:"runAsGroup,omitempty"`
-	SupplementalGroups     []int64           `json:"supplementalGroups,omitempty" yaml:"supplementalGroups,omitempty"`
-	Platform               *string           `json:"platform,omitempty" yaml:"platform,omitempty"`
-	Runtime                *string           `json:"runtime,omitempty" yaml:"runtime,omitempty"`
-	ContainerID            string            `json:"containerId" yaml:"containerId"`
-	RegistryID             int               `json:"registryId" yaml:"registryId"`
-	ContainerIPAddress     *string           `json:"containerIpAddress,omitempty" yaml:"containerIpAddress,omitempty"`
-	Rebuild                bool              `json:"rebuild" yaml:"rebuild"`
+	PortMappings       []*PortMapping `json:"portMappings,omitempty" yaml:"portMappings,omitempty"`
+	Config             *string        `json:"config,omitempty" yaml:"config,omitempty"`
+	RunAsUser          *string        `json:"runAsUser,omitempty" yaml:"runAsUser,omitempty"`
+	RunAsGroup         *string        `json:"runAsGroup,omitempty" yaml:"runAsGroup,omitempty"`
+	SupplementalGroups []int64        `json:"supplementalGroups,omitempty" yaml:"supplementalGroups,omitempty"`
+	Platform           *string        `json:"platform,omitempty" yaml:"platform,omitempty"`
+	Runtime            *string        `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	ContainerID        string         `json:"containerId" yaml:"containerId"`
+	RegistryID         int            `json:"registryId" yaml:"registryId"`
+	ContainerIPAddress *string        `json:"containerIpAddress,omitempty" yaml:"containerIpAddress,omitempty"`
+	Rebuild            bool           `json:"rebuild" yaml:"rebuild"`
+	// Delivery by generation: the Controller's generation of this
+	// microservice, and the generation at which it last asked for a rebuild.
+	Generation             int64             `json:"generation,omitempty" yaml:"generation,omitempty"`
+	RebuildGeneration      int64             `json:"rebuildGeneration,omitempty" yaml:"rebuildGeneration,omitempty"`
 	HostNetworkMode        bool              `json:"hostNetworkMode" yaml:"hostNetworkMode"`
 	IsPrivileged           bool              `json:"isPrivileged" yaml:"isPrivileged"`
 	LogSize                int64             `json:"logSize" yaml:"logSize"`

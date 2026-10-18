@@ -77,6 +77,8 @@ type desiredView struct {
 	Delete            bool     `json:"delete,omitempty"`
 	DeleteWithCleanup bool     `json:"deleteWithCleanup,omitempty"`
 	Rebuild           bool     `json:"rebuild,omitempty"`
+	// A new generation wakes a pass, which stamps it when nothing has to change.
+	Generation int64 `json:"generation,omitempty"`
 }
 
 func desiredSignature(ms *models.Microservice) string {
@@ -99,6 +101,7 @@ func desiredSignature(ms *models.Microservice) string {
 		Delete:            ms.Delete,
 		DeleteWithCleanup: ms.DeleteWithCleanup,
 		Rebuild:           ms.Rebuild,
+		Generation:        ms.Generation,
 	}
 	raw, err := json.Marshal(view)
 	if err != nil {

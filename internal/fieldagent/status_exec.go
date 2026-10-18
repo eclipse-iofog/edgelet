@@ -70,3 +70,35 @@ func enrichMicroserviceStatusExecSessionIDs(rawJSON string, listFn func(msUUID s
 	}
 	return string(out)
 }
+
+// annotateMicroserviceStatusObservedGeneration adds to each status item the
+// generation the node converged at, so the Controller can tell a change that
+// never arrived from one still being applied, and send it again.
+func annotateMicroserviceStatusObservedGeneration(rawJSON string, observed map[string]int64) string {
+	if len(observed) == 0 {
+		return rawJSON
+	}
+	var items []map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &items); err != nil || len(items) == 0 {
+		return rawJSON
+	}
+	changed := false
+	for _, item := range items {
+		msUUID, ok := item["id"].(string)
+		if !ok || msUUID == "" {
+			continue
+		}
+		if g, ok := observed[msUUID]; ok {
+			item["observedGeneration"] = g
+			changed = true
+		}
+	}
+	if !changed {
+		return rawJSON
+	}
+	out, err := json.Marshal(items)
+	if err != nil {
+		return rawJSON
+	}
+	return string(out)
+}

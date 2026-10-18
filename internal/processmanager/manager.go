@@ -16,6 +16,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/modelcatalog"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/network"
+	"github.com/eclipse-iofog/edgelet/internal/observedgen"
 	"github.com/eclipse-iofog/edgelet/internal/runtimeops"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/store"
@@ -1238,6 +1239,9 @@ func (pm *ProcessManager) finishTask(task *ContainerTask, err error) {
 	})
 	if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil {
 		ms.SetIsUpdating(false)
+		// The node has the change and has acted on it; sending it again
+		// would not help, and the failure is in the status.
+		observedgen.Stamp(ms.MicroserviceUUID, ms.Generation)
 	}
 }
 
@@ -1297,6 +1301,9 @@ func (pm *ProcessManager) parkAdmissionDenied(task *ContainerTask, err error) bo
 	})
 	if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil {
 		ms.SetIsUpdating(false)
+		// Refused, with the reason in the status: resending the list cannot change
+		// that, a published signature does, and the back-off retries.
+		observedgen.Stamp(ms.MicroserviceUUID, ms.Generation)
 	}
 	return true
 }
@@ -1431,6 +1438,12 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 	pm.logger.Debugf("Executing task %s for microservice %s", task.Action, task.MicroserviceUUID)
 
 	ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID)
+	// The generation this task applies: the snapshot it runs with, read once, so
+	// a newer one that arrives while it runs stays to be observed.
+	var generation int64
+	if ms != nil {
+		generation = ms.Generation
+	}
 
 	var err error
 	switch task.Action {
@@ -1465,6 +1478,9 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 	if err == nil {
 		if task.Action == TaskActionAdd || task.Action == TaskActionUpdate || task.Action == TaskActionRemove || task.Action == TaskActionRemoveWithCleanup {
 			pm.admissionCleared(task.MicroserviceUUID)
+		}
+		if ms != nil && (task.Action == TaskActionAdd || task.Action == TaskActionUpdate) {
+			observedgen.Stamp(task.MicroserviceUUID, generation)
 		}
 		runtimeops.Emit(opCtx, runtimeops.RuntimeEvent{
 			Event:      runtimeops.EventTaskCompleted,
@@ -1995,6 +2011,9 @@ func (pm *ProcessManager) updateMicroservice(container *engine.Container, ms *mo
 			status.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 		})
 		pm.enqueueUpdate(ms)
+	} else if status.Status == models.MicroserviceStateRunning && !ms.Rebuild && !ms.GetIsUpdating() {
+		// Running and what its microservice asks for: converged at this generation.
+		observedgen.Stamp(ms.MicroserviceUUID, ms.Generation)
 	}
 
 	pm.logger.Debug("Finished update microservice")
