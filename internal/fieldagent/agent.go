@@ -262,7 +262,7 @@ func (fa *FieldAgent) Start() error {
 
 	// Start background workers
 	logging.LogDebug(moduleName, "Starting background workers")
-	fa.wg.Add(8)
+	fa.wg.Add(9)
 	go fa.bootstrapControllerSync()
 	go fa.pingControllerWorker()
 	go fa.runChangesWorker()
@@ -271,6 +271,7 @@ func (fa *FieldAgent) Start() error {
 	go fa.localAPITokenRotationWorker()
 	go fa.serviceAccountTokenRotationWorker()
 	go fa.controllerRegisterWorker()
+	go fa.natsWatchWorker()
 
 	logging.LogInfo(moduleName, "Field Agent started successfully")
 	return nil

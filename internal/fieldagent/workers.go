@@ -22,6 +22,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/internal/version"
+	"github.com/eclipse-iofog/edgelet/internal/volumemount"
 )
 
 // workerFreq returns a non-zero duration, falling back to the default if the
@@ -424,6 +425,12 @@ func (fa *FieldAgent) getFogStatus() map[string]any {
 	}
 	// Each status item carries observedGeneration.
 	status["observesGeneration"] = true
+	// The version of each volume mount held, and what the node found its NATS
+	// running: the Controller resends a lagging mount and shows the rest.
+	status["volumeMountVersions"] = volumemount.GetInstance().HeldVersions()
+	if r := sharedNatsWatcher().Current(); r != nil {
+		status["natsConfig"] = r
+	}
 
 	return status
 }

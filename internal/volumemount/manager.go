@@ -999,9 +999,16 @@ func (vmm *VolumeMountManager) cleanupOldVersions(mountPath string) {
 		return
 	}
 
+	// The directory ..data points to is in use, whatever its age: a newer one left
+	// by an update that failed before the swap, or put there by hand, must not get
+	// it deleted (a copy left pointing at nothing, its file gone).
+	current, _ := os.Readlink(filepath.Join(mountPath, "..data"))
 	var versionDirs []os.DirEntry
 	for _, entry := range entries {
 		name := entry.Name()
+		if name == current {
+			continue
+		}
 		// Check if it's a versioned directory (starts with .. and matches pattern)
 		if strings.HasPrefix(name, "..") && len(name) > 2 {
 			// Simple pattern check: .. followed by timestamp pattern
@@ -1011,7 +1018,11 @@ func (vmm *VolumeMountManager) cleanupOldVersions(mountPath string) {
 		}
 	}
 
-	if len(versionDirs) <= maxVersionHistory {
+	keep := maxVersionHistory
+	if current != "" {
+		keep-- // the one in use counts toward the history
+	}
+	if len(versionDirs) <= keep {
 		return
 	}
 	// Sort by modification time (oldest first)
@@ -1031,7 +1042,7 @@ func (vmm *VolumeMountManager) cleanupOldVersions(mountPath string) {
 	})
 
 	// Delete old versions, keeping last MAX_VERSION_HISTORY
-	toDelete := len(versionDirs) - maxVersionHistory
+	toDelete := len(versionDirs) - keep
 	for i := 0; i < toDelete && i < len(versionDirs); i++ {
 		versionPath := filepath.Join(mountPath, versionDirs[i].Name())
 		if err := os.RemoveAll(versionPath); err != nil {
