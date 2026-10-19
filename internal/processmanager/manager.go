@@ -1437,6 +1437,9 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 
 	pm.logger.Debugf("Executing task %s for microservice %s", task.Action, task.MicroserviceUUID)
 
+	if task.Action == TaskActionAdd || task.Action == TaskActionUpdate || task.Action == TaskActionRemove || task.Action == TaskActionRemoveWithCleanup {
+		defer beginExecuting(task.MicroserviceUUID)()
+	}
 	ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID)
 	// The generation this task applies: the snapshot it runs with, read once, so
 	// a newer one that arrives while it runs stays to be observed.
@@ -1453,7 +1456,11 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 			err = normalizeCatalogTaskError(task.MicroserviceUUID, err)
 		}
 	case TaskActionUpdate:
-		if ms != nil {
+		if ms != nil && pm.updateAlreadyApplied(ms) {
+			// Nothing left to do: stamped below as converged (rebuild_once.go).
+			pm.logger.Infof("Update of %s already applied by an earlier task; not recreating", task.MicroserviceUUID)
+			ms.SetIsUpdating(false)
+		} else if ms != nil {
 			err = pm.containerManager.UpdateContainer(opCtx, ms, false)
 			err = normalizeCatalogTaskError(task.MicroserviceUUID, err)
 		}
@@ -1557,9 +1564,10 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		// Skip microservices that already have an in-flight ADD or UPDATE task.
 		// IsUpdating is set before enqueueing and cleared when the task finishes,
 		// ensuring we never flood the queue with duplicate tasks.
-		if ms.GetIsUpdating() {
+		if ms.GetIsUpdating() || isExecuting(ms.MicroserviceUUID) {
 			continue
 		}
+		clearDoneRebuild(ms)
 		if pm.isControlPlaneManagedMicroservice(ms) {
 			continue
 		}
