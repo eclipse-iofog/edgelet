@@ -129,3 +129,16 @@ func TestQueuedUpdateForADoneRebuildIsApplied(t *testing.T) {
 		t.Fatal("a rebuild still due is something to do")
 	}
 }
+
+// node-25, 2026-10-19, second form: the list the store reloads at start carries
+// the rebuild flag a fetch set for a rebuild already done. With its generations
+// kept, the pass sees the rebuild was converged past and does not do it again.
+func TestReloadedRebuildFlagOfADoneRebuildIsNotDone(t *testing.T) {
+	withObserved(t, map[string]int64{"ms-a": 6})
+	pm, ms := rebuildPM(t, 5)
+	ms.Generation = 6
+	pm.handleLatestMicroservices(&reconcileCycleStats{})
+	if n := updatesFor(pm, "ms-a"); n != 0 {
+		t.Fatalf("a reloaded flag of a done rebuild queued %d UPDATEs", n)
+	}
+}

@@ -47,6 +47,10 @@ func (d *DB) SaveControllerMicroservices(microservices []*models.Microservice) e
 		}
 	}
 
+	if err := saveMicroserviceGenerations(tx, microservices); err != nil {
+		return err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -105,7 +109,14 @@ func (d *DB) LoadControllerMicroservices() ([]*models.Microservice, error) {
 	if result == nil {
 		result = make([]*models.Microservice, 0)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
+	if err := d.loadMicroserviceGenerations(result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // ClearControllerMicroservices removes all controller microservice rows (used on deprovision).

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/observedgen"
 	"github.com/eclipse-iofog/edgelet/internal/runtimeops"
 	"github.com/google/uuid"
 )
@@ -32,6 +33,15 @@ func (pm *ProcessManager) emitReconcileDecision(msUUID, decision, reason, messag
 		"decision": decision,
 		"reason":   reason,
 	}
+	// What a rebuild decision was taken on: the flag alone did not
+	// say whether it was due (a delivery-generation test, 2026-10-19).
+	if ms := pm.findLatest(msUUID); ms != nil && (ms.Generation > 0 || ms.RebuildGeneration > 0) {
+		fields["generation"] = ms.Generation
+		fields["rebuildGeneration"] = ms.RebuildGeneration
+		if seen, ok := observedgen.Get(msUUID); ok {
+			fields["observedGeneration"] = seen
+		}
+	}
 	for k, v := range extra {
 		fields[k] = v
 	}
@@ -45,6 +55,13 @@ func (pm *ProcessManager) emitReconcileDecision(msUUID, decision, reason, messag
 		Message: message,
 		Fields:  fields,
 	})
+}
+
+func (pm *ProcessManager) findLatest(uuid string) *models.Microservice {
+	if pm.microserviceManager == nil || uuid == "" {
+		return nil
+	}
+	return pm.microserviceManager.FindLatestMicroserviceByUUID(uuid)
 }
 
 func reconcileUpdateReason(ms *models.Microservice, status *models.MicroserviceStatus) string {
