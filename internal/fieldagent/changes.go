@@ -42,8 +42,13 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 			}
 		}
 
-		// Process config change
-		if configChange, ok := changes["config"].(bool); ok && configChange && !initialization {
+		// Process config change -- during initialization too. Skipped there, it was
+		// still acknowledged (resetChanges stays true, the controller deletes the
+		// row), and a change made after the start-up config read was lost: node-03
+		// never got edgeGuardFrequency 0 after a restart whose first change cycles
+		// failed against restarting Controllers (2026-10-20). Fetching the config is
+		// idempotent, unlike reboot, version and deleteNode, which stay skipped.
+		if configChange, ok := changes["config"].(bool); ok && configChange {
 			logging.LogDebug(moduleName, "Processing config change")
 			if err := fa.getFogConfig(); err != nil {
 				logging.LogError(moduleName, "Unable to get config", err)
