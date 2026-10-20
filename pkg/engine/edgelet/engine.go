@@ -1491,29 +1491,71 @@ func (e *Engine) ContainerImageDigests(containerID string) ([]string, error) {
 	if ref == "" {
 		return nil, fmt.Errorf("CRI reports no image for container %s", containerID)
 	}
-	if at := strings.LastIndex(ref, "@"); at >= 0 {
-		return []string{ref[at+1:]}, nil
-	}
 	imgs, err := e.client.ListImages(ctx)
 	if err != nil {
+		if at := strings.LastIndex(ref, "@"); at >= 0 {
+			return []string{ref[at+1:]}, nil
+		}
 		return nil, fmt.Errorf("list images to resolve %s: %w", ref, err)
 	}
-	var out []string
-	seen := map[string]bool{}
+	local := make([]localImage, 0, len(imgs))
 	for _, img := range imgs {
-		cfg, err := img.Config(ctx)
-		if err != nil || cfg.Digest.String() != ref {
-			continue
+		li := localImage{target: img.Target().Digest.String()}
+		if cfg, err := img.Config(ctx); err == nil {
+			li.config = cfg.Digest.String()
 		}
-		if d := img.Target().Digest.String(); !seen[d] {
-			seen[d] = true
-			out = append(out, d)
-		}
+		local = append(local, li)
 	}
+	out := createdFrom(ref, local)
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no local image has config %s, which container %s was created from", ref, containerID)
 	}
 	return out, nil
+}
+
+// localImage is one image in the local store: the digest it is named by (a
+// manifest or an index) and the config of its platform's image.
+type localImage struct{ target, config string }
+
+// createdFrom turns the image CRI says a container was created from into every
+// local digest that names the same image. A container runs a config, and a
+// config commits to its layers; any manifest or index whose platform image has
+// that config is what the container runs. CRI keeps one image per config, with
+// every repo digest it was ever pulled under, and reports the first: two builds
+// of fleet-app:1.0 that differed only in their provenance attestation gave two
+// indexes over one platform manifest, and the container was reported as the
+// older index while running exactly the verified content (node-03, cluster,
+// 2026-10-20). ref is "repo@sha256:<digest>" or the config digest itself.
+func createdFrom(ref string, local []localImage) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(d string) {
+		if d != "" && !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	config := ref
+	if at := strings.LastIndex(ref, "@"); at >= 0 {
+		named := ref[at+1:]
+		add(named)
+		config = ""
+		for _, li := range local {
+			if li.target == named {
+				config = li.config
+				break
+			}
+		}
+	}
+	if config == "" {
+		return out
+	}
+	for _, li := range local {
+		if li.config == config {
+			add(li.target)
+		}
+	}
+	return out
 }
 
 func (e *Engine) InspectContainerRaw(containerID string) (map[string]any, error) {
