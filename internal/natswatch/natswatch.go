@@ -63,6 +63,9 @@ type Observation struct {
 	Loaded    map[string]bool // the accounts the server holds
 	JWTs      []string        // the account JWTs in the resolver's directory
 	Stale     []string        // config maps whose container copy is behind the node's
+	// FetchFailed is what the server logged since it last started when a client's
+	// account could not be fetched ("Account fetch failed"); empty if nothing was.
+	FetchFailed string
 }
 
 // Judge turns an observation into a state and a detail, in the order the health
@@ -77,12 +80,18 @@ func Judge(o Observation) (string, string) {
 	if lag := o.ConfMtime.Sub(o.LoadTime); lag > Slack {
 		return StateNotLoaded, fmt.Sprintf("the configuration file is %ds newer than the last successful load", int(lag.Seconds()))
 	}
-	if missing := Missing(o); len(missing) > 0 && len(o.Loaded) > 0 {
+	// A full resolver loads an account the first time one of its clients connects,
+	// so a JWT on disk the server does not hold yet is normal: hub-01's own
+	// "controller" account has no client there and was never loaded, and the watch
+	// restarted that NATS three times for it (cluster and workstation, 2026-10-20).
+	// It is a finding only when the server failed to fetch an account a client asked
+	// for, which is what a node whose NATS kept stale config maps ran into.
+	if missing := Missing(o); len(missing) > 0 && len(o.Loaded) > 0 && o.FetchFailed != "" {
 		short := make([]string, len(missing))
 		for i, m := range missing {
 			short[i] = m[:min(12, len(m))] + "..."
 		}
-		return StateAccountNotLoaded, fmt.Sprintf("%d account JWT(s) in its directory not loaded: %s", len(missing), strings.Join(short, ", "))
+		return StateAccountNotLoaded, fmt.Sprintf("%d account JWT(s) in its directory not loaded, and %q: %s", len(missing), o.FetchFailed, strings.Join(short, ", "))
 	}
 	return StateOK, fmt.Sprintf("running the configuration on disk, %d account(s) loaded", len(o.Loaded))
 }

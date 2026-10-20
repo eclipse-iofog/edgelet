@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -84,7 +85,43 @@ func Probe(uuid string) Observation {
 		}
 	}
 	o.Stale = staleCopies(uuid)
+	o.FetchFailed = fetchFailed(filepath.Join(containerLogDir, uuid, "0.log"))
 	return o
+}
+
+// containerLogDir is where Edgelet writes each microservice's container log.
+var containerLogDir = "/var/log/edgelet/containers"
+
+// fetchFailed returns the last "Account fetch failed" line the server logged
+// since its last start ("Server is ready"), from the tail of its container log.
+func fetchFailed(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	const tail = 512 << 10
+	if st, err := f.Stat(); err == nil && st.Size() > tail {
+		_, _ = f.Seek(st.Size()-tail, 0)
+	}
+	buf, err := io.ReadAll(f)
+	if err != nil {
+		return ""
+	}
+	text := string(buf)
+	if i := strings.LastIndex(text, "Server is ready"); i >= 0 {
+		text = text[i:]
+	}
+	last := ""
+	for _, line := range strings.Split(text, "\n") {
+		if j := strings.Index(line, "Account fetch failed"); j >= 0 {
+			last = strings.TrimSpace(line[j:])
+			if len(last) > 160 {
+				last = last[:160]
+			}
+		}
+	}
+	return last
 }
 
 // findServer returns the first nats-server process started with a configuration file.

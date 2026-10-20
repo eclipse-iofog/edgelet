@@ -23,7 +23,8 @@ func TestJudge(t *testing.T) {
 		{"loaded", Observation{ConfMtime: t0, LoadTime: t0.Add(time.Second), Loaded: map[string]bool{acctA: true}, JWTs: []string{acctA}}, StateOK},
 		{"within the slack", Observation{ConfMtime: t0.Add(Slack), LoadTime: t0}, StateOK},
 		{"refused reload", Observation{ConfMtime: t0.Add(Slack + time.Second), LoadTime: t0}, StateNotLoaded},
-		{"account on disk not held", Observation{ConfMtime: t0, LoadTime: t0, Loaded: map[string]bool{acctA: true}, JWTs: []string{acctA, acctB}}, StateAccountNotLoaded},
+		{"account on disk not held, and a fetch failed", Observation{ConfMtime: t0, LoadTime: t0, Loaded: map[string]bool{acctA: true}, JWTs: []string{acctA, acctB}, FetchFailed: "Account fetch failed: fetching jwt timed out"}, StateAccountNotLoaded},
+		{"account on disk not held, no client asked for it", Observation{ConfMtime: t0, LoadTime: t0, Loaded: map[string]bool{acctA: true}, JWTs: []string{acctA, acctB}}, StateOK},
 		{"no account held at all is not judged", Observation{ConfMtime: t0, LoadTime: t0, Loaded: map[string]bool{}, JWTs: []string{acctA}}, StateOK},
 		{"stale copy first", Observation{ConfMtime: t0.Add(time.Hour), LoadTime: t0, Stale: []string{"nats-server-conf-node-25"}}, StateProjectionStale},
 	}
@@ -172,5 +173,26 @@ func TestResolverDirAndStaleCopies(t *testing.T) {
 	link(filepath.Join(copies, "nats-jwt-dir-n"), "..v5")
 	if got := staleCopies("ms1"); len(got) != 1 || got[0] != "nats-server-conf-n" {
 		t.Fatalf("stale %v", got)
+	}
+}
+
+func TestFetchFailedReadsOnlySinceTheLastStart(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "0.log")
+	write := func(text string) {
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[1] Server is ready\n[1] Account fetch failed: fetching jwt timed out\n[2] Server is ready\n[2] something else\n")
+	if got := fetchFailed(p); got != "" {
+		t.Errorf("a failure before the last start counted: %q", got)
+	}
+	write("[2] Server is ready\n[2] Account fetch failed: fetching jwt timed out\n")
+	if got := fetchFailed(p); !strings.HasPrefix(got, "Account fetch failed") {
+		t.Errorf("a failure since the last start was missed: %q", got)
+	}
+	if got := fetchFailed(filepath.Join(dir, "missing.log")); got != "" {
+		t.Errorf("a missing log reported %q", got)
 	}
 }
