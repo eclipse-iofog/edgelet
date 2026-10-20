@@ -29,3 +29,13 @@ func TestCreatedFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvDiffNamesOnly(t *testing.T) {
+	got := envDiff([]string{"A=1", "B=2", "SECRET=old"}, []string{"A=1", "SECRET=new", "C=3"})
+	if got != "missing [C] changed [SECRET]" {
+		t.Fatalf("envDiff = %q", got)
+	}
+	if envDiff([]string{"A=1", "X=9"}, []string{"A=1"}) != "" {
+		t.Fatal("an extra variable in the container is not a drift")
+	}
+}

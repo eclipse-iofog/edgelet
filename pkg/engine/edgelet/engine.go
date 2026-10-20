@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -2034,64 +2035,75 @@ func (e *Engine) specCompareAllowed() bool {
 //  3. Port mappings (from persisted label vs desired) — skipped for host-network mode
 //  4. Network mode (host vs bridge)
 func (e *Engine) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice, registry *models.Registry) bool {
-	ctx := e.ctx()
 	shortID := containerID
 	if len(shortID) > 12 {
 		shortID = shortID[:12]
 	}
+	why := e.containerDrift(containerID, ms, registry)
+	if why == "" {
+		return true
+	}
+	// Said at Info: a drift recreates the container, and on the cluster three
+	// ot-feeder12 services were recreated every minute for ten hours as
+	// config_drift with nothing saying what differed (2026-10-20).
+	uuid := ""
+	if ms != nil {
+		uuid = ms.MicroserviceUUID
+	}
+	log.Infof("config drift %s (container %s): %s", uuid, shortID, why)
+	return false
+}
 
+// containerDrift says what makes the container differ from the microservice's
+// desired state, or "" when nothing does. Env values are never said, only names.
+func (e *Engine) containerDrift(containerID string, ms *models.Microservice, registry *models.Registry) string {
+	ctx := e.ctx()
 	c, err := e.client.LoadContainer(ctx, containerID)
 	if err != nil {
-		log.Debugf("AreMicroserviceAndContainerEqual %s: LoadContainer error: %v", shortID, err)
-		return false
+		return fmt.Sprintf("container not loadable: %v", err)
 	}
-
 	info, err := c.Info(ctx)
 	if err != nil {
-		log.Debugf("AreMicroserviceAndContainerEqual %s: Info error: %v", shortID, err)
-		return false
+		return fmt.Sprintf("container info: %v", err)
 	}
-
 	label := ""
 	if info.Labels != nil {
 		label = info.Labels[containerapply.LabelFingerprint]
 	}
-	if !matchContainerInfo(ms, registry, info.Image, info.Labels) {
-		return false
+	if why := containerInfoDrift(ms, registry, info.Image, info.Labels); why != "" {
+		return why
 	}
-
 	desiredEnv := buildIofogContainerEnv(ms, config.GetInstance())
 	if !needsOCISpec(label, e.specCompareAllowed()) {
 		if stored, ok := containerapply.EnvHashFromLabel(label); ok && stored != containerapply.HashEnv(desiredEnv) {
-			log.Debugf("AreMicroserviceAndContainerEqual %s: env mismatch", shortID)
-			return false
+			return fmt.Sprintf("env hash %s, desired %s (names: %s)", stored, containerapply.HashEnv(desiredEnv), envNames(desiredEnv))
 		}
-		return true
+		return ""
 	}
-
 	spec, err := c.Spec(ctx)
 	if err != nil {
-		log.Debugf("AreMicroserviceAndContainerEqual %s: Spec error: %v", shortID, err)
-		return false
+		return fmt.Sprintf("container spec: %v", err)
 	}
 	if spec == nil || spec.Process == nil {
-		log.Debugf("AreMicroserviceAndContainerEqual %s: Spec error: missing process", shortID)
-		return false
+		return "container spec has no process"
 	}
-	if !envSetsEqual(spec.Process.Env, desiredEnv) {
-		log.Debugf("AreMicroserviceAndContainerEqual %s: env mismatch", shortID)
-		return false
+	if diff := envDiff(spec.Process.Env, desiredEnv); diff != "" {
+		return "env differs: " + diff
 	}
-	return true
+	return ""
 }
 
 func matchContainerInfo(ms *models.Microservice, registry *models.Registry, image string, labels map[string]string) bool {
+	return containerInfoDrift(ms, registry, image, labels) == ""
+}
+
+func containerInfoDrift(ms *models.Microservice, registry *models.Registry, image string, labels map[string]string) string {
 	if ms == nil {
-		return false
+		return "no microservice"
 	}
 	registryURL, fromCache := imageref.MatchParamsOptional(registryURLFromRegistry(registry))
 	if !microserviceImageMatches(image, ms.ImageName, registryURL, fromCache) {
-		return false
+		return fmt.Sprintf("image %q, desired %q", image, ms.ImageName)
 	}
 	if !ms.HostNetworkMode {
 		var storedPorts []*models.PortMapping
@@ -2101,7 +2113,8 @@ func matchContainerInfo(ms *models.Microservice, registry *models.Registry, imag
 			}
 		}
 		if !portMappingsEqual(storedPorts, ms.PortMappings) {
-			return false
+			want, _ := json.Marshal(ms.PortMappings)
+			return fmt.Sprintf("ports %s, desired %s", truncate(labels[labelPorts], 300), truncate(string(want), 300))
 		}
 	}
 	storedHostNet := false
@@ -2109,13 +2122,68 @@ func matchContainerInfo(ms *models.Microservice, registry *models.Registry, imag
 		storedHostNet = strings.EqualFold(strings.TrimSpace(labels[workloadmeta.LabelHostNetwork]), "true")
 	}
 	if ms.HostNetworkMode != storedHostNet {
-		return false
+		return fmt.Sprintf("host network %v, desired %v", storedHostNet, ms.HostNetworkMode)
 	}
 	label := ""
 	if labels != nil {
 		label = labels[containerapply.LabelFingerprint]
 	}
-	return containerapply.MatchesLabel(label, ms)
+	if !containerapply.MatchesLabel(label, ms) {
+		want := containerapply.FromMicroservice(ms)
+		want.EnvHash = ""
+		wantJSON, _ := containerapply.Marshal(want)
+		return fmt.Sprintf("fingerprint %s, desired %s", truncate(label, 600), truncate(wantJSON, 600))
+	}
+	return ""
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+func envNames(envs []string) string {
+	names := make([]string, 0, len(envs))
+	for _, e := range envs {
+		if k, _, ok := strings.Cut(e, "="); ok {
+			names = append(names, k)
+		} else {
+			names = append(names, e)
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
+}
+
+// envDiff names the variables whose desired value the container does not have.
+func envDiff(actual, desired []string) string {
+	toMap := func(envs []string) map[string]string {
+		m := make(map[string]string, len(envs))
+		for _, e := range envs {
+			k, v, _ := strings.Cut(e, "=")
+			m[k] = v
+		}
+		return m
+	}
+	a, d := toMap(actual), toMap(desired)
+	var missing, changed []string
+	for k, v := range d {
+		got, ok := a[k]
+		switch {
+		case !ok:
+			missing = append(missing, k)
+		case got != v:
+			changed = append(changed, k)
+		}
+	}
+	if len(missing)+len(changed) == 0 {
+		return ""
+	}
+	sort.Strings(missing)
+	sort.Strings(changed)
+	return fmt.Sprintf("missing [%s] changed [%s]", strings.Join(missing, ","), strings.Join(changed, ","))
 }
 
 func needsOCISpec(label string, allowSpec bool) bool {
