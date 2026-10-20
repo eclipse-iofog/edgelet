@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/auth"
@@ -87,8 +88,13 @@ func (s *Server) Start() error {
 	s.tlsCertPath = certPath
 	s.tlsKeyPath = keyPath
 
-	tcpListener, err := net.Listen("tcp", s.httpServer.Addr)
+	tcpListener, err := listenTCPWithRetry(s.httpServer.Addr, bindRetryWindow)
 	if err != nil {
+		// The unix socket is closed too, which removes its file: left behind, the
+		// CLI took it for a daemon still starting ("retry within ~15 seconds").
+		if s.unixListener != nil {
+			_ = s.unixListener.Close()
+		}
 		return fmt.Errorf("failed to bind local api TCP listener on %s: %w", s.httpServer.Addr, err)
 	}
 	s.tcpListener = tcpListener
@@ -162,4 +168,28 @@ func (s *Server) startUnixSocket() error {
 
 	logging.LogInfo(serverModuleName, "Local api unix socket listening at: "+s.unixSocketPath)
 	return nil
+}
+
+// bindRetryWindow is how long Start waits for the local API port to come free.
+var bindRetryWindow = 60 * time.Second
+
+// listenTCPWithRetry listens on addr, retrying while the address is in use for
+// up to window. The unit stops with KillMode=process, so a process the previous
+// daemon left can hold the port for a while after a restart; each new daemon
+// then died on the bind, and twenty quick restarts exhausted systemd's start
+// limit and left the node down for good (node-25 on the cluster, 2026-10-20).
+func listenTCPWithRetry(addr string, window time.Duration) (net.Listener, error) {
+	deadline := time.Now().Add(window)
+	delay := 500 * time.Millisecond
+	for {
+		l, err := net.Listen("tcp", addr)
+		if err == nil || !errors.Is(err, syscall.EADDRINUSE) || time.Now().After(deadline) {
+			return l, err
+		}
+		logging.LogWarn(serverModuleName, fmt.Sprintf("local api port %s is in use; retrying in %s", addr, delay))
+		time.Sleep(delay)
+		if delay < 5*time.Second {
+			delay *= 2
+		}
+	}
 }
