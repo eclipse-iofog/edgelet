@@ -2070,7 +2070,16 @@ func (e *Engine) containerDrift(containerID string, ms *models.Microservice, reg
 	if info.Labels != nil {
 		label = info.Labels[containerapply.LabelFingerprint]
 	}
-	if why := containerInfoDrift(ms, registry, info.Image, info.Labels); why != "" {
+	image := info.Image
+	if ms != nil && e.sameLocalImage(ctx, image, ms.ImageName) {
+		// Two tags of one image: the runtime resolves a tag to the image's ID and
+		// records the first name that ID has, so a container created from
+		// geisa-broker:0.2 read back as geisa-broker:0.1 when both tags held the
+		// same build, was judged drifted and recreated every minute -- for ever
+		// (node-03, and three ot-feeder12 services on the cluster, 2026-10-20).
+		image = ms.ImageName
+	}
+	if why := containerInfoDrift(ms, registry, image, info.Labels); why != "" {
 		return why
 	}
 	desiredEnv := buildIofogContainerEnv(ms, config.GetInstance())
@@ -2091,6 +2100,27 @@ func (e *Engine) containerDrift(containerID string, ms *models.Microservice, reg
 		return "env differs: " + diff
 	}
 	return ""
+}
+
+// sameLocalImage reports whether two references name the same local image: the
+// same config, which commits to its layers.
+func (e *Engine) sameLocalImage(ctx context.Context, a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return a == b && a != ""
+	}
+	cfg := func(ref string) string {
+		img, err := e.client.GetImage(ctx, ref)
+		if err != nil {
+			return ""
+		}
+		c, err := img.Config(ctx)
+		if err != nil {
+			return ""
+		}
+		return c.Digest.String()
+	}
+	ca := cfg(a)
+	return ca != "" && ca == cfg(b)
 }
 
 func matchContainerInfo(ms *models.Microservice, registry *models.Registry, image string, labels map[string]string) bool {
