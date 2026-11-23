@@ -228,10 +228,57 @@ func canonicalizeFingerprintPayload(payload FingerprintPayload) (string, error) 
 	return string(data), nil
 }
 
-// canonicalizeIdentityFingerprint hashes the fingerprint without live carrier
-// or the TPM PCR file. Those values change when the far end drops or the
-// platform reboots, and they are not a hardware identity change.
+// canonicalizeIdentityFingerprint hashes the hardware's identity: the
+// fingerprint without what describes the moment rather than the hardware
+// (see identityPayload).
 func canonicalizeIdentityFingerprint(payload FingerprintPayload) (string, error) {
+	return canonicalizeFingerprintPayload(identityPayload(payload))
+}
+
+// identityPayload leaves out of the fingerprint what changes while the
+// hardware does not:
+//
+//   - each NIC's live carrier and the TPM PCR file: the far end drops, the
+//     platform reboots. A NIC swapped for another changes its MAC, which stays.
+//   - PCI bridges (class 0x0604): the board's or the hypervisor's topology. A
+//     device hot-plugged into a running VM lands in a reserved slot, while a
+//     cold boot with the same device gives it a root port of its own, so a
+//     baseline taken after a hot-plug failed the next cold boot. The devices
+//     behind the bridges stay.
+//   - the CPU's core count: resizing a virtual node, or enabling cores in
+//     firmware, changes it with the same processor. Vendor, model, family and
+//     stepping stay.
+//
+// It copies what it changes: the caller's payload is left as collected.
+func identityPayload(payload FingerprintPayload) FingerprintPayload {
+	identity := payload
+	if len(payload.PrimaryNICs) > 0 {
+		nics := make([]NICIdentity, len(payload.PrimaryNICs))
+		copy(nics, payload.PrimaryNICs)
+		for i := range nics {
+			nics[i].LinkState = ""
+		}
+		identity.PrimaryNICs = nics
+	}
+	identity.Optional.TPM.PCRPolicyHash = ""
+	if len(payload.PCIDevices) > 0 {
+		devices := make([]PCIDeviceIdentity, 0, len(payload.PCIDevices))
+		for _, dev := range payload.PCIDevices {
+			if !isPCIBridgeClass(dev.Class) {
+				devices = append(devices, dev)
+			}
+		}
+		identity.PCIDevices = devices
+	}
+	identity.CPU.PhysicalCores = 0
+	return identity
+}
+
+// canonicalizeUpstreamIdentityFingerprint is the identity form of upstream
+// Edgelet, which still hashes PCI bridges and the core count. A baseline
+// stored in that form that matches the hardware is migrated, not taken for a
+// hardware change.
+func canonicalizeUpstreamIdentityFingerprint(payload FingerprintPayload) (string, error) {
 	identity := payload
 	if len(payload.PrimaryNICs) > 0 {
 		nics := make([]NICIdentity, len(payload.PrimaryNICs))
@@ -243,6 +290,10 @@ func canonicalizeIdentityFingerprint(payload FingerprintPayload) (string, error)
 	}
 	identity.Optional.TPM.PCRPolicyHash = ""
 	return canonicalizeFingerprintPayload(identity)
+}
+
+func isPCIBridgeClass(class string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(normalizeString(class), "0x"), "0604")
 }
 
 func deriveGPUDevices(pciDevices []PCIDeviceIdentity) []GPUDeviceIdentity {

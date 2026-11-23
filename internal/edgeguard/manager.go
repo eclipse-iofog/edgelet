@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -201,6 +203,11 @@ func (m *Manager) checkHardwareSignature() error {
 		return nil
 	}
 
+	if storedHash != newHash && m.matchesUpstreamIdentity(storedHash, payload) {
+		logging.LogInfo(moduleName, "Edge Guard baseline migrated: PCI bridges and the CPU core count are no longer hashed; the hardware is unchanged")
+		storedHash = newHash
+	}
+
 	action, lockLinks := evaluateSignature(true, storedHash, newHash, storedLinks, liveLinks)
 	switch action {
 	case signatureDeprovision:
@@ -223,6 +230,7 @@ func (m *Manager) checkHardwareSignature() error {
 			logging.LogDebug(moduleName, "Refreshed Edge Guard attestation JWT (hardware unchanged)")
 		}
 		m.setPayloadCache(payload)
+		m.keepBaselinePayload(payload, false)
 		return nil
 	default:
 		return fmt.Errorf("unexpected edgeguard signature action %d", action)
@@ -278,6 +286,9 @@ func (m *Manager) deleteStoredSignature() error {
 	}
 	m.setCachedSignature("")
 	m.clearPayloadCache()
+	if err := os.Remove(m.baselinePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logging.LogWarn(moduleName, fmt.Sprintf("Could not remove the baseline fingerprint payload: %v", err))
+	}
 	return nil
 }
 
@@ -302,12 +313,70 @@ func (m *Manager) clearPayloadCache() {
 	m.observedLinks = nil
 }
 
+// logPayloadDiff names what changed against the payload the baseline was
+// taken from: in memory, or kept on disk for the first check after a boot.
 func (m *Manager) logPayloadDiff(current FingerprintPayload) {
 	previous, ok := m.getPayloadCache()
 	if !ok {
+		previous, ok = m.baselinePayload()
+	}
+	if !ok {
+		logging.LogWarn(moduleName, "No baseline fingerprint payload kept: the changed fields cannot be named")
 		return
 	}
 	logFingerprintDiff(previous, current)
+}
+
+// matchesUpstreamIdentity: the stored hash is upstream Edgelet's identity hash
+// of the hardware as it is now.
+func (m *Manager) matchesUpstreamIdentity(storedHash string, payload FingerprintPayload) bool {
+	canonical, err := canonicalizeUpstreamIdentityFingerprint(payload)
+	return err == nil && storedHash == m.hashData(canonical)
+}
+
+func (m *Manager) baselinePath() string {
+	dir := "/var/lib/edgelet/"
+	if m.config != nil && m.config.DiskDirectory != "" {
+		dir = m.config.DiskDirectory
+	}
+	return filepath.Join(dir, "edgeguard-baseline.json")
+}
+
+// keepBaselinePayload keeps the payload the stored signature was taken from
+// beside Edgelet's data (0600); write=false writes it only when it is missing
+// (a baseline from before it was kept), not at every attestation.
+func (m *Manager) keepBaselinePayload(payload FingerprintPayload, write bool) {
+	path := m.baselinePath()
+	if !write {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Could not keep the baseline fingerprint payload: %v", err))
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Could not keep the baseline fingerprint payload: %v", err))
+	}
+}
+
+// baselinePayload is the payload kept on disk with the stored signature.
+func (m *Manager) baselinePayload() (FingerprintPayload, bool) {
+	data, err := os.ReadFile(m.baselinePath())
+	if err != nil {
+		return FingerprintPayload{}, false
+	}
+	var payload FingerprintPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return FingerprintPayload{}, false
+	}
+	return payload, true
 }
 
 func (m *Manager) persistBaseline(hash string, links []auth.EdgeGuardLink, payload FingerprintPayload) error {
@@ -319,6 +388,7 @@ func (m *Manager) persistBaseline(hash string, links []auth.EdgeGuardLink, paylo
 		return err
 	}
 	m.setPayloadCache(payload)
+	m.keepBaselinePayload(payload, true)
 	m.clearLinkObservations()
 	return nil
 }
