@@ -1,3 +1,97 @@
+# Edgelet: lirei-lab patched build
+
+> **Unofficial build.** This is Eclipse ioFog Edgelet **v1.1.4** with a series of fixes on top, built and published by lirei-lab to benchmark the ioFog stack. It is not affiliated with or endorsed by the Eclipse Foundation or Datasance. Upstream: [eclipse-iofog/edgelet](https://github.com/eclipse-iofog/edgelet), [Datasance/edgelet](https://github.com/Datasance/edgelet). License unchanged: [EPL-2.0](LICENSE).
+
+## Install
+
+Use it in place of the upstream release; the installer, configuration and flags are upstream's.
+
+```bash
+curl -fsSL https://github.com/lirei-lab/iofog-edgelet/releases/download/v1.1.4-lirei.1/install.sh -o install.sh
+chmod +x install.sh
+sudo ./install.sh --version=v1.1.4-lirei.1
+```
+
+Every release asset carries a Sigstore bundle (`<asset>.sigstore`), signed keyless by this repository's release workflow:
+
+```bash
+cosign verify-blob edgelet-linux-amd64 \
+  --bundle edgelet-linux-amd64.sigstore \
+  --certificate-identity-regexp '^https://github.com/lirei-lab/iofog-edgelet/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The images are signed the same way:
+
+```bash
+docker pull ghcr.io/lirei-lab/iofog-edgelet:1.1.4-lirei.1
+cosign verify ghcr.io/lirei-lab/iofog-edgelet:1.1.4-lirei.1 \
+  --certificate-identity-regexp '^https://github.com/lirei-lab/iofog-edgelet/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The debugger image is `ghcr.io/lirei-lab/iofog-edgelet-debugger`.
+
+## What differs from upstream
+
+Branch `lirei/1.1.4` is the tag `v1.1.4` plus one commit per change; each commit message says what was wrong, how it was found and what the change does. Releases are tagged `v<upstream>-lirei.<n>`. It pairs with the patched Controller, [lirei-lab/iofog-controller](https://github.com/lirei-lab/iofog-controller); the features marked opt-in are off unless configured.
+
+**Image admission.** Containers are admitted at `CreateContainer` only with a valid cosign signature:
+
+- engine: cosign signature admission at CreateContainer
+- admission: read publisher keys from a directory and reload them
+- admission: verify what is created, trust no cache entry, scope keys, and fail closed on lost keys
+- admission: forward the engine capabilities the process manager looks for
+- admission: the host network and privilege only for keys whose scope grants them
+- admission: a publisher's generation floor retires its older signatures, without a clock
+- admission: a node admits only the lifecycle states it is configured for
+- admission: signature bundles delivered beside the image, for a node with no registry
+- admission: a key set not there yet does not stop the daemon
+- admission: a container created from another index of the verified image is that image
+- processmanager: a container refused by admission fails at once and is tried again later
+
+**Delivery and reconciliation.** Changes are delivered by generation, and a lost change or rebuild is recovered:
+
+- act on a reported change during the init dedup window
+- take the in-flight lock before enqueuing an update, as an add already does
+- recreate a container that is no longer what its microservice asks for, even mid crash-loop
+- processmanager: a local restart keeps the reconciler off the microservice from the stop on
+- fieldagent: a microservice that cannot be read or stored fails the load, so the change is not acknowledged
+- fieldagent, processmanager: report the generation each microservice converged at, and do a rebuild whose response was lost
+- processmanager: a lost rebuild is done once
+- store, processmanager: the list reloaded at start keeps each microservice's generations
+- fieldagent: a config change during initialization is fetched, not dropped
+- engine: a config drift says what drifted
+- engine: two tags of one image are not a drift
+
+**Volumes, deployments and NATS:**
+
+- volumemount: a microservice's copy of a volume keeps following the volume
+- fieldagent, natswatch, volumemount: report the volume mount versions held, and watch the node's NATS
+- natswatch: an account on disk the server does not hold is a finding only after a failed fetch
+- deploy: a local deployment can be deleted by its name, and deleting one that does not exist is a 404
+- deploy: removing a local deployment removes its containers, and one deleted while it is applied does not come back
+- fieldagent: the Controller's prune may also reclaim the volumes of removed workloads (opt-in)
+
+**Node and runtime:**
+
+- edgeguard: hash the hardware, not the moment: PCI bridges and the CPU core count are out of the identity hash, a baseline taken by upstream v1.1.4 migrates on the same hardware, and the baseline is kept on disk so a change names what changed. Upstream's link lock is kept.
+- auth, serviceaccount: survive a backward wall-clock step
+- network: keep the last address that reached the Controller while none does
+- adopt the Controller's edgeGuardFrequency before every config post but the provisioning one
+- advertise only the runtimes a node can actually run
+- data: name the runtime bundle through data/current in the runtime PATH
+- config: `EDGELET_EXTERNAL_IP_LOOKUP=off` switches the public-address lookup off
+- cri: workloads may run under containerd's default seccomp and AppArmor profiles (opt-in)
+- fieldagent: no doubled slash in the exec and log session WebSocket URLs
+- edgeletapi: the local API port is waited for, and a failed start leaves no socket
+
+The release workflow is upstream's, with the images signed by digest and the `-lirei.` releases not marked as pre-releases, so that `install.sh` finds them as the latest.
+
+Upstream's README follows.
+
+---
+
 # Edgelet
 
 [![CI](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci.yml/badge.svg)](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci.yml)
