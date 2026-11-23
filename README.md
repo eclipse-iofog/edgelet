@@ -12,7 +12,9 @@ chmod +x install.sh
 sudo ./install.sh --version=v1.1.4-lirei.1
 ```
 
-Every release asset carries a Sigstore bundle (`<asset>.sigstore`), signed keyless by this repository's release workflow:
+Every release asset carries a Sigstore bundle (`<asset>.sigstore`), signed keyless by this repository's release workflow. Verify with cosign v3 or later: cosign v2 cannot read these bundles, and finds no signature on the images.
+
+For a binary:
 
 ```bash
 cosign verify-blob edgelet-linux-amd64 \
