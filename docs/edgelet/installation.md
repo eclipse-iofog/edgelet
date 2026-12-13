@@ -163,7 +163,7 @@ edgelet config --a <controller-api-endpoint>
 edgelet provision <provisioning-key>
 ```
 
-Orchestrators such as `potctl` and `iofogctl` must not pass a provisioning key to `install.sh`. See [Deploy Edgelet in production](deployment.md#potctl--iofogctl-contract).
+Orchestrators such as `potctl` and `iofogctl` must not pass a provisioning key to `install.sh`. See [Deploy Edgelet in production](deployment.md#orchestrator-contract).
 
 ## How install.sh works
 

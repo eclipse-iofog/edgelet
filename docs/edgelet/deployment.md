@@ -46,7 +46,7 @@ On Linux, `/usr/local/bin/edgelet` (thin) extracts the bundle when needed and ru
 
 <!-- TODO(verify): Docker has no 26.10 release. Confirm the minimum Docker version. -->
 
-## potctl / iofogctl contract
+## Orchestrator contract
 
 Orchestrators must not pass provision keys to `install.sh`.
 

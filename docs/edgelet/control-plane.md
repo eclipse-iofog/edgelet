@@ -367,7 +367,7 @@ This is the only supported way to remove the Controller deployment and its priva
 | Host | Container | Service |
 | --- | --- | --- |
 | `51121` | `spec.controller.port` (default `51121`) | Controller API |
-| `80` | `spec.console.port` (default `8008`) | Controller web console |
+| `80` | `spec.console.port` (default `8008`) | EdgeOps Console |
 
 ## DNS on the embedded engine
 
