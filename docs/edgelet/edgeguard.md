@@ -1,19 +1,20 @@
-# Edge Guard (hardware attestation)
-
-Edge Guard periodically fingerprints the host hardware and compares it to a baseline stored in SQLite. A mismatch triggers a controller warning, agent deprovision, and baseline reset.
-
-**Implementation:** `internal/edgeguard/`  
-**Persistence:** `agent_edgeguard_signature` table — see [persistence.md](persistence.md)
-
+---
+title: Edge Guard hardware attestation
+description: How Edge Guard fingerprints node hardware, what a change does to the node, and how to turn it on, test it and provision the node again.
+audience: operator
 ---
 
-## Configuration
+# Edge Guard hardware attestation
 
-| Key | Profile / YAML | Meaning |
-|-----|----------------|---------|
-| `edgeGuardFrequency` | seconds | Attestation interval; **`0` disables** Edge Guard |
+Edge Guard checks at a set interval that a node still runs on the same hardware. It fingerprints the host and compares the result with a baseline stored in SQLite. When they differ, Edgelet warns the Controller, deprovisions the node and drops the baseline. This page explains how to configure Edge Guard, what it checks, and what to do after a mismatch.
 
-Example:
+The code is in `internal/edgeguard/`. The baseline is the `agent_edgeguard_signature` table; see [Edgelet persistence](persistence.md).
+
+## Configure Edge Guard
+
+| Key | Unit | Meaning |
+| --- | --- | --- |
+| `edgeGuardFrequency` | Seconds | Interval between checks. `0` turns Edge Guard off. |
 
 ```yaml
 profiles:
@@ -21,105 +22,88 @@ profiles:
     edgeGuardFrequency: 3600
 ```
 
-Edge Guard requires a **provisioned** agent (`iofogUuid` + private key in SQLite). If unprovisioned, runtime forces `edgeGuardFrequency` to **`0`**.
+Edge Guard needs a provisioned node, that is, an `iofogUuid` and a private key in SQLite. On an unprovisioned node, Edgelet sets `edgeGuardFrequency` to `0` at runtime.
 
----
+Use an interval such as 3600 seconds in production. Short intervals, such as 10 seconds, are for testing.
 
-## How attestation works
+## How a check works
 
-1. Collect a **stable hardware fingerprint** (platform-specific; see below).
-2. Canonicalize JSON and compute a **SHA-256 hash** (base64).
-3. Sign the hash into an Edge Guard **JWT** (`hash` claim + standard time claims).
-4. On first run, store the JWT in `agent_edgeguard_signature`.
-5. On later runs, compare the **new hash** to the **`hash` claim** in the stored JWT.
-6. If hashes match, optionally refresh the JWT (time claims rotate); **no deprovision**.
-7. If hashes differ, treat as hardware change (see [On mismatch](#on-mismatch)).
+1. Collect a hardware fingerprint for the platform (see [What the fingerprint contains](#what-the-fingerprint-contains)).
+2. Canonicalise it as JSON and compute a SHA-256 hash, encoded as base64.
+3. Sign the hash into an Edge Guard JWT, with a `hash` claim and the standard time claims.
+4. On the first check, store the JWT in `agent_edgeguard_signature`.
+5. On later checks, compare the new hash with the `hash` claim of the stored JWT.
+6. If they match, Edgelet can refresh the JWT with new time claims. Nothing else happens.
+7. If they differ, Edgelet treats it as a hardware change (see [When the hardware changes](#when-the-hardware-changes)).
 
-**Important:** Comparison uses the stable **`hash` claim**, not the full JWT string. Each signing produces a new JWT (`iat`, `exp`, `jti`) even when hardware is unchanged.
+Edgelet compares the `hash` claim, not the whole JWT. Each signing produces a new JWT (`iat`, `exp`, `jti`), even when the hardware is the same.
 
----
+## What the fingerprint contains
 
-## Fingerprint sources (linux)
-
-Collected in `internal/edgeguard/fingerprint_linux.go`:
+On Linux, `internal/edgeguard/fingerprint_linux.go` collects:
 
 | Category | Examples |
-|----------|----------|
-| System / DMI | product UUID, serial, vendor, model |
-| BIOS | vendor, version |
-| CPU | vendor, model, core count (gopsutil) |
-| PCI devices | slot, class, vendor/device IDs |
-| Root disk | device id |
-| Primary NICs | name, MAC. Link state is a separate lock |
-| USB devices | bus path, vendor/product id |
-| Optional | machine-id, TPM, secure boot, memory modules |
+| --- | --- |
+| System (DMI) | Product UUID, serial, vendor, model |
+| BIOS | Vendor, version |
+| CPU | Vendor, model, core count (from gopsutil) |
+| PCI devices | Slot, class, vendor and device IDs |
+| Root disk | Device ID |
+| Primary network interfaces | Name, MAC. Link state is a separate lock. |
+| USB devices | Bus path, vendor and product IDs |
+| Optional | `machine-id`, TPM, secure boot, memory modules |
 
-Darwin and Windows use platform-specific collectors (`fingerprint_darwin.go`, `fingerprint_windows.go`).
+macOS and Windows have their own collectors: `fingerprint_darwin.go` and `fingerprint_windows.go`.
 
-Link state, included interface names, and which field changes deprovision the agent are described in [What counts as a hardware change](modules/edgeguard.md#what-counts-as-a-hardware-change).
+Which interfaces are included, how link state is locked and which changes deprovision a node are listed in [What counts as a hardware change](modules/edgeguard.md#what-counts-as-a-hardware-change).
 
----
+In a VM, the virtual USB and PCI devices are part of the fingerprint. With Lima or Apple Virtualization, the fingerprint stays the same across reboots as long as the VM definition doesn't change. Integration tests can set `edgeGuardFrequency: 0` when they don't test attestation.
 
-## On mismatch
+## When the hardware changes
 
-When the fingerprint hash changes:
+When the hash differs from the baseline, Edgelet:
 
-1. Supervisor status → **WARNING**, `warningMessage`: **`HW signature changed`**
-2. Status POST to controller (immediate)
-3. Agent **deprovision** (`Deprovision(false)` — credentials cleared via normal deprovision path)
-4. Stored baseline JWT **deleted**
+1. Sets the supervisor status to `WARNING` with `warningMessage` `HW signature changed`.
+2. Sends its status to the Controller at once.
+3. Deprovisions the node (`Deprovision(false)`), which clears the credentials through the normal deprovision path.
+4. Deletes the stored baseline JWT.
 
-Operators must investigate physical changes before reprovisioning. A locked-down port becoming up, a USB plug or unplug, a new or removed NIC, a disk change, or VM identity drift is enough to mismatch. A locked-up port losing carrier is logged locally and does not deprovision. See [What counts as a hardware change](modules/edgeguard.md#what-counts-as-a-hardware-change).
+Find out what changed on the hardware before you provision the node again. Any of these is enough for a mismatch: a locked-down port coming up, a USB device plugged in or out, a network interface added or removed, a disk change, or a change in VM identity. A port that was up and loses carrier is only logged locally and doesn't deprovision the node.
 
----
+## Provision the node again
 
-## On reprovision
+When provisioning succeeds, Edgelet:
 
-When provisioning succeeds:
+- deletes the Edge Guard baseline row, because the node has a new private key;
+- clears the supervisor's warning message and returns the status from `WARNING` to `RUNNING` where it applies;
+- creates a new baseline at the next check, if `edgeGuardFrequency` is above `0`.
 
-- Edge Guard baseline row is **deleted** (new private key / identity)
-- Supervisor **warning message cleared** (`""`) and daemon status restored from WARNING → RUNNING when applicable
-- Next attestation cycle creates a **new baseline** if `edgeGuardFrequency > 0`
+The Controller clears the warning when it receives the next status. Check that the status reaches it.
 
-Ensure status reaches the controller after reprovision so the dashboard clears the warning.
+## Turn Edge Guard on or off
 
----
+| Action | What happens |
+| --- | --- |
+| Set the frequency above `0` on a provisioned node | The timer starts; the first check sets the baseline. |
+| Set the frequency to `0` | The timer stops and the baseline is deleted from SQLite. |
+| Deprovision | The frequency is set to `0`; the baseline and the credentials are deleted. |
+| Change the frequency from `0` to a value above `0` | The baseline is reset; the first check sets a new one. |
 
-## Enable / disable
+## Check that Edge Guard works
 
-| Action | Behavior |
-|--------|----------|
-| Set frequency **> 0** (provisioned) | Start ticker; establish baseline on first check |
-| Set frequency **0** | Stop ticker; **delete** baseline from SQLite |
-| Deprovision | Frequency forced to **0**; delete baseline + credentials |
-| Config change **0 → N** | Reset baseline; new baseline on first check |
+After a deploy, or after you change Edge Guard settings:
 
----
+1. Provision the node. Check that `agent_credentials` has a row (`id=1`) with a non-empty `private_key_b64`.
+2. Set `edgeGuardFrequency` above `0`. Check that `agent_edgeguard_signature` has a row after the first check.
+3. Wait two intervals. With unchanged hardware, the node stays provisioned.
+4. Set `edgeGuardFrequency: 0`. Check that the signature row is gone.
+5. On an unprovisioned node with `edgeGuardFrequency` above `0`, check that the runtime value is `0`.
+6. Provision again after a mismatch. Check that the local status has no warning and that the next status sent to the Controller has an empty `warningMessage`.
+7. Deprovision. Check that the frequency is `0` and that `agent_credentials` and `agent_edgeguard_signature` are empty.
 
-## Development and VMs
+## Related pages
 
-- Use a **reasonable interval** in production (e.g. 3600s). Very short intervals (e.g. 10s) are for testing only.
-- **Lima / Apple Virtualization:** virtual USB and PCI devices are part of the fingerprint; stable across reboots if the VM definition is unchanged.
-- Embedded IT may set `edgeGuardFrequency: 0` when attestation is not under test.
-
----
-
-## Validation checklist
-
-After deploy or Edge Guard changes:
-
-1. Provision agent; confirm `agent_credentials` row (`id=1`) with non-empty `private_key_b64`.
-2. Set `edgeGuardFrequency > 0`; confirm `agent_edgeguard_signature` row after first attestation.
-3. Wait **two** attestation intervals — agent must **remain provisioned** if hardware unchanged.
-4. Set `edgeGuardFrequency: 0`; confirm signature row deleted.
-5. Unprovisioned agent + `edgeGuardFrequency > 0` → runtime normalizes to **0**.
-6. Reprovision after mismatch → warning cleared in local status; controller receives empty `warningMessage` on next status POST.
-7. Deprovision → frequency **0**, `agent_credentials` and `agent_edgeguard_signature` empty.
-
----
-
-## Related
-
-- [deployment.md](deployment.md) — provisioning
-- [persistence.md](persistence.md) — SQLite tables
-- [troubleshooting.md](troubleshooting.md) — daemon and controller connectivity
+- [Deploy Edgelet in production](deployment.md): provisioning
+- [Edgelet persistence](persistence.md): SQLite tables
+- [Troubleshoot Edgelet](troubleshooting.md): daemon and Controller connection problems
+- [Edge Guard module](modules/edgeguard.md): fingerprint diff and link lock in detail

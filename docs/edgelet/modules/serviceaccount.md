@@ -1,8 +1,14 @@
-# Service Account
+---
+title: Service account module
+description: How Edgelet mints, rotates and projects service account JWTs into Controller-managed microservice containers.
+audience: contributor
+---
 
-The service account manager **mints, rotates, and projects** workload JWTs for Controller-managed microservices. Tokens are persisted in SQLite and written to host paths bind-mounted into containers at `/var/run/secrets/edgelet.iofog.org/serviceaccount`.
+# Service account module
 
-**Code:** `internal/serviceaccount/`
+The service account manager mints, rotates, and projects workload JWTs for Controller-managed microservices. Tokens are persisted in SQLite and written to host paths bind-mounted into containers at `/var/run/secrets/edgelet.iofog.org/serviceaccount`.
+
+Code: `internal/serviceaccount/`
 
 ## Purpose
 
@@ -30,20 +36,20 @@ The service account manager **mints, rotates, and projects** workload JWTs for C
 
 Host staging root:
 
-```
+```text
 {diskDirectory}/volumes/serviceaccounts/{microserviceUUID}/edgelet.iofog.org~serviceaccount/default/
   token
   ca.crt
   edgelet.jwk
 ```
 
-In-container mount: **`/var/run/secrets/edgelet.iofog.org/serviceaccount`** (`MountPath` constant).
+In-container mount: `/var/run/secrets/edgelet.iofog.org/serviceaccount` (`MountPath` constant).
 
 | File | Contents |
 |------|----------|
 | `token` | Workload JWT (`tokenUse: serviceaccount`) |
 | `ca.crt` | EdgeletAPI HTTPS CA PEM |
-| `edgelet.jwk` | Public signing JWK (`kty=OKP`, `crv=Ed25519`, `alg=EdDSA`, `x`) — no private key |
+| `edgelet.jwk` | Public signing JWK (`kty=OKP`, `crv=Ed25519`, `alg=EdDSA`, `x`): no private key |
 
 Workloads on the same node can verify another microservice's projected token with `edgelet.jwk` (Ed25519) and then authorize custom `rulesByGroup` API groups from the token claims. Do not parse the verifier's own `token` to obtain the node public key.
 
@@ -61,7 +67,7 @@ Called when Process Manager finishes a managed-microservice reconcile cycle:
 
 ### RotateExpiringManagedTokens
 
-Field Agent worker rotates tokens approaching expiry (default TTL **1 hour**; rotation lead window derived from JWT manager policy).
+Controller client worker rotates tokens approaching expiry (default TTL 1 hour; rotation lead window derived from JWT manager policy).
 
 ### Revocation
 
@@ -93,7 +99,7 @@ No dedicated YAML section; behavior tied to managed microservice lifecycle and p
 |-------|------|
 | `local_service_account_tokens` | JTI, SHA256, expiry, revocation, rules JSON |
 
-See [store.md](store.md).
+See [SQLite store module](store.md).
 
 ## External APIs
 
@@ -105,7 +111,7 @@ See [store.md](store.md).
 
 ## Observability
 
-- Errors logged from reconcile/rotate paths in callers (Process Manager, Field Agent)
+- Errors logged from reconcile/rotate paths in callers (Process Manager, Controller client)
 - No dedicated StatusReporter module index
 
 ## Failure modes
@@ -122,4 +128,4 @@ See [store.md](store.md).
 |------|------|
 | `manager.go` | Projection, reconcile, rotate, revoke helpers |
 
-Related: [auth.md](auth.md), [processmanager.md](processmanager.md), [edgeletapi.md](edgeletapi.md), [../edgelet-api-v1-rbac-resources.md](../edgelet-api-v1-rbac-resources.md).
+Related: [Auth module](auth.md), [Process manager module](processmanager.md), [EdgeletAPI module](edgeletapi.md), [EdgeletAPI v1 RBAC resources](../edgelet-api-v1-rbac-resources.md).

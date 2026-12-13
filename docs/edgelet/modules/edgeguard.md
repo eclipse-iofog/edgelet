@@ -1,10 +1,16 @@
-# Edge Guard (runtime module)
+---
+title: Edge Guard module
+description: How the Edge Guard loop fingerprints hardware, diffs it against the baseline, locks link state and decides what deprovisions a node.
+audience: contributor
+---
 
-Edge Guard is the daemon **hardware attestation loop**. It fingerprints the host, signs a baseline JWT, stores it in SQLite, and on fingerprint drift triggers controller warning + agent deprovision.
+# Edge Guard module
 
-**Code:** `internal/edgeguard/`
+Edge Guard is the daemon hardware attestation loop. It fingerprints the host, signs a baseline JWT, stores it in SQLite, and on fingerprint drift triggers controller warning + agent deprovision.
 
-**Operator guide:** [../edgeguard.md](../edgeguard.md) (configuration, fingerprint sources, mismatch behavior)
+Code: `internal/edgeguard/`
+
+Operator guide: [Edge Guard hardware attestation](../edgeguard.md) (configuration, fingerprint sources, mismatch behavior)
 
 ## Purpose
 
@@ -67,7 +73,7 @@ flowchart TD
     CMP -->|mismatch| BAD
 ```
 
-Comparison uses `auth.EdgeGuardHashFromJWT()` on the stored JWT vs newly computed hash — avoids false deprovision when only `iat`/`exp`/`jti` rotate.
+Comparison uses `auth.EdgeGuardHashFromJWT()` on the stored JWT vs newly computed hash: avoids false deprovision when only `iat`/`exp`/`jti` rotate.
 
 ## What counts as a hardware change
 
@@ -120,22 +126,22 @@ The lock is the link state stored when the baseline was taken. It is not rewritt
 
 A downward change is logged once per transition for the life of the process. It does not set `warningMessage` and does not `POST` status. A restart may log one more line if the link is still down.
 
-**Ethernet cabled to a modem.** A direct cable into a modem that is powered off moves a locked-up port from `1` to `0` or `unknown` while the host interface stays in the baseline. The node stays provisioned. A switch left powered between the host and the modem keeps the host link up, so shutting the modem down does not change `linkState`. Plugging a cable into a port that was locked down (`0` or `unknown` to `1`) deprovisions.
+Ethernet cabled to a modem. A direct cable into a modem that is powered off moves a locked-up port from `1` to `0` or `unknown` while the host interface stays in the baseline. The node stays provisioned. A switch left powered between the host and the modem keeps the host link up, so shutting the modem down does not change `linkState`. Plugging a cable into a port that was locked down (`0` or `unknown` to `1`) deprovisions.
 
-**USB modem.** The hashed identity is the adapter name and MAC, not the cellular session inside the modem. Unplugging the stick removes that NIC and deprovisions. Losing cellular data while the stick stays plugged in and enumerated leaves the MAC in place. If that port was locked up, carrier loss only logs. If it was locked down, carrier becoming `1` deprovisions.
+USB modem. The hashed identity is the adapter name and MAC, not the cellular session inside the modem. Unplugging the stick removes that NIC and deprovisions. Losing cellular data while the stick stays plugged in and enumerated leaves the MAC in place. If that port was locked up, carrier loss only logs. If it was locked down, carrier becoming `1` deprovisions.
 
-**Wi-Fi (`wlp*`, `wlan*`).** Losing association normally moves carrier from `1` to `0` or `unknown` and does not deprovision when the port was locked up. Staying associated while only the upstream path dies leaves `linkState` at `1`.
+Wi-Fi (`wlp*`, `wlan*`). Losing association normally moves carrier from `1` to `0` or `unknown` and does not deprovision when the port was locked up. Staying associated while only the upstream path dies leaves `linkState` at `1`.
 
-**WWAN (`wwan*`).** A session drop that only changes carrier on an already locked-up interface does not deprovision. The interface disappearing, or a locked-down interface becoming `1`, does.
+WWAN (`wwan*`). A session drop that only changes carrier on an already locked-up interface does not deprovision. The interface disappearing, or a locked-down interface becoming `1`, does.
 
 ## Configuration
 
 | Key | Effect |
 |-----|--------|
-| `edgeGuardFrequency` | Interval seconds; **0 disables** |
+| `edgeGuardFrequency` | Interval seconds; 0 disables |
 | `iofogUuid` | Must be set (provisioned) for attestation to run |
 
-Unprovisioned agents force frequency to 0 at Field Agent and Edge Guard start.
+Unprovisioned agents force frequency to 0 at Controller client and Edge Guard start.
 
 ## Data and persistence
 
@@ -149,9 +155,9 @@ On disable, signature row is deleted.
 
 No direct HTTP. Side effects:
 
-- Field Agent deprovision path
+- Controller client deprovision path
 - Controller status POST with warning
-- Clears supervisor warning after successful re-provision (Field Agent)
+- Clears supervisor warning after successful re-provision (Controller client)
 
 ## Observability
 
@@ -176,4 +182,4 @@ Platform fingerprint collection: `fingerprint_linux.go`, `fingerprint_darwin.go`
 | `fingerprint_*.go` | Platform fingerprint collectors |
 | `fingerprint_types.go`, `fingerprint_diff.go` | Canonical payload + diff |
 
-Related: [auth.md](auth.md), [fieldagent.md](fieldagent.md), [store.md](store.md), [../edgeguard.md](../edgeguard.md).
+Related: [Auth module](auth.md), [Controller client module](fieldagent.md), [SQLite store module](store.md), [Edge Guard hardware attestation](../edgeguard.md).

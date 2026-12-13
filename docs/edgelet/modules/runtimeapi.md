@@ -1,8 +1,14 @@
-# Runtime API Facade
+---
+title: Runtime API facade module
+description: How runtimeapi sits between EdgeletAPI handlers and the runtime modules, and maps domain errors to stable API error codes.
+audience: contributor
+---
 
-`runtimeapi` is the **domain layer** between EdgeletAPI HTTP handlers and runtime modules. Handlers stay thin; the `Facade` coordinates processmanager, fieldagent, store, config, pruning, and engine operations with consistent error types for stable API codes.
+# Runtime API facade module
 
-**Code:** `internal/runtimeapi/`
+`runtimeapi` is the domain layer between EdgeletAPI HTTP handlers and runtime modules. Handlers stay thin; the `Facade` coordinates processmanager, fieldagent, store, config, pruning, and engine operations with consistent error types for stable API codes.
+
+Code: `internal/runtimeapi/`
 
 ## Purpose
 
@@ -44,7 +50,7 @@ flowchart TB
     F --> ENG
 ```
 
-Entry: `runtimeapi.NewFacade()` — handlers hold a facade instance.
+Entry: `runtimeapi.NewFacade()`. Handlers hold a facade instance.
 
 ## Major facade areas
 
@@ -67,9 +73,9 @@ Staged pipeline constants:
 
 Typed errors:
 
-- `ErrRuntimeClassUnsupported` — not full flavor or not `edgelet` engine
-- `ErrReservedRuntimeClassDelete` — e.g. `crun`
-- `ErrRuntimeClassInUse` — blocking microservice UUIDs in details
+- `ErrRuntimeClassUnsupported`: not full flavor or not `edgelet` engine
+- `ErrReservedRuntimeClassDelete`: for example `crun`
+- `ErrRuntimeClassInUse`: blocking microservice UUIDs in details
 
 Poll endpoints return terminal `failed` status in-band (HTTP 200).
 
@@ -78,12 +84,12 @@ Poll endpoints return terminal `failed` status in-band (HTTP 200).
 `controlplane` package builds `models.Microservice` from manifest:
 
 - Host ports 51121 / 80 → container API/viewer ports
-- Named volumes for DB and logs (always **private** under `volumes/data/{uuid}/`; destroyed only on `controlplane delete`)
+- Named volumes for DB and logs (always private under `volumes/data/{uuid}/`; destroyed only on `controlplane delete`)
 - Optional HTTPS cert bind mount
 
-Process Manager reconciles `system_control_plane` row separately (see [processmanager.md](processmanager.md)).
+Process Manager reconciles `system_control_plane` row separately (see [Process manager module](processmanager.md)).
 
-Operator guide: [../control-plane.md](../control-plane.md).
+Operator guide: [Run a Controller on an Edgelet node](../control-plane.md).
 
 ## Configuration gates
 
@@ -93,11 +99,11 @@ Operator guide: [../control-plane.md](../control-plane.md).
 
 ## External APIs
 
-All exposure is via EdgeletAPI — facade has no listeners.
+All exposure is via EdgeletAPI: facade has no listeners.
 
 Handlers map facade errors to:
 
-- `INVALID_ARGUMENT`, `NOT_FOUND`, `CONFLICT`, etc. (see [../edgelet-api-v1.md](../edgelet-api-v1.md))
+- `INVALID_ARGUMENT`, `NOT_FOUND`, `CONFLICT`, etc. (see [EdgeletAPI v1 guide](../edgelet-api-v1.md))
 
 ## Observability
 
@@ -121,4 +127,4 @@ Handlers map facade errors to:
 | `controlplane.go` | CP apply/status/delete |
 | `controlplane_ms.go` | Manifest → microservice model, DNS FQDN helpers |
 
-Related: [edgeletapi.md](edgeletapi.md), [processmanager.md](processmanager.md), [controlplane.md](controlplane.md), [../manifest-reference.md](../manifest-reference.md).
+Related: [EdgeletAPI module](edgeletapi.md), [Process manager module](processmanager.md), [ControlPlane module](controlplane.md), [Edgelet manifest reference](../manifest-reference.md).

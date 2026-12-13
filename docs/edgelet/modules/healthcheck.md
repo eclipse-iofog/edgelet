@@ -1,8 +1,14 @@
-# Healthcheck Runner
+---
+title: Healthcheck module
+description: How Edgelet runs exec-based container health checks for the embedded engine, and why Docker and Podman don't use it.
+audience: contributor
+---
 
-The healthcheck runner executes **exec-based container health checks** for the **edgelet engine only**. Docker and Podman rely on native engine healthcheck support and do not use this runner.
+# Healthcheck module
 
-**Code:** `internal/healthcheck/`
+The healthcheck runner executes exec-based container health checks for the edgelet engine only. Docker and Podman rely on native engine healthcheck support and do not use this runner.
+
+Code: `internal/healthcheck/`
 
 ## Purpose
 
@@ -16,7 +22,7 @@ The healthcheck runner executes **exec-based container health checks** for the *
 | Depends on | Reason |
 |------------|--------|
 | `processmanager` / engine | Container list and exec |
-| `fieldagent` | `MicroserviceProvider` — healthcheck JSON on microservice model |
+| `fieldagent` | `MicroserviceProvider`: healthcheck JSON on microservice model |
 | `statusreporter` | Publish health transitions |
 | `config` | `healthcheckIntervalSeconds` |
 
@@ -30,7 +36,7 @@ The healthcheck runner executes **exec-based container health checks** for the *
 
 `NewRunner(engine, healthcheckEngine, fieldAgent).Start(ctx)`:
 
-- **No-op** if `healthcheckEngine == nil` (docker/podman)
+- No-op if `healthcheckEngine == nil` (docker/podman)
 - Default interval: 30s if `healthcheckIntervalSeconds` ≤ 0
 
 Started in Supervisor after Process Manager wiring:
@@ -49,7 +55,7 @@ Cancel context; wait for runner goroutine.
 ## Check flow
 
 1. List running containers from engine
-2. Resolve microservice by UUID via Field Agent
+2. Resolve microservice by UUID via Controller client
 3. Parse `healthcheck` field from microservice model (JSON)
 4. `ExecWithExitCode` with timeout
 5. Increment/decrement consecutive failure counter
@@ -70,7 +76,7 @@ Per-microservice healthcheck spec comes from Controller or manifest (`healthchec
 No HTTP surface. Health reflected in:
 
 - Process Manager microservice status
-- Controller status POST (via Field Agent aggregation)
+- Controller status POST (via Controller client aggregation)
 
 ## Observability
 
@@ -92,4 +98,4 @@ No HTTP surface. Health reflected in:
 | `runner.go` | Main loop, exec checks, failure tracking |
 | `runner_test.go` | Unit tests |
 
-Related: [engines.md](engines.md), [processmanager.md](processmanager.md), [fieldagent.md](fieldagent.md).
+Related: [Container engines module](engines.md), [Process manager module](processmanager.md), [Controller client module](fieldagent.md).

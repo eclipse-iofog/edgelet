@@ -1,8 +1,14 @@
-# GPS Manager
+---
+title: GPS module
+description: How Edgelet's GPS manager resolves node coordinates in auto, dynamic, manual and off modes and reports them to the Controller.
+audience: contributor
+---
 
-The GPS manager resolves **agent geographic coordinates** for Controller reporting. It supports `auto`, `dynamic`, `manual`, and `off`, and starts initialization asynchronously.
+# GPS module
 
-**Code:** `internal/gps/`
+The GPS manager resolves agent geographic coordinates for Controller reporting. It supports `auto`, `dynamic`, `manual`, and `off`, and starts initialization asynchronously.
+
+Code: `internal/gps/`
 
 ## Purpose
 
@@ -60,7 +66,7 @@ Cancel the scheduler and the main context, then close the device or web handler.
 
 ## Configuration
 
-GPS settings live in config profiles and in Controller-pushed fog config. Keys: `gpsMode`, `gpsDevice`, `gpsScanFrequency`, `gpsCoordinates`. See [config.md](../config.md).
+GPS settings live in config profiles and in Controller-pushed fog config. Keys: `gpsMode`, `gpsDevice`, `gpsScanFrequency`, `gpsCoordinates`. See [Edgelet configuration reference](../config.md).
 
 The supervisor registers `SetGPSConfigCallback`. That callback posts coordinates; it does not run on every config reload. A reload calls `InstanceConfigUpdated`, which restarts the scheduler and re-initializes the active mode.
 
@@ -119,4 +125,4 @@ Controller sync is `PATCH config/gps` with `latitude` and `longitude`, and `gpsS
 | `nmea/` | `RMC` and `GGA` parsing |
 | `status.go` | `gpsStatus` values |
 
-Related: [fieldagent.md](fieldagent.md), [edgeletapi.md](edgeletapi.md), [statusreporter.md](statusreporter.md).
+Related: [Controller client module](fieldagent.md), [EdgeletAPI module](edgeletapi.md), [Status reporter module](statusreporter.md).

@@ -1,8 +1,14 @@
-# Supervisor
+---
+title: Supervisor module
+description: How the supervisor starts and stops Edgelet's runtime modules, wires the engine, reloads configuration and watches containerd.
+audience: contributor
+---
+
+# Supervisor module
 
 The Supervisor is the daemon orchestrator. It owns process lifecycle for all runtime modules, wires the container engine into Process Manager, handles config reload (SIGHUP), graceful shutdown, and embedded containerd watchdog behavior on Linux.
 
-**Code:** `internal/supervisor/`
+Code: `internal/supervisor/`
 
 ## Purpose
 
@@ -32,7 +38,7 @@ The Supervisor is the daemon orchestrator. It owns process lifecycle for all run
 
 Entry: `(*Supervisor).Start()` in `supervisor.go`.
 
-1. `store.Open(diskDirectory)` — runs migrations, integrity check
+1. `store.Open(diskDirectory)`: runs migrations, integrity check
 2. Seed default local registries if missing
 3. Start StatusReporter; set daemon `STARTING`
 4. Start Network → ResourceConsumption → FieldAgent
@@ -54,7 +60,7 @@ Host hardware/USB inventory posting is not started. Edge Guard remains.
 
 ### Config reload
 
-`ReloadConfig()` is registered on `config.SetReloadCallback`. Successful reload propagates to Field Agent (`Update()`), engine URL changes, DNS resolver, and modules that subscribe to config change events. Failed reload leaves prior on-disk config authoritative.
+`ReloadConfig()` is registered on `config.SetReloadCallback`. Successful reload propagates to Controller client (`Update()`), engine URL changes, DNS resolver, and modules that subscribe to config change events. Failed reload leaves prior on-disk config authoritative.
 
 ## Configuration
 
@@ -67,15 +73,15 @@ Key `config.yaml` fields affecting Supervisor:
 | `diskDirectory` | SQLite path root (`edgelet.db`) |
 | `leaveRunningOnControlStop` | Shutdown policy for workloads |
 
-With the embedded engine and a healthy event stream, an idle workload is not inspected every 5 seconds. If the event stream is down, inspection returns to every 5 seconds until the stream is healthy. Docker and Podman still check running-or-not every 5 seconds. A full compare runs about once a minute, and CPU and memory on status refresh about every 10 seconds. Those intervals are built in. See [processmanager.md](processmanager.md).
+With the embedded engine and a healthy event stream, an idle workload is not inspected every 5 seconds. If the event stream is down, inspection returns to every 5 seconds until the stream is healthy. Docker and Podman still check running-or-not every 5 seconds. A full compare runs about once a minute, and CPU and memory on status refresh about every 10 seconds. Those intervals are built in. See [Process manager module](processmanager.md).
 
-See [../installation.md](../installation.md) for install paths and [../deployment.md](../deployment.md) for systemd unit `edgelet.service`.
+See [Install Edgelet](../installation.md) for install paths and [Deploy Edgelet in production](../deployment.md) for systemd unit `edgelet.service`.
 
 ## Data and persistence
 
 Supervisor does not own tables directly. It ensures `store` is open and passes singletons (`fieldagent`, `processmanager`, `edgeletapi`) to each other:
 
-- Field Agent implements `MicroserviceManagerInterface` for Process Manager
+- Controller client implements `MicroserviceManagerInterface` for Process Manager
 - Process Manager callbacks for local/control-plane deploy are registered during wiring
 
 ## External APIs
@@ -101,9 +107,9 @@ Supervisor does not expose HTTP routes. Operator-facing control:
 | Daemon exits on start | DB migration failure, containerd not prestarted for `edgelet` engine |
 | `WARNING` daemon status | Docker/Podman socket unavailable after retry budget |
 | Immediate restart (control `edgelet.service`) | Embedded containerd unexpected exit while the supervisor owns the child (fail-fast handler) |
-| Reload rejected | Config validation failed; Field Agent skips fog config POST |
+| Reload rejected | Config validation failed; Controller client skips fog config POST |
 
-See [../troubleshooting.md](../troubleshooting.md).
+See [Troubleshoot Edgelet](../troubleshooting.md).
 
 ## Code map
 
@@ -113,4 +119,4 @@ See [../troubleshooting.md](../troubleshooting.md).
 | `engine_lifecycle.go` | Engine init, degraded recovery, containerd handlers |
 | `module.go` | `Module` interface (`Start`, `Stop`, `GetName`, `GetModuleIndex`) |
 
-Related modules: [fieldagent.md](fieldagent.md), [processmanager.md](processmanager.md), [edgeletapi.md](edgeletapi.md), [store.md](store.md).
+Related modules: [Controller client module](fieldagent.md), [Process manager module](processmanager.md), [EdgeletAPI module](edgeletapi.md), [SQLite store module](store.md).

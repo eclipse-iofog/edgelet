@@ -1,8 +1,14 @@
-# SSH Proxy Manager
+---
+title: SSH proxy module
+description: How Edgelet's SSH proxy manager keeps an optional reverse SSH tunnel that the Controller configures through its change feed.
+audience: contributor
+---
 
-The SSH proxy manager maintains an optional **reverse SSH tunnel** configured by the Controller. It exposes remote access to the agent host through Controller-directed proxy settings pushed via the change feed.
+# SSH proxy module
 
-**Code:** `internal/proxy/`
+The SSH proxy manager maintains an optional reverse SSH tunnel configured by the Controller. It exposes remote access to the agent host through Controller-directed proxy settings pushed via the change feed.
+
+Code: `internal/proxy/`
 
 ## Purpose
 
@@ -23,7 +29,7 @@ The SSH proxy manager maintains an optional **reverse SSH tunnel** configured by
 
 ## Lifecycle
 
-Not a Supervisor `Module` with `Start()` in the main sequence — **lazy singleton** updated when Controller sends proxy configuration.
+Not a Supervisor `Module` with `Start()` in the main sequence: lazy singleton updated when Controller sends proxy configuration.
 
 ### Update(config map)
 
@@ -32,7 +38,7 @@ Not a Supervisor `Module` with `Start()` in the main sequence — **lazy singlet
 3. If not connected → establish tunnel from config
 4. Unexpected states logged with status `OPEN`/`FAILED`
 
-Default ports in constants: local **22**, remote **9999** (overridden by config).
+Default ports in constants: local 22, remote 9999 (overridden by config).
 
 ## Configuration
 
@@ -65,4 +71,4 @@ No EdgeletAPI routes. Status visible on:
 | `manager.go` | Update orchestration, monitoring |
 | `connection.go` | SSH connection implementation |
 
-Related: [fieldagent.md](fieldagent.md), [statusreporter.md](statusreporter.md).
+Related: [Controller client module](fieldagent.md), [Status reporter module](statusreporter.md).
