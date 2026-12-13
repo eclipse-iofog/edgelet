@@ -40,7 +40,29 @@ sections:
 - Paths are relative to `docs/`.
 - Order in the file is the sidebar order. Pages don't set `sidebar_position`.
 - `type` is `page` (the default) or `openapi`.
-- A page's URL on the docs site is `/reference/<component>/<file name without .md>/`, whatever folder it sits in. The `index` page becomes `/reference/<component>/`; it can be the repo's own `README.md` (`../README.md`). This is the locked URL map rule (`scripts/website-url-map.yaml` in the docs repo), so file names must be unique within one manifest.
+- A page's URL on the docs site is `/reference/<component>/<file name without .md>/`, whatever folder it sits in. The `index` page becomes `/reference/<component>/`; it can be the repo's own `README.md` (`../README.md`). This is the locked URL map rule (`scripts/website-url-map.yaml` in the docs repo), so file names must be unique within one route.
+
+A section can take three optional keys. Use them only where the locked URL map or a generated page set needs them.
+
+```yaml
+sections:
+  - title: Modules
+    route: edgelet/modules        # pages at /reference/edgelet/modules/<file name>/
+    index: edgelet/modules/README.md   # served at /reference/edgelet/modules/
+    pages:
+      - edgelet/modules/edgeguard.md
+  - title: Commands
+    route: cli/potctl             # a route outside the component's own path
+    glob: potctl_md/potctl*.md    # generated pages, sorted by file name
+```
+
+| Key | Rule |
+| --- | --- |
+| `route` | The URL path under `/reference/` for the section's pages, written in full, lower case. Default: the component name. A route outside `/reference/<component>/` is for URLs that the website already links to, such as the potctl command reference. |
+| `index` | A page served at `/reference/<route>/`. On the docs site it is also the section's sidebar page. |
+| `glob` | A pattern for generated pages. `*` and `?` work in the file name only. Matches are sorted by file name and come after any `pages`. |
+
+File names must be unique within one route, so `modules/edgeguard.md` and `edgeguard.md` can both publish when they sit in different routes. The import fails when two pages of any components would get the same URL.
 - Renaming a listed page changes its URL, so the docs repo needs a redirect in the same release (`scripts/url-migration-map.yaml`). Moving it to another folder does not.
 
 ## 3. Front matter
@@ -125,9 +147,10 @@ The docs repo runs the same check, plus the site build and its link check, when 
 
 `scripts/components/import-components.js` in the docs repo runs before every build and start (`npm run import:components`). For each submodule it:
 
-- reads `docs/docs.yaml`, or `components/overrides/<repo>/docs.yaml` in the docs repo while the component has none yet;
+- reads `docs/docs.yaml`, or `components/overrides/<repo>/docs.yaml` in the docs repo while the component has none yet, and expands any section `glob`;
 - writes the listed pages to `docs/reference/<component>/` (generated, not committed), one folder per section;
 - reads them as CommonMark (it adds `mdx: {format: md}` to the front matter);
+- gives each page its URL from its section's `route` (section 2);
 - rewrites links: listed pages to their site URL, the OpenAPI spec to `/api/<component>`, any other repo file to GitHub at the pinned commit;
 - copies images and points the "Edit this page" link at the component repo's `develop` branch;
 - fills a missing title or description from the page's H1 and first paragraph and reports it as a contract gap. `--strict` fails on any gap (used at launch, D8.5).

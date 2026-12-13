@@ -73,3 +73,17 @@ test('manifest: missing files and clashing names', () => {
   assert.ok(r.includes('M4-missing'));
   assert.ok(r.includes('M6-duplicate-name'));
 });
+
+test('manifest: routes, section index and glob', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docs-lint-'));
+  fs.mkdirSync(path.join(dir, 'cli'));
+  fs.mkdirSync(path.join(dir, 'mod'));
+  const page = '---\ntitle: Page\ndescription: A page that exists only to test the manifest checks of docs-lint.\naudience: operator\n---\n\n# Page\n\nText.\n';
+  for (const f of ['cli/tool.md', 'cli/tool_get.md', 'cli/other.md', 'mod/README.md', 'mod/config.md', 'config.md']) fs.writeFileSync(path.join(dir, f), page);
+  // config.md in two routes is fine; the glob picks tool*.md only.
+  fs.writeFileSync(path.join(dir, 'docs.yaml'), 'contract: 1\ncomponent: x\nindex: config.md\nsections:\n  - title: Main\n    pages:\n      - config.md\n  - title: Modules\n    route: x/modules\n    index: mod/README.md\n    pages:\n      - mod/config.md\n  - title: Commands\n    route: cli/tool\n    glob: cli/tool*.md\n  - title: Bad\n    route: Bad_Route\n    glob: cli/none*.md\n');
+  const r = rules(lintManifest(path.join(dir, 'docs.yaml'), { scope: 'component' }));
+  assert.ok(!r.includes('M6-duplicate-name'), 'same file name in two routes');
+  assert.ok(r.includes('M7-route'));
+  assert.ok(r.includes('M8-empty-glob'));
+});
