@@ -1,8 +1,14 @@
-# Status Reporter
+---
+title: Status reporter module
+description: How Edgelet's status reporter aggregates module health and telemetry for the status API and the status sent to the Controller.
+audience: contributor
+---
 
-StatusReporter is the **in-memory aggregation hub** for module health and telemetry. It is started first among Supervisor modules and backs `GET /v1/system/status`, Field Agent status POST payloads, and portions of system info.
+# Status reporter module
 
-**Code:** `internal/statusreporter/`
+StatusReporter is the in-memory aggregation hub for module health and telemetry. It is started first among Supervisor modules and backs `GET /v1/system/status`, Controller client status POST payloads, and portions of system info.
+
+Code: `internal/statusreporter/`
 
 ## Purpose
 
@@ -49,8 +55,8 @@ Supervisor updates `SupervisorStatus.modulesStatus[i]` using constants from `int
 | 1 | Process Manager |
 | 2 | Status Reporter |
 | 3 | EdgeletAPI |
-| 4 | Field Agent |
-| 5 | *(unused — former Resource Manager; indexes are not reshuffled)* |
+| 4 | Controller client |
+| 5 | *(unused: former Resource Manager; indexes are not reshuffled)* |
 | 6 | GPS Manager |
 
 `SupervisorStatus` fields: `daemonStatus`, `daemonLastStart`, `operationDuration`, `warningMessage`.
@@ -69,14 +75,14 @@ Supervisor updates `SupervisorStatus.modulesStatus[i]` using constants from `int
 
 Process Manager status includes the per-microservice map (runtime state, `errorMessage`, `lastError`, `lastErrorAt`, `restartCount`), registry status, and running count.
 
-Current `errorMessage` stays set until **30 seconds** of continuous RUNNING, then is sent as `""`. `lastError` is the last crash text and is **not** cleared on recovery. For controller-managed workloads those last-crash fields are **in-memory** (lost on agent restart until the next failure). Local inspect may also surface SQLite `last_error` / `restart_count`.
+Current `errorMessage` stays set until 30 seconds of continuous RUNNING, then is sent as `""`. `lastError` is the last crash text and is not cleared on recovery. For controller-managed workloads those last-crash fields are in-memory (lost on agent restart until the next failure). Local inspect may also surface SQLite `last_error` / `restart_count`.
 
 ## External APIs
 
 | Surface | Role |
 |---------|------|
 | `GET /v1/system/status` | Primary operator view |
-| Controller status POST | Field Agent aggregates reporter state |
+| Controller status POST | Controller client aggregates reporter state |
 
 External reporter helpers in `reporter_external.go` format Pot-compatible payloads.
 
@@ -106,4 +112,4 @@ No direct config keys; updated via module callbacks on config reload.
 | `reporter.go` | Singleton, getters/updaters, system time worker |
 | `reporter_external.go` | Controller export formatting |
 
-Related: [supervisor.md](supervisor.md), [fieldagent.md](fieldagent.md), [edgeletapi.md](edgeletapi.md).
+Related: [Supervisor module](supervisor.md), [Controller client module](fieldagent.md), [EdgeletAPI module](edgeletapi.md).

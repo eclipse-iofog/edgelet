@@ -1,8 +1,14 @@
-# Resource Consumption Manager
+---
+title: Resource consumption module
+description: How Edgelet samples its own and the host's CPU, memory and disk use against the configured limits and reports the results.
+audience: contributor
+---
 
-The resource consumption manager samples **edgelet stack and host** usage against configured limits and publishes results to StatusReporter. It also participates in limit enforcement signaling for the agent.
+# Resource consumption module
 
-**Code:** `internal/resourceconsumption/`
+The resource consumption manager samples edgelet stack and host usage against configured limits and publishes results to StatusReporter. It also participates in limit enforcement signaling for the agent.
+
+Code: `internal/resourceconsumption/`
 
 ## Purpose
 
@@ -16,11 +22,11 @@ The resource consumption manager samples **edgelet stack and host** usage agains
 
 | Field | Meaning |
 |-------|---------|
-| `agentCpu` / `agentMemory` | Control-plane `edgelet daemon` process (cores / bytes) — **local API only** |
-| `runtimeCpu` / `runtimeMemory` | Embedded containerd child (embedded engine only; cores / bytes) — **local API only** |
-| `edgeletStackCpu` / `edgeletStackMemory` | Stack totals (cores / bytes) — **local API only** |
-| `cpuUsage` / `memoryUsage` | **Edgelet stack total** (agent + runtime when available) — also sent to Pot in `PUT status`. Stack CPU uses per-core scale (`100` = one logical CPU); human CLI prints stack breakdown in **cores** and hides duplicate `cpuUsage` when `edgeletStackCpu` is present. |
-| `diskUsage` | Edgelet data directory usage in **GiB** (not host filesystem total) |
+| `agentCpu` / `agentMemory` | Control-plane `edgelet daemon` process (cores / bytes): local API only |
+| `runtimeCpu` / `runtimeMemory` | Embedded containerd child (embedded engine only; cores / bytes): local API only |
+| `edgeletStackCpu` / `edgeletStackMemory` | Stack totals (cores / bytes): local API only |
+| `cpuUsage` / `memoryUsage` | Edgelet stack total (agent + runtime when available): also sent to Pot in `PUT status`. Stack CPU uses per-core scale (`100` = one logical CPU); human CLI prints stack breakdown in cores and hides duplicate `cpuUsage` when `edgeletStackCpu` is present. |
+| `diskUsage` | Edgelet data directory usage in GiB (not host filesystem total) |
 | `systemCpus` | Logical CPU count |
 | `systemOs` / `systemOsVersion` / `systemKernelVersion` | GOOS family (`linux`, `darwin`, `windows`); Linux `PRETTY_NAME` or platform+version; Linux kernel only (`""` on non-Linux) |
 | `systemTotalMemory` / `systemAvailableMemory` | Host RAM capacity / free (bytes) |
@@ -40,13 +46,13 @@ External `docker` / `podman` engines report agent-only stack totals (no runtime 
 
 | Used by | Reason |
 |---------|--------|
-| `supervisor` | Started early (before Field Agent) |
+| `supervisor` | Started early (before Controller client) |
 
 ## Lifecycle
 
 ### Start
 
-1. `InstanceConfigUpdated()` — load limits from config
+1. `InstanceConfigUpdated()`: load limits from config
 2. `collectUsageData()` immediately
 3. Start periodic worker at configured frequency
 
@@ -64,7 +70,7 @@ Limits loaded from config profile (typical keys):
 | Memory limit | bytes |
 | CPU limit | stack cores × 100 (5–400; default 80 = 0.8 CPU; monitor-only) |
 
-Exact YAML names match `config.yaml` profiles — see default config in `internal/config/default_config.yaml`.
+Exact YAML names match `config.yaml` profiles: see default config in `internal/config/default_config.yaml`.
 
 ## Module status
 
@@ -102,4 +108,4 @@ Exposed indirectly via `GET /v1/system/status` resource section and Controller s
 | `runtime_linux.go` | Embedded runtime PID discovery |
 | `host_cpu_linux.go` | Linux host CPU fallback |
 
-Related: [statusreporter.md](statusreporter.md), [supervisor.md](supervisor.md).
+Related: [Status reporter module](statusreporter.md), [Supervisor module](supervisor.md).

@@ -1,8 +1,14 @@
-# Volume Mount Manager
+---
+title: Volume mount module
+description: How Edgelet writes Controller secrets and configmaps to the host with an atomic ..data symlink layout for bind mounts.
+audience: contributor
+---
 
-The volume mount manager materializes **Controller secrets and configmaps** (and related volume types) onto the host filesystem for bind-mounting into microservice containers. It uses a Kubernetes-style `..data` symlink layout with atomic updates.
+# Volume mount module
 
-**Code:** `internal/volumemount/`
+The volume mount manager materializes Controller secrets and configmaps (and related volume types) onto the host filesystem for bind-mounting into microservice containers. It uses a Kubernetes-style `..data` symlink layout with atomic updates.
+
+Code: `internal/volumemount/`
 
 ## Purpose
 
@@ -31,7 +37,7 @@ The volume mount manager materializes **Controller secrets and configmaps** (and
 
 Base: `{diskDirectory}/volumes/`
 
-```
+```text
 volumes/
   secrets/{uuid}/...
   configMaps/{uuid}/...
@@ -39,9 +45,9 @@ volumes/
   serviceaccounts/...   # owned by serviceaccount manager (separate tree)
 ```
 
-Persistent `VOLUME` data under `volumes/data/` and `volumes/shared/` is **not** owned by this manager and is not deleted by `Clear()`. See [../volumes.md](../volumes.md).
+Persistent `VOLUME` data under `volumes/data/` and `volumes/shared/` is not owned by this manager and is not deleted by `Clear()`. See [Edgelet volumes](../volumes.md).
 
-Internal dirs: mode **0750**. Bind-mount targets exposed to containers: **0755** dirs, **0644** files (non-root readable).
+Internal dirs: mode 0750. Bind-mount targets exposed to containers: 0755 dirs, 0644 files (non-root readable).
 
 Atomic update pattern uses `..data` symlink (see `dataSymlink` constant).
 
@@ -52,10 +58,10 @@ Atomic update pattern uses `..data` symlink (see `dataSymlink` constant).
 `GetInstance()` on first use:
 
 1. `MkdirAll` volumes base
-2. `loadFromStore()` — hydrate from SQLite
+2. `loadFromStore()`: hydrate from SQLite
 3. `rebuildTypeCache()`
 
-Not a Supervisor `Module` with explicit Start — initialized lazily when first referenced.
+Not a Supervisor `Module` with explicit Start: initialized lazily when first referenced.
 
 ### Change processing
 
@@ -65,11 +71,11 @@ Not a Supervisor `Module` with explicit Start — initialized lazily when first 
 - Remove deleted mounts
 - Update StatusReporter active mount count
 
-Triggered from Field Agent sync path (`fieldagent/sync.go`).
+Triggered from Controller client sync path (`fieldagent/sync.go`).
 
 ### Cleanup
 
-`CleanupMicroserviceVolumes(microserviceUUID)` when container removed — preserves shared secret/configmap data dirs where appropriate (see tests). `Clear()` (deprovision) does **not** walk `volumes/data/` or `volumes/shared/`; persistent `VOLUME` reclaim is `edgelet volume` / `--purge-volumes`. Operator guide: [../volumes.md](../volumes.md).
+`CleanupMicroserviceVolumes(microserviceUUID)` when container removed: preserves shared secret/configmap data dirs where appropriate (see tests). `Clear()` (deprovision) does not walk `volumes/data/` or `volumes/shared/`; persistent `VOLUME` reclaim is `edgelet volume` / `--purge-volumes`. Operator guide: [Edgelet volumes](../volumes.md).
 
 ## Volume types
 
@@ -119,4 +125,4 @@ Status exposure: `VolumeMountManagerStatus` on system status payload.
 | `manager.go` | Core reconcile, atomic writes, cleanup |
 | `manager_test.go` | Store + cleanup tests |
 
-Related: [fieldagent.md](fieldagent.md), [store.md](store.md), [processmanager.md](processmanager.md), [serviceaccount.md](serviceaccount.md).
+Related: [Controller client module](fieldagent.md), [SQLite store module](store.md), [Process manager module](processmanager.md), [Service account module](serviceaccount.md).

@@ -1,6 +1,12 @@
+---
+title: Edgelet logging
+description: Read Edgelet's structured lifecycle events, set log levels, and query daemon logs with journald and the CLI.
+audience: operator
+---
+
 # Edgelet logging
 
-Structured lifecycle logging for ProcessManager, container engines, and EdgeletAPI. Events are emitted via `internal/runtimeops` and written as **top-level JSON fields** in Edgelet daemon logs (logrus JSON formatter).
+Edgelet writes structured lifecycle events for the process manager, the container engines and the EdgeletAPI. `internal/runtimeops` emits them as top-level JSON fields in the daemon log (logrus JSON formatter). This page lists the fields and events, and shows how to query them.
 
 ## Field schema
 
@@ -8,7 +14,7 @@ Structured lifecycle logging for ProcessManager, container engines, and EdgeletA
 |-------|-------------|
 | `timestamp` | Log time (logrus) |
 | `level` | debug / info / warn / error |
-| `module` | Logger module name (e.g. `Container Manager`, `Edgelet API Handler`) |
+| `module` | Logger module name (for example `Container Manager`, `Edgelet API Handler`) |
 | `message` | Short human-readable summary |
 | `event` | Stable event name (see catalog below) |
 | `operationId` | Correlation UUID for one deploy/update/remove |
@@ -24,7 +30,7 @@ Structured lifecycle logging for ProcessManager, container engines, and EdgeletA
 | `source` | `task`, `reconcile`, `shutdown`, `runtime_watch`, `api`, `watchdog` |
 | `error` | Truncated error text (max 512 chars) |
 
-**Never logged:** registry passwords, env values, JWT/bearer tokens.
+Never logged: registry passwords, env values, JWT/bearer tokens.
 
 ## EdgeletAPI access logs
 
@@ -55,30 +61,30 @@ Engine-level debug events: `engine.init`, `engine.cri.*`, `engine.container.*`, 
 
 | Level | Use |
 |-------|-----|
-| **info** | Production default — lifecycle transitions, reconcile decisions, access logs |
-| **warn** | Degraded but continuing |
-| **error** | Operation failed |
-| **debug** | Reconcile internals, CRI substeps, EdgeletAPI handler detail |
+| info | Production default: lifecycle transitions, reconcile decisions, access logs |
+| warn | Degraded but continuing |
+| error | Operation failed |
+| debug | Reconcile internals, CRI substeps, EdgeletAPI handler detail |
 
 Set via config or environment (`LOG_LEVEL=info`).
 
 ## Log files (rotated)
 
-When `logDirectory` is configured (default `/var/log/edgelet/`), control plane and data plane write **separate file series** in the same directory:
+When `logDirectory` is configured (default `/var/log/edgelet/`), control plane and data plane write separate file series in the same directory:
 
 | systemd unit | Basename | Active file |
 |--------------|----------|-------------|
 | `edgelet.service` | `edgelet` | `edgelet.0.log` |
 | `edgelet-containerd.service` | `edgelet-containerd` | `edgelet-containerd.0.log` |
 
-Each series rotates independently using `logFileCount` and a share of **`logLimit`** (combined daemon budget):
+Each series rotates independently using `logFileCount` and a share of `logLimit` (combined daemon budget):
 
 | Mode | `edgelet` share | `edgelet-containerd` share |
 |------|-----------------|----------------------------|
 | Runtime split (`EDGELET_RUNTIME_SPLIT=1`, embedded engine) | 60% | 40% |
 | Monolithic embedded, docker, podman, desktop | 100% | (unit not used) |
 
-**Hot reload:** `logLevel`, `logLimit`, and `logFileCount` apply on config reload without rotating the active log file. Control plane reloads via SIGHUP / `edgelet system reload`; data plane reloads via `systemctl kill -s HUP edgelet-containerd`. Changing `logDirectory` still requires a process restart.
+Hot reload: `logLevel`, `logLimit`, and `logFileCount` apply on config reload without rotating the active log file. Control plane reloads via SIGHUP / `edgelet system reload`; data plane reloads via `systemctl kill -s HUP edgelet-containerd`. Changing `logDirectory` still requires a process restart.
 
 Microservice logs under `logDirectory/containers/` use separate per-UUID series (not included in the daemon 60/40 split).
 
@@ -96,19 +102,19 @@ sudo journalctl -u edgelet --since "30 min ago" | jq -r 'select(.event!=null) | 
 
 Failed tasks (Loki-style):
 
-```
+```text
 {job="edgelet"} | json | event="task.failed"
 ```
 
 Correlate one deploy operation:
 
-```
+```text
 {job="edgelet"} | json | operationId="<OPERATION_ID>"
 ```
 
 EdgeletAPI rejections:
 
-```
+```text
 {job="edgelet"} | json | event="edgeletapi.reject"
 ```
 

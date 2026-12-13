@@ -1,10 +1,16 @@
-# Container Engines
+---
+title: Container engines module
+description: How the internal/engines factory builds the edgelet, docker or podman ContainerEngine from configuration and platform.
+audience: contributor
+---
 
-Edgelet routes all container operations through the **`ContainerEngine` interface** (`pkg/engine`). The `internal/engines` package is the **factory** that constructs the correct implementation from `containerEngine` config. Platform build tags determine which engines are linked.
+# Container engines module
 
-**Code:** `internal/engines/`, implementations in `pkg/engine/{edgelet,docker,podman}/`
+Edgelet routes all container operations through the `ContainerEngine` interface (`pkg/engine`). The `internal/engines` package is the factory that constructs the correct implementation from `containerEngine` config. Platform build tags determine which engines are linked.
 
-**Operator guide:** [../container-engine.md](../container-engine.md)
+Code: `internal/engines/`, implementations in `pkg/engine/{edgelet,docker,podman}/`
+
+Operator guide: [Edgelet container engines](../container-engine.md)
 
 ## Purpose
 
@@ -34,7 +40,7 @@ Edgelet routes all container operations through the **`ContainerEngine` interfac
 
 | `containerEngine` | Implementation |
 |-------------------|----------------|
-| `edgelet` | `pkg/engine/edgelet` — embedded containerd + CNI + DNS |
+| `edgelet` | `pkg/engine/edgelet`: embedded containerd + CNI + DNS |
 | `docker` | `pkg/engine/docker` |
 | `podman` | `pkg/engine/podman` |
 
@@ -44,14 +50,14 @@ Edgelet routes all container operations through the **`ContainerEngine` interfac
 
 ### Desktop (`factory_desktop.go`)
 
-Only **docker** and **podman** — no embedded `edgelet` engine.
+Only docker and podman: no embedded `edgelet` engine.
 
 ## Edgelet engine specifics
 
 When `containerEngine=edgelet`:
 
 - Uses isolated paths: `/var/lib/edgelet-containerd/`, `/run/edgelet/containerd.sock`
-- Embedded containerd started in **bootstrap** before Supervisor (not by Supervisor)
+- Embedded containerd started in bootstrap before Supervisor (not by Supervisor)
 - Integrates `dnsresolver`, RuntimeClass shims, pause image, CNI
 - Supports `HealthcheckEngine` exec path
 
@@ -61,7 +67,7 @@ When `containerEngine=edgelet`:
 
 Supervisor retries docker/podman init; if socket unavailable:
 
-- Daemon continues in **WARNING** state
+- Daemon continues in WARNING state
 - Background recovery goroutine retries until engine connects
 - Process Manager reconcile may quiesce during engine switch
 
@@ -107,4 +113,4 @@ Key `ContainerEngine` operations (see `pkg/engine/engine.go`):
 
 Implementations: `pkg/engine/edgelet/`, `pkg/engine/docker/`, `pkg/engine/podman/`.
 
-Related: [supervisor.md](supervisor.md), [processmanager.md](processmanager.md), [dnsresolver.md](dnsresolver.md), [healthcheck.md](healthcheck.md), [../container-engine-lifecycle.md](../container-engine-lifecycle.md).
+Related: [Supervisor module](supervisor.md), [Process manager module](processmanager.md), [DNS resolver module](dnsresolver.md), [Healthcheck module](healthcheck.md), [Change the container engine](../container-engine-lifecycle.md).

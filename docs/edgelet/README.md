@@ -1,64 +1,81 @@
-# Edgelet documentation
+---
+title: Edgelet reference
+description: "Reference for Edgelet, the Eclipse ioFog node agent and container runtime: install, configure, run workloads, use the EdgeletAPI and debug nodes."
+audience: operator
+---
 
-Operator and developer documentation for the Edgelet edge agent.
+# Edgelet reference
 
-## Architecture and deployment
+Edgelet is the node agent and container runtime of Eclipse ioFog. One binary runs the agent and the container runtime: embedded containerd and crun, CRI, a CNI bridge and a DNS resolver. It runs standalone or joined to a Controller.
 
-| Document | Description |
-|----------|-------------|
-| [architecture.md](architecture.md) | Module layout, data flows, EdgeletAPI vs Controller API |
-| [modules/README.md](modules/README.md) | Runtime module deep dives (all tiers) |
-| [installation.md](installation.md) | install.sh, OTA, upgrade/rollback, controller readiness |
-| [config.md](config.md) | Agent `config.yaml` — keys, CLI/API, Controller sync |
-| [deployment.md](deployment.md) | Production topology, engines, systemd, provisioning |
-| [persistence.md](persistence.md) | SQLite backup/restore, schema v4 in-place upgrade, secrets threat model |
-| [troubleshooting.md](troubleshooting.md) | Daemon, containerd, auth, CLI connectivity, leftover volume locks, microservice crashes |
-| [logging.md](logging.md) | Structured events, log levels, journald queries |
+These pages are for operators who install and run Edgelet nodes, and for developers who build on the EdgeletAPI. Start with [Edgelet architecture](architecture.md) for the big picture, or [Install Edgelet](installation.md) to set up a node.
+
+## Install and run
+
+| Page | What it covers |
+| --- | --- |
+| [Edgelet architecture](architecture.md) | Thin and fat binaries, runtime modules, EdgeletAPI and Controller link |
+| [Install Edgelet](installation.md) | `install.sh`, upgrades and rollbacks, Controller-driven upgrades |
+| [Deploy Edgelet in production](deployment.md) | Node layout, engine choice, systemd, provisioning |
+| [Edgelet configuration reference](config.md) | Every `config.yaml` key, the CLI and API, sync with the Controller |
+| [Edgelet init systems](init-systems.md) | systemd, procd, OpenRC and the other supported init systems |
+| [Edgelet persistence](persistence.md) | SQLite backup and restore, schema upgrades, secrets at rest |
+| [Edgelet logging](logging.md) | Structured events, log levels, journald queries |
+| [Troubleshoot Edgelet](troubleshooting.md) | Daemon, containerd, auth, CLI, volume locks, crash loops |
 
 ## Runtime and workloads
 
-| Document | Description |
-|----------|-------------|
-| [container-engine.md](container-engine.md) | `edgelet` / `docker` / `podman` engines, CNI, RuntimeClass, containerd config drop-ins, CDI |
-| [dns.md](dns.md) | Bridge DNS, embedded resolver, docker/podman aliases and ExtraHosts |
-| [workload-metadata.md](workload-metadata.md) | Container labels and `EDGELET_*` env contract |
-| [workload-continuity.md](workload-continuity.md) | Reconcile behavior across restarts and engine changes |
-| [volumes.md](volumes.md) | Persistent VOLUME retain/reclaim, private vs shared, BIND |
-| [edgeguard.md](edgeguard.md) | Hardware attestation (`edgeGuardFrequency`) |
-| [control-plane.md](control-plane.md) | Local Datasance Controller deployment |
-| [exec-sessions.md](exec-sessions.md) | Multi-session exec (local CLI and controller-initiated) |
-| [manifest-reference.md](manifest-reference.md) | Deploy YAML (`Microservice`, `Registry`, `Model`, `Knowledge`, `RuntimeClass`, `ControlPlane`) |
-| [models.md](models.md) | Model artifact pull, catalog bind, prune, on-disk layout |
-| [knowledge.md](knowledge.md) | Knowledge artifact pull, catalog bind, prune, on-disk layout |
-| [oci-artifacts.md](oci-artifacts.md) | Publish Model or Knowledge as an OCI / ORAS artifact |
-| [examples/](examples/) | Reference manifest YAML samples |
+| Page | What it covers |
+| --- | --- |
+| [Edgelet container engines](container-engine.md) | `edgelet`, `docker` and `podman` engines, CNI, RuntimeClass, containerd drop-ins, CDI |
+| [Change the container engine](container-engine-lifecycle.md) | What happens when `containerEngine` changes on a running node |
+| [Edgelet cgroups](cgroups.md) | cgroup driver and the settings you can override |
+| [Edgelet DNS](dns.md) | Bridge DNS, the embedded resolver, Docker and Podman aliases |
+| [Edgelet workload metadata](workload-metadata.md) | Container labels and the `EDGELET_*` environment variables |
+| [Edgelet workload continuity](workload-continuity.md) | What happens to workloads across restarts, upgrades and engine changes |
+| [Edgelet volumes](volumes.md) | Private and shared `VOLUME` data, `BIND`, reclaim |
+| [Edgelet exec sessions](exec-sessions.md) | Several exec sessions per microservice, from the CLI or the Controller |
+| [Edgelet manifest reference](manifest-reference.md) | `Microservice`, `Registry`, `Model`, `Knowledge`, `RuntimeClass` and `ControlPlane` YAML |
+| [Edgelet model artifacts](models.md) | Model pull, catalog bind, prune, layout on disk |
+| [Edgelet Knowledge artifacts](knowledge.md) | Knowledge pull, catalog bind, prune, layout on disk |
+| [Publish models and Knowledge as OCI artifacts](oci-artifacts.md) | Package and push artifacts with ORAS and other tools |
+| [Run a Controller on an Edgelet node](control-plane.md) | The `ControlPlane` manifest, registration, restart and delete |
+
+Example manifests are in the [examples folder](examples/).
+
+## Security
+
+| Page | What it covers |
+| --- | --- |
+| [Edge Guard hardware attestation](edgeguard.md) | Hardware fingerprint, what a change does, how to recover |
+| [EdgeletAPI v1 RBAC resources](edgelet-api-v1-rbac-resources.md) | The resource and verb each API route needs |
 
 ## EdgeletAPI
 
-| Document | Description |
-|----------|-------------|
-| [edgelet-api-v1.md](edgelet-api-v1.md) | Operator guide — transport, auth, errors, route behavior |
-| [edgelet-api-v1-openapi.yaml](edgelet-api-v1-openapi.yaml) | OpenAPI 3.1 contract |
-| [edgelet-api-v1-rbac-resources.md](edgelet-api-v1-rbac-resources.md) | RBAC resource/verb mapping |
+| Page | What it covers |
+| --- | --- |
+| [EdgeletAPI v1 guide](edgelet-api-v1.md) | Transport, authentication, errors and route behaviour |
+| [EdgeletAPI v1 OpenAPI specification](edgelet-api-v1-openapi.yaml) | Every route and schema, in OpenAPI 3.1 |
+
+## Internals
+
+| Page | What it covers |
+| --- | --- |
+| [Edgelet runtime modules](modules/README.md) | One page per module inside the daemon, and their start order |
 
 ## Migration
 
-| Document | Description |
-|----------|-------------|
-| [migration-from-iofog-agent-cli.md](migration-from-iofog-agent-cli.md) | Legacy CLI → `edgelet` command mapping |
+<!-- docs-lint-disable-next-line G3 -->
+If you used the Java-based ioFog Agent before Edgelet, see [Migrate from the ioFog Agent CLI](migration-from-iofog-agent-cli.md) for each old command and its `edgelet` equivalent.
 
 ## CLI reference
 
-| Resource | Path |
-|----------|------|
-| CLI overview | [../cli/README.md](../cli/README.md) |
-| JSON/YAML output shapes | [../cli/output-schemas.md](../cli/output-schemas.md) |
-| Generated per-command pages | [../cli/generated/](../cli/generated/) |
+The CLI reference is generated from the code:
+
+- [CLI overview](../cli/README.md)
+- [JSON and YAML output shapes](../cli/output-schemas.md)
+- [One page per command](../cli/generated/)
 
 ## Legal
 
-| Document | Path |
-|----------|------|
-| License (EPL-2.0) | [../../LICENSE](../../LICENSE) |
-| Copyright notice | [../../NOTICE](../../NOTICE) |
-| Maintainers | [../../MAINTAINERS](../../MAINTAINERS) |
+Edgelet is licensed under the Eclipse Public License 2.0. See the [LICENSE](../../LICENSE), [NOTICE](../../NOTICE) and [MAINTAINERS](../../MAINTAINERS) files.

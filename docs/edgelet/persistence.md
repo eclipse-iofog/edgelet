@@ -1,10 +1,14 @@
-# Edgelet SQLite persistence (operator guide)
-
-Edgelet stores on-device state in a single SQLite database. This document covers **backup and restore**, **wipe-only upgrades**, **secrets-at-rest expectations**, and known **JSON-in-column** schema debt.
-
-There is **no** EdgeletAPI or CLI backup command — operators use filesystem copy after stopping services.
-
 ---
+title: Edgelet persistence
+description: Back up and restore Edgelet's SQLite database, upgrade its schema in place, and see how Edgelet stores secrets and state on disk.
+audience: operator
+---
+
+# Edgelet persistence
+
+Edgelet keeps its state on the node in one SQLite database. This page covers backup and restore, schema upgrades, which upgrades need a wipe, how secrets are stored at rest, and the known limits of the schema. It is for operators who maintain nodes.
+
+There is no backup command in the CLI or the EdgeletAPI. You stop the services and copy the files.
 
 ## Database location
 
@@ -22,15 +26,13 @@ grep diskDirectory /etc/edgelet/config.yaml
 edgelet system info -o json | jq -r '.diskDirectory'
 ```
 
-On open, Edgelet creates `diskDirectory` with mode **0700** if missing. SQLite runs with **WAL** journal mode (`_journal_mode=WAL`).
+On open, Edgelet creates `diskDirectory` with mode 0700 if missing. SQLite runs with WAL journal mode (`_journal_mode=WAL`).
 
-**Schema version:** fresh installs apply embedded migrations `001_edgelet_schema_v1.sql`, `002_edgelet_schema_v2.sql`, `003_edgelet_schema_v3.sql`, then `004_edgelet_schema_v4.sql` and record version **4** in `schema_versions`. Nodes already on schema v1–v3 upgrade **in place** on first start of a schema-v4 binary — no wipe. **Back up `edgelet.db` (and WAL sidecars) plus `volumes/data/`, `volumes/shared/`, `models/`, and `knowledge/` before that first start** — see [Backup runbook](#backup-runbook-r85) and [Schema v4](#schema-v4-in-place-from-v3). There is no in-place upgrade from **pre–schema-v1** databases (see [Wipe-only upgrade](#wipe-only-upgrade)).
-
----
+The schema version in this release is 5. A fresh install applies the embedded migrations `001_edgelet_schema_v1.sql` to `005_edgelet_schema_v5.sql` in order and records version 5 in `schema_versions`. A node on schema v1 to v4 upgrades in place the first time a schema-v5 binary starts; no wipe is needed. Back up `edgelet.db` (with its WAL files), `volumes/data/`, `volumes/shared/`, `models/` and `knowledge/` before that first start. See [Back up a node](#back-up-a-node) and [Schema v5](#schema-v5-in-place-from-v4). A database from before schema v1 can't be upgraded in place; see [Wipe-only upgrade](#wipe-only-upgrade).
 
 ## What the database holds
 
-Tables are grouped by **source prefix** (schema v4 extends v3, which extends v2, which extends v1):
+Tables are grouped by source prefix (schema v4 extends v3, which extends v2, which extends v1):
 
 | Prefix | Examples | Contents |
 |--------|----------|----------|
@@ -41,23 +43,21 @@ Tables are grouped by **source prefix** (schema v4 extends v3, which extends v2,
 | `runtime_*` | `runtime_container_refs` | CRI/Docker workload and sandbox IDs (`scope` = `controller` \| `local`) |
 | (unprefixed) | `model_refs`, `knowledge_refs`, `persistent_volumes` | Explicit keep-alive refs for model and Knowledge prune; persistent `VOLUME` ownership ledger (schema v3) |
 
-Registry tables (`local_registries`, `controller_registries`) include **`type`** (`oci` \| `hf`), **`ca_b64`**, and **`insecure`**.
+Registry tables (`local_registries`, `controller_registries`) include `type` (`oci` \| `hf`), `ca_b64`, and `insecure`.
 
-Image layers and containerd state live **outside** `diskDirectory` (for example `/var/lib/edgelet-containerd/` on the embedded engine). Model artifacts live under **`{diskDirectory}/models/`**. Knowledge artifacts live under **`{diskDirectory}/knowledge/`**. Backing up `edgelet.db` does **not** back up pulled images, running container filesystems, model files, or Knowledge files.
+Image layers and containerd state live outside `diskDirectory` (for example `/var/lib/edgelet-containerd/` on the embedded engine). Model artifacts live under `{diskDirectory}/models/`. Knowledge artifacts live under `{diskDirectory}/knowledge/`. Backing up `edgelet.db` does not back up pulled images, running container filesystems, model files, or Knowledge files.
 
-Stateful **`VOLUME`** mappings persist files under `{diskDirectory}/volumes/data/` (private, per microservice UUID) and `{diskDirectory}/volumes/shared/` (shared, node-global name) outside SQLite. Include **both** trees in backups for stateful workloads. See [volumes.md](volumes.md). Include `{diskDirectory}/models/` when you need to restore pulled models without re-downloading — see [models.md](models.md). Include `{diskDirectory}/knowledge/` when you need to restore pulled Knowledge without re-downloading — see [knowledge.md](knowledge.md).
+Stateful `VOLUME` mappings persist files under `{diskDirectory}/volumes/data/` (private, per microservice UUID) and `{diskDirectory}/volumes/shared/` (shared, node-global name) outside SQLite. Include both trees in backups for stateful workloads. See [Edgelet volumes](volumes.md). Include `{diskDirectory}/models/` when you need to restore pulled models without re-downloading: see [Edgelet model artifacts](models.md). Include `{diskDirectory}/knowledge/` when you need to restore pulled Knowledge without re-downloading: see [Edgelet Knowledge artifacts](knowledge.md).
 
----
+## Back up a node
 
-## Backup runbook (R85)
-
-Back up when you need to preserve controller/local desired state across reinstall, disk migration, or disaster recovery on the **same** Edgelet schema family (v1, v2, v3, or v4). A v1–v3 database is upgraded in place to v4 the next time a schema-v4 binary opens it.
+Back up when you need to preserve controller/local desired state across reinstall, disk migration, or disaster recovery on the same Edgelet schema family (v1 to v5). A v1 to v4 database is upgraded in place to v5 the next time a schema-v5 binary opens it.
 
 ### Prerequisites
 
 - Root or sudo on the edge node
 - Enough disk space for a copy of `edgelet.db`, WAL sidecars, and `{diskDirectory}/volumes/data/` plus `{diskDirectory}/volumes/shared/` when backing up stateful workloads
-- Maintenance window — workloads stop while services are down
+- Maintenance window: workloads stop while services are down
 
 ### 1. Stop services
 
@@ -67,7 +67,7 @@ Stop Edgelet first so the daemon can checkpoint WAL and close SQLite cleanly.
 sudo systemctl stop edgelet.service
 ```
 
-If the node uses the **embedded** `edgelet` engine, also stop containerd:
+If the node uses the embedded `edgelet` engine, also stop containerd:
 
 ```bash
 sudo systemctl stop edgelet-containerd.service 2>/dev/null || true
@@ -111,7 +111,7 @@ if [ -d "$DISK/volumes/shared" ]; then
 fi
 ```
 
-Optional — copy pulled model and Knowledge artifacts (can be large):
+Optional: copy pulled model and Knowledge artifacts (can be large):
 
 ```bash
 if [ -d "$DISK/models" ]; then
@@ -122,7 +122,7 @@ if [ -d "$DISK/knowledge" ]; then
 fi
 ```
 
-After a **graceful** `systemctl stop edgelet`, Edgelet runs `PRAGMA wal_checkpoint(TRUNCATE)` on close; often only `edgelet.db` is needed. If you copy while the daemon was **not** stopped cleanly, include `-wal` and `-shm` or the backup may be inconsistent.
+After a graceful `systemctl stop edgelet`, Edgelet runs `PRAGMA wal_checkpoint(TRUNCATE)` on close; often only `edgelet.db` is needed. If you copy while the daemon was not stopped cleanly, include `-wal` and `-shm` or the backup may be inconsistent.
 
 ### 3. Archive (optional)
 
@@ -130,7 +130,7 @@ After a **graceful** `systemctl stop edgelet`, Edgelet runs `PRAGMA wal_checkpoi
 sudo tar -czf "$BACKUP_DIR.tar.gz" -C "$(dirname "$BACKUP_DIR")" "$(basename "$BACKUP_DIR")"
 ```
 
-Store the archive off-node. Treat it as **sensitive** (see [Threat model](#threat-model-r86)).
+Store the archive off-node. Treat it as sensitive (see [Secrets at rest](#secrets-at-rest)).
 
 ### 4. Start services
 
@@ -146,20 +146,18 @@ edgelet system status -o json | jq '{state, containerEngine}'
 sudo journalctl -u edgelet -n 30 --no-pager
 ```
 
----
+## Restore a node
 
-## Restore runbook (R85)
-
-Restore onto a node running a **schema v4** binary (or an older v1–v3 database, which will migrate to v4 on start). Restoring a pre–v1 backup onto a current binary is unsupported — use [wipe-only upgrade](#wipe-only-upgrade) and let the controller/EdgeletAPI repopulate state instead.
+Restore onto a node that runs a schema-v5 binary. An older v1 to v4 database migrates to v5 when the daemon starts. Restoring a pre–v1 backup onto a current binary is unsupported: use [wipe-only upgrade](#wipe-only-upgrade) and let the controller/EdgeletAPI repopulate state instead.
 
 ### Steps
 
-1. **Stop** `edgelet.service` and `edgelet-containerd.service` (if present), same as backup.
-2. **Replace** files under `diskDirectory`:
+1. Stop `edgelet.service` and `edgelet-containerd.service` (if present), same as backup.
+2. Replace files under `diskDirectory`:
    - Remove current DB files: `edgelet.db`, `edgelet.db-wal`, `edgelet.db-shm`
    - Copy backup files into place with ownership/mode consistent with the edgelet user (typically root on bare metal).
-3. **Start** `edgelet-containerd.service` (if used), then `edgelet.service`.
-4. On start, Edgelet runs `PRAGMA integrity_check` — if the file is corrupt, the **supervisor does not start** and logs an integrity error (R83).
+3. Start `edgelet-containerd.service` (if used), then `edgelet.service`.
+4. On start, Edgelet runs `PRAGMA integrity_check`: if the file is corrupt, the supervisor does not start and logs an integrity error.
 
 ```bash
 DISK=/var/lib/edgelet
@@ -184,27 +182,25 @@ sudo systemctl start edgelet-containerd.service 2>/dev/null || true
 sudo systemctl start edgelet.service
 ```
 
-**Not covered:** HA, replication, or online hot backup. Edgelet does not ship Litestream or a second SQL tier.
-
----
+Not covered: HA, replication, or online hot backup. Edgelet does not ship Litestream or a second SQL tier.
 
 ## Schema v2 (in-place from v1)
 
-Schema v2 adds registry `type` / TLS columns, model tables, catalog bind columns, expanded microservice container fields, fleet RuntimeClass snapshot, and RuntimeClass `source`. A schema-v2 binary applies migration `002_edgelet_schema_v2.sql` automatically. **No wipe** is required for v1 → v2. A later schema-v3 binary then applies `003` (see [Schema v3](#schema-v3-in-place-from-v2)).
+Schema v2 adds registry `type` / TLS columns, model tables, catalog bind columns, expanded microservice container fields, fleet RuntimeClass snapshot, and RuntimeClass `source`. A schema-v2 binary applies migration `002_edgelet_schema_v2.sql` automatically. No wipe is required for v1 → v2. A later schema-v3 binary then applies `003` (see [Schema v3](#schema-v3-in-place-from-v2)).
 
-**Before the first schema-v2 binary opens a v1 database:** stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars off-node. The upgrade is in-place and does not delete rows, but a backup is the only rollback if the host fails mid-migration.
+Before the first schema-v2 binary opens a v1 database: stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars off-node. The upgrade is in-place and does not delete rows, but a backup is the only rollback if the host fails mid-migration.
 
 | Change | Detail |
 |--------|--------|
 | `local_registries` / `controller_registries` | Columns `type` (`oci` \| `hf`, default `oci`), `ca_b64`, `insecure`. Local built-ins: id 1 `docker.io`, id 2 `from_cache`, id 3 `https://huggingface.co` (`hf`). Hugging Face Hub is not seeded on the controller table. |
-| `local_models` | Local `kind: Model` rows and pull state, plus **`source`** (`local` \| `managed`, default `local`) |
-| `controller_models` | Fleet snapshot. Primary key is **`uuid`**; **`name`** is unique. `getChanges` `models` replace-all + pull |
+| `local_models` | Local `kind: Model` rows and pull state, plus `source` (`local` \| `managed`, default `local`) |
+| `controller_models` | Fleet snapshot. Primary key is `uuid`; `name` is unique. `getChanges` `models` replace-all + pull |
 | `controller_runtime_classes` | Fleet RuntimeClass snapshot (`name` PK + `handler`). Replace-all like other controller tables |
 | `local_runtime_classes.source` | Applied class provenance: `local` \| `managed` (default `local`). Managed wins `name` while provisioned |
 | `controller_microservices` | Catalog JSON (`models`) and typed container columns (`run_as_group`, `cpus`, `memory_reservation`, `memory_swap`, `shm_size`, `working_dir`, `read_only_root_filesystem`, plus JSON text for `sysctls`, `ulimits`, `devices`, `tmpfs`, `entrypoint`, `commands`) |
 | `model_refs` | Catalog bind refs so prune and `model rm` do not delete in-use artifacts |
 
-Backup `{diskDirectory}/models/` in addition to `edgelet.db` if you need pulled weights without a re-download. See [models.md](models.md).
+Backup `{diskDirectory}/models/` in addition to `edgelet.db` if you need pulled weights without a re-download. See [Edgelet model artifacts](models.md).
 
 Confirm schema version after start (optional, on node with `sqlite3`):
 
@@ -213,19 +209,17 @@ sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
 # expect: 2
 ```
 
----
-
 ## Schema v3 (in-place from v2)
 
-Schema v3 adds the persistent-volume ownership ledger (`persistent_volumes`). A schema-v3 binary applies migration `003_edgelet_schema_v3.sql` automatically. **No wipe** is required for v2 → v3 (or v1 → v3).
+Schema v3 adds the persistent-volume ownership ledger (`persistent_volumes`). A schema-v3 binary applies migration `003_edgelet_schema_v3.sql` automatically. No wipe is required for v2 → v3 (or v1 → v3).
 
-**Before the first schema-v3 binary opens a v1 or v2 database:** stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars **and** `{diskDirectory}/volumes/data/` plus `{diskDirectory}/volumes/shared/` off-node. The upgrade is in-place and does not delete volume files, but a backup is the only rollback if the host fails mid-migration.
+Before the first schema-v3 binary opens a v1 or v2 database: stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars and `{diskDirectory}/volumes/data/` plus `{diskDirectory}/volumes/shared/` off-node. The upgrade is in-place and does not delete volume files, but a backup is the only rollback if the host fails mid-migration.
 
 | Change | Detail |
 |--------|--------|
 | `persistent_volumes` | One row per consumer of a persistent `VOLUME` claim: `(ms_uuid, volume_name)` with `scope` (`private` \| `shared`, default `private`), `kind` (`workload` \| `controlplane`), `host_path`, and timestamps. Local and controller microservices share this table. |
 
-Existing on-disk `volumes/data/{uuid}/*` directories are recorded as **private** on first open. Shared claims appear only after a microservice is applied with `scope: shared`. See [volumes.md](volumes.md).
+Existing on-disk `volumes/data/{uuid}/*` directories are recorded as private on first open. Shared claims appear only after a microservice is applied with `scope: shared`. See [Edgelet volumes](volumes.md).
 
 Confirm schema version after start (optional, on node with `sqlite3`):
 
@@ -234,39 +228,46 @@ sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
 # expect: 3
 ```
 
----
-
 ## Schema v4 (in-place from v3)
 
-Schema v4 adds Knowledge artifact tables and the microservice Knowledge catalog column. A schema-v4 binary applies migration `004_edgelet_schema_v4.sql` automatically. **No wipe** is required for v3 → v4 (or v1/v2 → v4).
+Schema v4 adds Knowledge artifact tables and the microservice Knowledge catalog column. A schema-v4 binary applies migration `004_edgelet_schema_v4.sql` automatically. No wipe is required for v3 → v4 (or v1/v2 → v4).
 
-**Before the first schema-v4 binary opens a v1–v3 database:** stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars **and** `{diskDirectory}/knowledge/` off-node (plus `models/` and volume trees if you already back those up). The upgrade is in-place and does not delete rows or on-disk Knowledge trees, but a backup is the only rollback if the host fails mid-migration.
+Before the first schema-v4 binary opens a v1–v3 database: stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars and `{diskDirectory}/knowledge/` off-node (plus `models/` and volume trees if you already back those up). The upgrade is in-place and does not delete rows or on-disk Knowledge trees, but a backup is the only rollback if the host fails mid-migration.
 
 | Change | Detail |
 |--------|--------|
-| `local_knowledge` | Local `kind: Knowledge` rows and pull state, plus **`source`** (`local` \| `managed`, default `local`) and optional `format` hint |
-| `controller_knowledge` | Fleet snapshot. Primary key is **`uuid`**; **`name`** is unique. `getChanges` `knowledge` replace-all + pull |
+| `local_knowledge` | Local `kind: Knowledge` rows and pull state, plus `source` (`local` \| `managed`, default `local`) and optional `format` hint |
+| `controller_knowledge` | Fleet snapshot. Primary key is `uuid`; `name` is unique. `getChanges` `knowledge` replace-all + pull |
 | `knowledge_refs` | Catalog bind refs so prune and `knowledge rm` do not delete in-use artifacts |
 | `controller_microservices.knowledge` | Catalog JSON (same shape as the `models` column: `bindPath`, `permissions`, `items[].name`) |
 
-Backup `{diskDirectory}/knowledge/` in addition to `edgelet.db` if you need pulled retrieval artifacts without a re-download. See [knowledge.md](knowledge.md).
+Backup `{diskDirectory}/knowledge/` in addition to `edgelet.db` if you need pulled retrieval artifacts without a re-download. See [Edgelet Knowledge artifacts](knowledge.md).
 
 Confirm schema version after start (optional, on node with `sqlite3`):
 
 ```bash
 sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
-# expect: 4
+# expect: 4 on a schema-v4 binary, 5 on a schema-v5 binary
 ```
 
----
+## Schema v5 (in-place from v4)
+
+Schema v5 adds one column, `controller_microservices.supplemental_groups`: the list of numeric host group IDs for a Controller-managed microservice, stored as JSON with the default `'[]'`. It was added in Edgelet 1.1.3. A schema-v5 binary applies `005_edgelet_schema_v5.sql` automatically. No wipe is needed for v4 to v5, or from any earlier version from v1.
+
+Back up as for earlier schema upgrades before the first start of a schema-v5 binary. The migration only adds a column with a default, so existing rows keep their behaviour.
+
+Confirm the schema version after start (optional, on a node with `sqlite3`):
+
+```bash
+sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
+# expect: 5
+```
 
 ## Wipe-only upgrade
 
-**Pre–schema-v1 databases only:** Edgelet does **not** migrate in-place from the old incremental schema (migrations 001–011 era) to v1. Operators on dev or lab nodes that already had an `edgelet.db` from pre–v1 builds must **delete** the database before the first schema-v1 (or later) binary run.
+Pre–schema-v1 databases only: Edgelet does not migrate in-place from the old incremental schema (migrations 001–011 era) to v1. Operators on dev or lab nodes that already had an `edgelet.db` from pre–v1 builds must delete the database before the first schema-v1 (or later) binary run.
 
-v1 → v2, v2 → v3, and v3 → v4 are **in-place** (see [Schema v2](#schema-v2-in-place-from-v1), [Schema v3](#schema-v3-in-place-from-v2), and [Schema v4](#schema-v4-in-place-from-v3)). Do not wipe solely to pick up model/registry columns, the volume ledger, or Knowledge tables.
-
-No published production fleets require a 012→013 migrator; fresh Lima VMs and wiped DBs are the integration-test baseline.
+Every upgrade from v1 to v5 is in place; see [Schema v2](#schema-v2-in-place-from-v1), [Schema v3](#schema-v3-in-place-from-v2), [Schema v4](#schema-v4-in-place-from-v3) and [Schema v5](#schema-v5-in-place-from-v4). Don't wipe a database just to pick up new columns or tables.
 
 ### Procedure
 
@@ -282,33 +283,27 @@ sudo systemctl start edgelet.service
 
 After wipe:
 
-- Controller microservices and registries are **re-pushed** from Pot on the next field-agent sync.
-- Local workloads and ControlPlane require **re-deploy** via EdgeletAPI/CLI if you relied on local state.
-- Legacy **JSON file → SQLite** import (`MigrateJSONToSQLite`) is **removed** — do not expect old JSON caches to repopulate the DB.
+- The Controller sends its microservices and registries again at the next sync.
+- Local workloads and ControlPlane require re-deploy via EdgeletAPI/CLI if you relied on local state.
+- Legacy JSON file → SQLite import (`MigrateJSONToSQLite`) is removed: do not expect old JSON caches to repopulate the DB.
 
 Confirm schema version after start (optional, on node with `sqlite3`):
 
 ```bash
 sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
-# expect: 4  (schema-v4 binary after a wipe applies 001, 002, 003, then 004)
+# expect: 5  (after a wipe, a schema-v5 binary applies 001 to 005)
 ```
 
----
-
-## Runtime checks (R83, R84)
+## Runtime checks
 
 | Event | Behavior |
 |-------|----------|
-| **Open** | `PRAGMA integrity_check` must return `ok`; otherwise startup **fails hard** |
-| **Graceful stop** | `PRAGMA wal_checkpoint(TRUNCATE)` before closing the connection (`systemctl stop edgelet`) |
+| Open | `PRAGMA integrity_check` must return `ok`; otherwise startup fails hard |
+| Graceful stop | `PRAGMA wal_checkpoint(TRUNCATE)` before closing the connection (`systemctl stop edgelet`) |
 
 If integrity fails after restore or disk errors, treat the DB as damaged: restore from a known-good backup or wipe and reconcile from controller/local deploys.
 
-Future schema version bumps (v2+) may run an optional one-time `VACUUM` after migration apply; not used on v1-only installs.
-
----
-
-## Threat model (R86)
+## Secrets at rest
 
 ### Sensitive data in SQLite
 
@@ -320,30 +315,26 @@ Future schema version bumps (v2+) may run an optional one-time `VACUUM` after mi
 | Service account material | `local_service_account_tokens` (`token_sha256`, `claims_json`, `rules_by_group_json`, …) |
 | Volume / MS config blobs | JSON/text columns on controller and local tables |
 
-Edgelet does **not** encrypt these fields at the application layer in schema v1.
+Edgelet doesn't encrypt these fields itself.
 
 ### Trust boundary
 
-Protection relies on **edge node tenancy** and **host filesystem** controls:
+Protection relies on edge node tenancy and host filesystem controls:
 
-- `diskDirectory` is created with mode **0700**.
+- `diskDirectory` is created with mode 0700.
 - The SQLite file must not be world-readable; limit backup archives to admin access.
 - A single `edgelet` process holds one DB (`store.GetInstance()` singleton).
 - Physical or root access to the node implies read access to the DB and backups.
 
-### Out of scope (schema v1)
+### Not covered by Edgelet
 
 - SQLCipher or field-level encryption
 - TPM-sealed keys or OS full-disk encryption policy (operator choice outside Edgelet)
 - Centralized secrets vault sync into SQLite
 
-**Future (regulated verticals):** app-level encryption at rest may be added in a later plan; R86 documents the current OS-boundary model only.
+## JSON columns
 
----
-
-## JSON-in-column schema debt (R87)
-
-Several v1 tables store structured data as **JSON text columns** instead of normalized child tables. Examples:
+Several tables store structured data as JSON text columns instead of child tables. For example:
 
 | Table | JSON / blob columns |
 |-------|------------------------|
@@ -352,15 +343,11 @@ Several v1 tables store structured data as **JSON text columns** instead of norm
 | `local_service_account_tokens` | `rules_by_group_json`, `claims_json` |
 | `local_workloads` | `manifest_yaml` (YAML blob) |
 
-**Accepted in schema v1:** behavior and Pot snapshot semantics stay unchanged; queries and migrations remain simple.
+This keeps queries and migrations simple. To query one of these fields, read the JSON in the column.
 
-**Future work:** normalize hot paths (ports, env, RBAC rules) into relational tables with strict migrator versions — tracked as schema debt under **RFC R87** (see [persistence.md](persistence.md) table list above).
+## Regression tests on Lima
 
----
-
-## Regression gates (Lima IT)
-
-Integration tests assume a **fresh database**. Wipe the VM disk or delete `edgelet.db` (+ WAL/SHM) on the Lima guest before running the gates below. A current binary applies migrations through schema **v4**.
+Integration tests assume a fresh database. Wipe the VM disk or delete `edgelet.db` (+ WAL/SHM) on the Lima guest before running the gates below. A current binary applies the migrations up to schema v5.
 
 ### Prerequisites
 
@@ -375,7 +362,7 @@ limactl shell INSTANCE -- sudo systemctl stop edgelet.service edgelet-containerd
 limactl shell INSTANCE -- sudo rm -f /var/lib/edgelet/edgelet.db /var/lib/edgelet/edgelet.db-wal /var/lib/edgelet/edgelet.db-shm
 ```
 
-For a completely clean slate, recreate or reset the Lima instance per [deployment.md](deployment.md) embedded-engine section, then run setup scripts once.
+For a completely clean slate, recreate or reset the Lima instance per [Deploy Edgelet in production](deployment.md) embedded-engine section, then run setup scripts once.
 
 ### Run gates (from repo root)
 
@@ -392,17 +379,15 @@ go test ./internal/store/... ./internal/fieldagent/... ./internal/processmanager
   ./internal/runtimeapi/... ./internal/edgeletapi/... ./internal/auth/... -short -count=1
 ```
 
----
-
 ## Related documentation
 
 | Document | Topic |
 |----------|--------|
-| [installation.md](installation.md) | Install, OTA, upgrade/rollback |
-| [deployment.md](deployment.md) | systemd units, `diskDirectory` layout |
-| [troubleshooting.md](troubleshooting.md) | Daemon won't start (includes disk space under `/var/lib/edgelet`) |
-| [control-plane.md](control-plane.md) | ControlPlane redeploy after DB wipe |
-| [container-engine.md](container-engine.md) | `/var/lib/edgelet` vs `edgelet-containerd` data paths |
-| [volumes.md](volumes.md) | `volumes/data/` and `volumes/shared/` lifecycle and backup scope |
-| [models.md](models.md) | `{diskDirectory}/models/` layout, pull, prune |
-| [knowledge.md](knowledge.md) | `{diskDirectory}/knowledge/` layout, pull, prune |
+| [Install Edgelet](installation.md) | Install, OTA, upgrade/rollback |
+| [Deploy Edgelet in production](deployment.md) | systemd units, `diskDirectory` layout |
+| [Troubleshoot Edgelet](troubleshooting.md) | Daemon won't start (includes disk space under `/var/lib/edgelet`) |
+| [Run a Controller on an Edgelet node](control-plane.md) | ControlPlane redeploy after DB wipe |
+| [Edgelet container engines](container-engine.md) | `/var/lib/edgelet` vs `edgelet-containerd` data paths |
+| [Edgelet volumes](volumes.md) | `volumes/data/` and `volumes/shared/` lifecycle and backup scope |
+| [Edgelet model artifacts](models.md) | `{diskDirectory}/models/` layout, pull, prune |
+| [Edgelet Knowledge artifacts](knowledge.md) | `{diskDirectory}/knowledge/` layout, pull, prune |
