@@ -297,17 +297,32 @@ export function lint(file, text, opts = {}) {
 // A small reader for the docs.yaml subset in contract.md (no YAML dependency).
 export function readManifest(file) {
   const text = fs.readFileSync(file, 'utf8');
-  const out = { contract: null, component: null, index: null, pages: [] };
+  const out = { contract: null, component: null, index: null, pages: [], sections: [] };
+  let sec = null;
   for (const raw of text.split('\n')) {
     const line = raw.replace(/\s+#.*$/, '');
     let m;
     if ((m = line.match(/^contract:\s*(\S+)/))) out.contract = m[1];
     else if ((m = line.match(/^component:\s*(\S+)/))) out.component = m[1];
     else if ((m = line.match(/^index:\s*(\S+)/))) out.index = m[1];
-    else if ((m = line.match(/^\s*-\s+(?:path:\s*)?([^\s:]+\.(?:md|ya?ml|json))\s*$/))) out.pages.push({ path: m[1], type: 'page' });
+    else if ((m = line.match(/^\s*-\s+title:\s*(.+)$/))) out.sections.push(sec = { title: m[1].trim(), route: null, index: null, glob: null });
+    else if (sec && (m = line.match(/^\s+(route|index|glob):\s*(\S+)/))) {
+      sec[m[1]] = m[2];
+      if (m[1] === 'index') out.pages.push({ path: m[2], type: 'page', section: sec, sectionIndex: true });
+    }
+    else if ((m = line.match(/^\s*-\s+(?:path:\s*)?([^\s:]+\.(?:md|ya?ml|json))\s*$/))) out.pages.push({ path: m[1], type: 'page', section: sec });
     else if ((m = line.match(/^\s+type:\s*(\S+)/)) && out.pages.length) out.pages[out.pages.length - 1].type = m[1];
   }
   return out;
+}
+
+// Section glob (contract.md, section 2): * and ? in the last path segment, sorted by file name.
+export function expandGlob(base, pattern) {
+  const dir = path.posix.dirname(pattern);
+  const re = new RegExp(`^${path.posix.basename(pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')}$`);
+  const abs = path.join(base, dir);
+  if (!fs.existsSync(abs)) return null;
+  return fs.readdirSync(abs).filter((f) => re.test(f)).sort().map((f) => (dir === '.' ? f : `${dir}/${f}`));
 }
 
 export function lintManifest(file, opts) {
@@ -317,17 +332,27 @@ export function lintManifest(file, opts) {
   const base = path.dirname(file);
   if (man.contract !== '1') add('M1-contract', String(man.contract), 'docs.yaml needs "contract: 1".', 'Add it.');
   if (!man.component) add('M2-component', '', 'docs.yaml needs "component".', 'Add the repo name in lower case.');
-  if (!man.pages.length) add('M3-pages', '', 'docs.yaml lists no pages.', 'List the pages to publish under sections.');
   const seen = new Map();
+  for (const sec of man.sections) {
+    if (sec.route && !/^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(sec.route)) add('M7-route', sec.route, 'route must be a lower-case path under /reference/.', 'For example edgelet/modules or cli/potctl.');
+    if (!sec.glob) continue;
+    const found = expandGlob(base, sec.glob);
+    if (!found) { add('M4-missing', sec.glob, 'The glob names a missing folder.', 'Fix the path.'); continue; }
+    if (!found.length) add('M8-empty-glob', sec.glob, 'The glob matches no files.', 'Fix the pattern or remove it.', 'should');
+    const listed = new Set(man.pages.map((p) => p.path));
+    for (const f of found) if (!listed.has(f)) man.pages.push({ path: f, type: 'page', section: sec });
+  }
+  if (!man.pages.length) add('M3-pages', '', 'docs.yaml lists no pages.', 'List the pages to publish under sections.');
   const pages = man.index ? [{ path: man.index, type: 'page', index: true }, ...man.pages] : man.pages;
   if (!man.index) add('M5-index', '', 'docs.yaml has no index page.', 'Set index: to the page served at /reference/<component>/.', 'should');
   const toLint = [];
   for (const p of pages) {
     const abs = path.join(base, p.path);
     if (!fs.existsSync(abs)) { add('M4-missing', p.path, 'Listed file does not exist.', 'Fix the path or remove the entry.'); continue; }
-    if (!p.index) {
-      const key = path.basename(p.path).replace(/\.(md|ya?ml|json)$/, '').toLowerCase();
-      if (seen.has(key)) add('M6-duplicate-name', p.path, `File name clashes with ${seen.get(key)}: both map to /reference/${man.component}/${key}/.`, 'Rename one of them.');
+    if (!p.index && !p.sectionIndex) {
+      const route = (p.section && p.section.route) || man.component;
+      const key = `${route}/${path.basename(p.path).replace(/\.(md|ya?ml|json)$/, '').toLowerCase()}`;
+      if (seen.has(key)) add('M6-duplicate-name', p.path, `File name clashes with ${seen.get(key)}: both map to /reference/${key}/.`, 'Rename one of them, or give one section its own route.');
       else seen.set(key, p.path);
     }
     if (p.type === 'page' && /\.md$/i.test(p.path)) toLint.push(abs);
