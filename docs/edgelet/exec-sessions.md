@@ -12,7 +12,7 @@ You can open several interactive exec sessions into a microservice container at 
 
 | Concern | Controller-initiated exec | Local `edgelet ms exec` |
 |---------|---------------------------|-------------------------|
-| Who opens the session | A user, through the Controller or its web console | Operator CLI on the node |
+| Who opens the session | A user, through the Controller or the EdgeOps Console | Operator CLI on the node |
 | Session discovery | Field agent polls `GET /api/v3/agent/exec/sessions` | `POST /v1/ms/{id}/exec/sessions` |
 | Attach transport | Agent WebSocket `…/exec/microservice/{uuid}/{sessionId}` | `GET /v1/ms/{id}/exec/sessions/{sessionId}:attach` |
 | Concurrent limit | 3 per microservice (Controller quota) | Unlimited (node resources only) |
