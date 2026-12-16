@@ -12625,11 +12625,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## LicenseRef-88d9b4eb6057
+## Unlicense
 
 Components:
 
-- github.com/mndrix/tap-go@v0.0.0-20171203230836-629fa407e90b (LicenseRef-88d9b4eb6057)
+- github.com/mndrix/tap-go@v0.0.0-20171203230836-629fa407e90b (Unlicense)
 
 ```
 This is free and unencumbered software released into the public domain.
