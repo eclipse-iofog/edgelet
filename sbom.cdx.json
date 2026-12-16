@@ -3396,14 +3396,14 @@
     "tools": {
       "components": [
         {
-          "name": "edgelet-licensegen",
+          "name": "license-gen",
           "type": "application",
-          "version": "1"
+          "version": "1.0.0"
         }
       ]
     }
   },
-  "serialNumber": "urn:uuid:ea3b2f4f-7db9-58f9-96a5-253cf66adcc2",
+  "serialNumber": "urn:uuid:4b4edafd-51ff-582d-9070-4b6f611e8218",
   "specVersion": "1.6",
   "version": 1
 }
