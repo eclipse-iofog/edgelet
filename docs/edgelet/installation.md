@@ -39,9 +39,7 @@ The [Edgelet architecture](architecture.md#release-upgrades) page has a diagram 
 | macOS | Admin rights for `/usr/local/bin`. Docker or Podman. |
 | Windows | Admin rights. Docker or Podman. |
 | `containerEngine: edgelet` (Linux) | No container runtime on the host. Edgelet brings its own. |
-| `containerEngine: docker` or `podman` | Docker 26.10 or later, or Podman 3.0 or later. |
-
-<!-- TODO(verify): Docker has no 26.10 release. Confirm the minimum Docker version (26.1?). The same figure is in README.md and deployment.md. -->
+| `containerEngine: docker` or `podman` | Docker 27.3 or later, or Podman 3.0 or later. Edgelet uses Docker API version 1.47, which Docker 27.3 introduced. |
 
 On Linux, `install.sh` detects the init system: systemd, procd (OpenWrt), OpenRC, SysV, upstart, s6 or runit. The unit templates are in `packaging/init/`. See [Edgelet init systems](init-systems.md).
 
@@ -76,14 +74,12 @@ The fat runtime in the Linux bundle is statically linked by default (`STATIC_BUI
 | --- | --- | --- | --- |
 | Binary | `/usr/local/bin/edgelet` | `/usr/local/bin/edgelet` | `%ProgramFiles%\Edgelet\edgelet.exe` |
 | Configuration | `/etc/edgelet/config.yaml` | `/etc/edgelet/config.yaml` | `%ProgramData%\Edgelet\config\config.yaml` |
-| Controller CA | `/etc/edgelet/cert.crt` | `/etc/edgelet/cert.crt` | `/etc/edgelet/cert.crt` |
+| Controller CA | `/etc/edgelet/cert.crt` | `/etc/edgelet/cert.crt` | `%ProgramData%\Edgelet\config\cert.crt` when `config.yaml` doesn't set `controllerCert` |
 | Data | `/var/lib/edgelet/` | `/var/lib/edgelet/` | `%ProgramData%\Edgelet\data\` |
 | Runtime | `/run/edgelet/` | `/var/run/edgelet/` | `%ProgramData%\Edgelet\run\` |
 | Logs | `/var/log/edgelet/` | `/var/log/edgelet/` | `%ProgramData%\Edgelet\log\` |
 | Scripts | `/usr/share/edgelet/` | `/usr/local/share/edgelet/` | `%ProgramData%\Edgelet\scripts\` |
 | Upgrade state | `/var/backups/edgelet/` | None | None |
-
-<!-- TODO(verify): the Windows Controller CA path was "same" as Linux in the previous text. Confirm it is /etc/edgelet/cert.crt on Windows and not under %ProgramData%. -->
 
 ## Install a node
 
@@ -442,7 +438,7 @@ sequenceDiagram
 
 ### Version command
 
-Edgelet fetches the command from the Controller's `version` endpoint when `changes["version"]` is true. Controller v3.8 and later send a flat object:
+Edgelet fetches the command from the Controller's `version` endpoint when `changes["version"]` is true. The Controller sends a flat object. Controller v3.8 and later add `semver` when the command names a target version:
 
 ```json
 {
@@ -472,8 +468,6 @@ Edgelet also accepts the older nested form and converts it:
 | `semver` | Target version. Takes precedence over `version` and `target`. Left out when not set, never `null`. |
 | `provisionKey` | One-time key to provision again, issued for both upgrade and rollback |
 | `expirationTime` | Unix time in milliseconds, as a JSON number or a decimal string. Usually about 20 minutes ahead. |
-
-<!-- TODO(verify): "Controller v3.8 and later" was "(Controller v3.8)" in the previous text. Confirm the flat form is what current Controllers send. -->
 
 ### Provision again after an upgrade
 

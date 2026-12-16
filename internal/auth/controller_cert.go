@@ -15,7 +15,7 @@ func LoadControllerCertsFromConfig(value string) ([]*x509.Certificate, error) {
 		return nil, nil
 	}
 
-	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") {
+	if IsControllerCertPath(value) {
 		return LoadCertificatesFromFile(value)
 	}
 
@@ -25,6 +25,27 @@ func LoadControllerCertsFromConfig(value string) ([]*x509.Certificate, error) {
 	}
 
 	return LoadCertificatesFromPEM([]byte(value))
+}
+
+// IsControllerCertPath reports whether a controllerCert config value names a
+// file rather than holding base64 or inline PEM. It accepts Unix paths
+// ("/...", "./...") and Windows paths (`C:\...`, "C:/...", `.\...` and UNC
+// `\\server\share\...`), whatever OS Edgelet runs on.
+func IsControllerCertPath(value string) bool {
+	value = strings.TrimSpace(value)
+	switch {
+	case strings.HasPrefix(value, "/"), strings.HasPrefix(value, "./"), strings.HasPrefix(value, `.\`):
+		return true
+	case strings.HasPrefix(value, `\\`):
+		return true
+	case len(value) >= 3 && isASCIILetter(value[0]) && value[1] == ':' && (value[2] == '\\' || value[2] == '/'):
+		return true
+	}
+	return false
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 // LoadControllerCertFromConfig loads the first controller trust certificate from a

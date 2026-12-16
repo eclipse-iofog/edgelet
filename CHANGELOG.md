@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows Controller CA:** a `controllerCert` set to a Windows path (`C:\...`, `C:/...`, `.\...` or `\\server\share\...`) is read as a file. Before, Edgelet parsed it as base64 or PEM, found no certificate and ignored the CA, and it skipped fetching the CA from the Controller. When `config.yaml` doesn't set `controllerCert`, the default on Windows is now `%ProgramData%\Edgelet\config\cert.crt`, next to `config.yaml`, instead of the Linux path `/etc/edgelet/cert.crt`. Linux and macOS are unchanged.
+- **Edgelet API reference:** the OpenAPI spec now describes `POST /v1/runtime/drain`.
+- **Docs:** the Docker minimum for `containerEngine: docker` is Docker 27.3, the first release with Docker API 1.47, which Edgelet uses. The docs gave 26.10, a version that does not exist.
+
 ### Changed
 
 - **SBOM tooling:** `licensegen` is now a thin program on the shared license-gen v1.0.0 library (`github.com/Datasance/license-gen`). It keeps its own collectors for the embedded runtime components and the `-release` mode. `SBOM.md` and `LICENSE-3RD-PARTY.md` are unchanged. In `sbom.cdx.json` and `sbom.spdx.json` only the tool name and version and the document IDs change.
