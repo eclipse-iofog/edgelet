@@ -64,7 +64,8 @@ func TestListVolumeTreeHolders_FlockFixture(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
-	case <-done:
+	case err := <-done:
+		_ = err // a killed helper exits with an error; only the exit matters here
 	case <-time.After(2 * time.Second):
 		t.Fatal("helper did not exit after SIGKILL")
 	}

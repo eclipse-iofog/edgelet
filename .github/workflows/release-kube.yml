@@ -6,7 +6,7 @@ on:
       - 'edgelet-kube-v*\+edgelet*'
 
 env:
-  GO_VERSION: '1.26.11'
+  GO_VERSION: '1.27.5'
   GOWORK: 'off'
 
 permissions: read-all

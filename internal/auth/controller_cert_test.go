@@ -110,3 +110,28 @@ func testControllerPEM(t *testing.T) string {
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
+
+func TestIsControllerCertPath(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{"/etc/edgelet/cert.crt", true},
+		{"./cert.crt", true},
+		{`.\cert.crt`, true},
+		{`C:\ProgramData\Edgelet\config\cert.crt`, true},
+		{`c:/ProgramData/Edgelet/config/cert.crt`, true},
+		{`\\server\share\cert.crt`, true},
+		{"  /etc/edgelet/cert.crt  ", true},
+		{"", false},
+		{"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t", false},
+		{"-----BEGIN CERTIFICATE-----", false},
+		{"C:", false},
+		{"1:/x", false},
+	}
+	for _, tt := range tests {
+		if got := IsControllerCertPath(tt.value); got != tt.want {
+			t.Errorf("IsControllerCertPath(%q) = %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}

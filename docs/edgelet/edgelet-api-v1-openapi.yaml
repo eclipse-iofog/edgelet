@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edgelet API
-  version: 1.0.3
+  version: 1.1.4
   description: >
     Edgelet API v1 baseline for Edgelet daemon and CLI.
     Canonical namespace is /v1. Any path/schema/auth deviation must be
@@ -178,6 +178,64 @@ paths:
           $ref: "#/components/responses/InvalidArgument"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /v1/runtime/drain:
+    post:
+      tags: [System]
+      summary: Drain labeled microservice containers before a data-plane stop
+      description: >
+        Stops the microservice containers that Edgelet manages and waits until they are gone,
+        so the data plane can stop safely. The default deadline is shutdownGracePeriodSeconds
+        (90 when unset). A positive timeoutSeconds in the body overrides it. 0 picks a
+        deadline from the number of containers to drain. A negative value is ignored. The
+        body is optional; unknown fields are rejected. After a drain the engine is not ready,
+        so a second call can return 503.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                timeoutSeconds:
+                  type: integer
+      responses:
+        "200":
+          description: Drain finished
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [ok]
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: The runtime engine is not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "504":
+          description: The drain did not finish before the deadline
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
   /v1/system/logs:
     get:
       tags: [Logs]

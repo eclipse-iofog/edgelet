@@ -1,10 +1,14 @@
-# Workload metadata (labels and environment)
-
-Edgelet stamps every container with a **canonical metadata contract** so identity, ownership, and selectors work the same across **`edgelet`**, **docker**, and **podman** engines.
-
-**Source of truth:** `internal/workloadmeta/` (`spec.go`, `build.go`).
-
 ---
+title: Edgelet workload metadata
+description: "The labels and EDGELET_* environment variables that Edgelet sets on every container, for identity, ownership and selectors on any engine."
+audience: developer
+---
+
+# Edgelet workload metadata
+
+Edgelet sets the same labels and environment variables on every container it runs, so identity, ownership and selectors work the same on the `edgelet`, `docker` and `podman` engines. This page lists them. It is for developers who read them inside a workload and operators who filter containers by them.
+
+The code is in `internal/workloadmeta/` (`spec.go` and `build.go`).
 
 ## Overview
 
@@ -13,11 +17,9 @@ Edgelet stamps every container with a **canonical metadata contract** so identit
 | Label namespace | `edgelet.iofog.org/*` (plus standard `app.kubernetes.io/*`) |
 | Env prefix | `EDGELET_*` |
 | Managed-by | `app.kubernetes.io/managed-by: edgelet` |
-| Container name prefix | `edgelet_<uuid>` — debug only; **never** use for identity |
+| Container name prefix | `edgelet_<uuid>`: debug only; never use for identity |
 
-User-supplied labels and env vars are merged in, but **protected keys cannot be overridden**.
-
----
+User-supplied labels and env vars are merged in, but protected keys cannot be overridden.
 
 ## LabelSpec
 
@@ -52,7 +54,7 @@ User-supplied labels and env vars are merged in, but **protected keys cannot be 
 
 ### Legacy labels (removed)
 
-Runtime code must **not** read or write:
+Runtime code must not read or write:
 
 `iofog-ms`, `iofog-name`, `iofog-app`, `iofog-uuid`, `iofog.uuid`, `iofog-router`, `iofog-nats`, `iofog-system`, `iofog-hostnet`, `iofog-sandbox-id`, `iofog-healthcheck`
 
@@ -61,8 +63,6 @@ Runtime code must **not** read or write:
 Non-identity state on containerd workloads (not part of LabelSpec):
 
 - `iofog-ip`, `iofog-netns`, `iofog-started-at`, `iofog-ports`, `iofog-log-size`
-
----
 
 ## EnvSpec
 
@@ -81,7 +81,7 @@ Non-identity state on containerd workloads (not part of LabelSpec):
 ### TZ policy
 
 - If the user env already contains `TZ`, that value is preserved.
-- Otherwise Edgelet injects `TZ` from config (`timeZone`), default **`UTC`**.
+- Otherwise Edgelet injects `TZ` from config (`timeZone`), default `UTC`.
 
 ### Reserved env vars
 
@@ -89,38 +89,32 @@ The keys above cannot be overridden by user env injection (`ReservedEnvKeys`).
 
 ### Legacy env (removed)
 
-- `SELFNAME` — superseded by `EDGELET_MICROSERVICE_UID` and related keys.
-
----
+- `SELFNAME`: superseded by `EDGELET_MICROSERVICE_UID` and related keys.
 
 ## Role
 
 Derived with deterministic precedence:
 
-1. **Controller** workloads → `controller`
+1. Controller workloads → `controller`
 2. Else if `IsRouter` → `router`
 3. Else if `IsNats` → `nats`
 4. Else → `workload`
 
-If both router and nats flags are set, **router wins**.
+If both router and nats flags are set, router wins.
 
-The edgelet daemon container itself uses role **`edgelet`** when labeled by the watchdog path.
-
----
+The edgelet daemon container itself uses role `edgelet` when labeled by the watchdog path.
 
 ## Scope
 
 | Condition | Scope |
 |-----------|--------|
 | `hostNetworkMode: true` | `managed` (host network bypasses bridge scoping) |
-| `metadata.namespace` / application is **`edgelet`** (local deploy) | `local` |
+| `metadata.namespace` / application is `edgelet` (local deploy) | `local` |
 | All other managed workloads | `managed` |
 
-Local deploy manifests use `metadata.namespace: edgelet` (see [manifest-reference.md](manifest-reference.md)).
+Local deploy manifests use `metadata.namespace: edgelet` (see [Edgelet manifest reference](manifest-reference.md)).
 
-Control plane workloads are treated as **`local`** scope for DNS listener partitioning.
-
----
+Control plane workloads are treated as `local` scope for DNS listener partitioning.
 
 ## Examples
 
@@ -159,22 +153,18 @@ labels:
   edgelet.iofog.org/runtime-engine: edgelet
 ```
 
----
-
 ## Identity helpers
 
 Code should use:
 
-- `workloadmeta.MicroserviceUIDFromLabels(labels)` — canonical UUID
-- `workloadmeta.IsManagedByIofog(labels)` — managed-by + UUID present
-- `workloadmeta.ResolveScope(application, hostNetwork)` — scope string
+- `workloadmeta.MicroserviceUIDFromLabels(labels)`: canonical UUID
+- `workloadmeta.IsManagedByIofog(labels)`: managed-by + UUID present
+- `workloadmeta.ResolveScope(application, hostNetwork)`: scope string
 
-Do **not** parse container names or legacy `iofog-*` labels for identity.
-
----
+Do not parse container names or legacy `iofog-*` labels for identity.
 
 ## Related docs
 
-- [dns.md](dns.md) — how scope affects DNS listeners and aliases
-- [manifest-reference.md](manifest-reference.md) — deploy YAML shapes
-- [container-engine.md](container-engine.md) — engine selection
+- [Edgelet DNS](dns.md): how scope affects DNS listeners and aliases
+- [Edgelet manifest reference](manifest-reference.md): deploy YAML shapes
+- [Edgelet container engines](container-engine.md): engine selection

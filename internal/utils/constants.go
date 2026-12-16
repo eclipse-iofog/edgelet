@@ -169,6 +169,18 @@ func getConfigDir() string {
 	return SNAPCommon + "/etc/edgelet/"
 }
 
+// linuxControllerCertPath is the default Controller CA file on Linux and macOS.
+const linuxControllerCertPath = "/etc/edgelet/cert.crt"
+
+// DefaultControllerCertPath returns the default Controller CA file for this OS.
+// On Windows it lives in the config directory under %ProgramData%\Edgelet.
+func DefaultControllerCertPath() string {
+	if isWindows() {
+		return filepath.Join(getWindowsEdgeletBase(), "config", "cert.crt")
+	}
+	return linuxControllerCertPath
+}
+
 // GetConfigDir returns the config directory (can be called dynamically)
 // This allows recalculation of config path when SNAP_COMMON changes (e.g., in dev environment)
 func GetConfigDir() string {

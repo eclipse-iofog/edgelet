@@ -1,10 +1,16 @@
-# SQLite Store
+---
+title: SQLite store module
+description: How Edgelet's store module opens edgelet.db, applies embedded migrations and gives typed access to cached and local state.
+audience: contributor
+---
 
-The Store module owns the on-disk **SQLite database** (`edgelet.db`) under the configured disk directory. It provides typed accessors for Controller cache, local deploy state, service account tokens, runtime container references, and agent credentials. Migrations are embedded and applied idempotently at open.
+# SQLite store module
 
-**Code:** `internal/store/`
+The Store module owns the on-disk SQLite database (`edgelet.db`) under the configured disk directory. It provides typed accessors for Controller cache, local deploy state, service account tokens, runtime container references, and agent credentials. Migrations are embedded and applied idempotently at open.
 
-Operator backup/wipe guidance: [../persistence.md](../persistence.md). This document focuses on schema and module boundaries.
+Code: `internal/store/`
+
+Operator backup/wipe guidance: [Edgelet persistence](../persistence.md). This document focuses on schema and module boundaries.
 
 ## Purpose
 
@@ -34,23 +40,23 @@ Operator backup/wipe guidance: [../persistence.md](../persistence.md). This docu
 
 ### Open
 
-`store.GetInstance().Open(dir)` — called once at Supervisor start:
+`store.GetInstance().Open(dir)`: called once at Supervisor start:
 
 1. `MkdirAll` disk directory (`0700`)
 2. Open SQLite with `_journal_mode=WAL`, `_foreign_keys=ON`
-3. `SetMaxOpenConns(1)` — single writer
-4. `migrate()` — apply pending embedded migrations
+3. `SetMaxOpenConns(1)`: single writer
+4. `migrate()`: apply pending embedded migrations
 5. `PRAGMA integrity_check`
 
 ### Close
 
-`Close()` — WAL checkpoint `TRUNCATE`, then connection close. Invoked last in Supervisor shutdown.
+`Close()`: WAL checkpoint `TRUNCATE`, then connection close. Invoked last in Supervisor shutdown.
 
 ## Schema v1
 
-Baseline migration: `migrations/001_edgelet_schema_v1.sql`. `schema_versions` tracks applied version; **wipe-only** upgrades from pre-v1 agents — no in-place legacy migration.
+Baseline migration: `migrations/001_edgelet_schema_v1.sql`. `schema_versions` tracks applied version; wipe-only upgrades from pre-v1 agents: no in-place legacy migration.
 
-### Controller cache (Field Agent writers)
+### Controller cache (Controller client writers)
 
 | Table | Purpose |
 |-------|---------|
@@ -95,7 +101,7 @@ In-place migration `migrations/002_edgelet_schema_v2.sql` (v1 → v2). No wipe.
 | `local_runtime_classes.source` | Applied class provenance `local` \| `managed` |
 | `model_refs` | Keep-alive refs for dangling prune |
 
-Operator backup of `{diskDirectory}/models/`: [../persistence.md](../persistence.md), [../models.md](../models.md).
+Operator backup of `{diskDirectory}/models/`: [Edgelet persistence](../persistence.md), [Edgelet model artifacts](../models.md).
 
 ## Schema v3
 
@@ -105,7 +111,7 @@ In-place migration `migrations/003_edgelet_schema_v3.sql` (v2 → v3). No wipe.
 |----------------|---------|
 | `persistent_volumes` | Ownership ledger for persistent `VOLUME` claims (`scope` `private` \| `shared`, `kind` `workload` \| `controlplane`). Local and controller consumers share this table. |
 
-Operator backup of `{diskDirectory}/volumes/data/` and `{diskDirectory}/volumes/shared/`: [../persistence.md](../persistence.md), [../volumes.md](../volumes.md).
+Operator backup of `{diskDirectory}/volumes/data/` and `{diskDirectory}/volumes/shared/`: [Edgelet persistence](../persistence.md), [Edgelet volumes](../volumes.md).
 
 ## Schema v4
 
@@ -118,7 +124,7 @@ In-place migration `migrations/004_edgelet_schema_v4.sql` (v3 → v4). No wipe.
 | `knowledge_refs` | Keep-alive refs for dangling prune |
 | `controller_microservices.knowledge` | Catalog JSON (`bindPath`, `permissions`, `items[].name`) |
 
-Operator backup of `{diskDirectory}/knowledge/`: [../persistence.md](../persistence.md), [../knowledge.md](../knowledge.md).
+Operator backup of `{diskDirectory}/knowledge/`: [Edgelet persistence](../persistence.md), [Edgelet Knowledge artifacts](../knowledge.md).
 
 ## Access patterns
 
@@ -167,11 +173,11 @@ No network surface. Data reaches operators via EdgeletAPI (`GET /v1/ms`, deploy 
 | Symptom | Typical cause |
 |---------|----------------|
 | Daemon won't start | Migration error, integrity check failure |
-| Empty MS list after provision | Field Agent not synced; check controller tables |
+| Empty MS list after provision | Controller client not synced; check controller tables |
 | Duplicate local MS name | Unique index on `(application_name, microservice_name)` |
 | Token revoke ineffective | Row still active until `revoked_at` set |
 
-Restore procedure: [../persistence.md](../persistence.md).
+Restore procedure: [Edgelet persistence](../persistence.md).
 
 ## Code map
 
@@ -182,4 +188,4 @@ Restore procedure: [../persistence.md](../persistence.md).
 | `migrations/*.sql` | Embedded DDL (v1, v2, v3) |
 | `*_test.go`, `schema_v1_contract_test.go`, `schema_v2_test.go`, `persistent_volumes_test.go` | Contract tests |
 
-Related: [fieldagent.md](fieldagent.md), [processmanager.md](processmanager.md), [edgeletapi.md](edgeletapi.md).
+Related: [Controller client module](fieldagent.md), [Process manager module](processmanager.md), [EdgeletAPI module](edgeletapi.md).

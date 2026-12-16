@@ -1,6 +1,14 @@
-# Migration from legacy iofog-agent CLI
+---
+title: Migrate from the ioFog Agent CLI
+description: Map commands, paths and services of the legacy iofog-agent CLI to their edgelet equivalents when you update scripts and runbooks.
+audience: operator
+---
 
-This guide helps operators update scripts and runbooks after the **clean-break** Edgelet CLI redesign. There are **no compatibility aliases** — legacy invocations fail with a clear error.
+# Migrate from the ioFog Agent CLI
+
+<!-- docs-lint-disable-file G3: this page maps the legacy ioFog Agent to Edgelet, so it names the Agent. -->
+
+This page helps you update scripts and runbooks that call the legacy `iofog-agent` CLI. The `edgelet` CLI has no compatibility aliases: an old command fails with an error that names the new one.
 
 ## Product mapping
 
@@ -21,7 +29,7 @@ This guide helps operators update scripts and runbooks after the **clean-break**
 | `iofog-agent version` | `edgelet --version` or `edgelet system version` | Combined CLI + daemon output |
 | `iofog-agent stop` | `edgelet system stop` | Graceful daemon shutdown |
 | `iofog-agent prune` | `edgelet system prune` | System-wide prune modes |
-| `iofog-agent start` | **Removed** | Use `edgelet daemon` or `systemctl start edgelet` |
+| `iofog-agent start` | Removed | Use `edgelet daemon` or `systemctl start edgelet` |
 | `iofog-agent cert <base64>` | `edgelet config cert <base64>` | Controller certificate install |
 | `iofog-agent switch <profile>` | `edgelet config switch <profile>` | Profiles: `dev`, `prod`, `def` |
 | `iofog-agent ms ps` | `edgelet ms ls` | List microservices |
@@ -54,7 +62,7 @@ CI=true edgelet deploy -f ms.yaml
 | 10 | Daemon unavailable |
 | 1 | Internal error |
 
-When the daemon is not running, commands that require EdgeletAPI exit **10**.
+When the daemon is not running, commands that require EdgeletAPI exit 10.
 
 ## Shell completion
 
@@ -87,4 +95,4 @@ iofog-agent status; echo exit=$?          # should fail (unknown command)
 edgelet status; echo exit=$?              # should fail (unknown command)
 ```
 
-See [../../CHANGELOG.md](../../CHANGELOG.md) for the full breaking-changes list. CLI reference: [../cli/README.md](../cli/README.md).
+See [../../CHANGELOG.md](../../CHANGELOG.md) for the full breaking-changes list. CLI reference: [CLI overview](../cli/README.md).

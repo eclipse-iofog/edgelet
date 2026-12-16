@@ -1,0 +1,72 @@
+# Edgelet docs manifest (component docs contract v1).
+# Lists the pages that publish to docs.datasance.com under /reference/edgelet/.
+# Order here is the sidebar order. Pages not listed (for example
+# edgelet/deadlock-audit.md and FEATURE-PARITY.md) stay in the repo only.
+# The contract is in .claude/skills/datasance-docs/references/contract.md.
+contract: 1
+component: edgelet
+title: Edgelet
+index: edgelet/README.md
+sections:
+  - title: Install and run
+    pages:
+      - edgelet/architecture.md
+      - edgelet/installation.md
+      - edgelet/deployment.md
+      - edgelet/config.md
+      - edgelet/init-systems.md
+      - edgelet/persistence.md
+      - edgelet/logging.md
+      - edgelet/troubleshooting.md
+      - edgelet/migration-from-iofog-agent-cli.md
+  - title: Runtime and workloads
+    pages:
+      - edgelet/container-engine.md
+      - edgelet/container-engine-lifecycle.md
+      - edgelet/cgroups.md
+      - edgelet/dns.md
+      - edgelet/workload-metadata.md
+      - edgelet/workload-continuity.md
+      - edgelet/volumes.md
+      - edgelet/exec-sessions.md
+      - edgelet/manifest-reference.md
+      - edgelet/control-plane.md
+  - title: Models and Knowledge
+    pages:
+      - edgelet/models.md
+      - edgelet/knowledge.md
+      - edgelet/oci-artifacts.md
+  - title: Security
+    pages:
+      - edgelet/edgeguard.md
+      - edgelet/edgelet-api-v1-rbac-resources.md
+  - title: EdgeletAPI
+    pages:
+      - edgelet/edgelet-api-v1.md
+      - path: edgelet/edgelet-api-v1-openapi.yaml
+        type: openapi
+  - title: Runtime modules
+    route: edgelet/modules
+    index: edgelet/modules/README.md
+    pages:
+      - edgelet/modules/supervisor.md
+      - edgelet/modules/fieldagent.md
+      - edgelet/modules/processmanager.md
+      - edgelet/modules/edgeletapi.md
+      - edgelet/modules/store.md
+      - edgelet/modules/auth.md
+      - edgelet/modules/serviceaccount.md
+      - edgelet/modules/edgeguard.md
+      - edgelet/modules/engines.md
+      - edgelet/modules/dnsresolver.md
+      - edgelet/modules/healthcheck.md
+      - edgelet/modules/pruning.md
+      - edgelet/modules/volumemount.md
+      - edgelet/modules/runtimeapi.md
+      - edgelet/modules/statusreporter.md
+      - edgelet/modules/resourceconsumption.md
+      - edgelet/modules/network.md
+      - edgelet/modules/gps.md
+      - edgelet/modules/proxy.md
+      - edgelet/modules/controlplane.md
+      - edgelet/modules/resourcemanager.md

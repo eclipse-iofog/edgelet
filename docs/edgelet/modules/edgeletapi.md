@@ -1,8 +1,14 @@
-# EdgeletAPI
+---
+title: EdgeletAPI module
+description: "How Edgelet's EdgeletAPI server is built: listeners, router, middleware, JWT checks, RBAC and the handlers behind each route."
+audience: contributor
+---
 
-EdgeletAPI is the **on-device HTTPS/WebSocket server** for operator and workload administration. Routes live under `/v1/...` on port **54321** and on Unix socket `/run/edgelet/edgelet.sock`. Handlers validate JWTs, enforce RBAC, and delegate domain work to `internal/runtimeapi`.
+# EdgeletAPI module
 
-**Code:** `internal/edgeletapi/`
+EdgeletAPI is the on-device HTTPS/WebSocket server for operator and workload administration. Routes live under `/v1/...` on port 54321 and on Unix socket `/run/edgelet/edgelet.sock`. Handlers validate JWTs, enforce RBAC, and delegate domain work to `internal/runtimeapi`.
+
+Code: `internal/edgeletapi/`
 
 ## Purpose
 
@@ -12,7 +18,7 @@ EdgeletAPI is the **on-device HTTPS/WebSocket server** for operator and workload
 - Serve unauthenticated health and metrics probes
 - Bridge microservice exec/log streaming over WebSocket
 
-Operator guide: [../edgelet-api-v1.md](../edgelet-api-v1.md). OpenAPI: [../edgelet-api-v1-openapi.yaml](../edgelet-api-v1-openapi.yaml).
+Operator guide: [EdgeletAPI v1 guide](../edgelet-api-v1.md). OpenAPI: [EdgeletAPI v1 OpenAPI specification](../edgelet-api-v1-openapi.yaml).
 
 ## Dependencies
 
@@ -35,7 +41,7 @@ Operator guide: [../edgelet-api-v1.md](../edgelet-api-v1.md). OpenAPI: [../edgel
 
 `(*EdgeletAPI).Start()`:
 
-1. `NewServer(54321)` — dual listeners (TCP TLS + Unix)
+1. `NewServer(54321)`: dual listeners (TCP TLS + Unix)
 2. Start router in goroutine; wait on `Ready()` channel (max 15s)
 3. Set startup state `Listening` for readiness handler
 
@@ -61,15 +67,15 @@ flowchart LR
 `authMiddlewareV1` (`middleware.go`):
 
 1. Require `Authorization: Bearer <JWT>`
-2. `auth.ValidateEdgeletAPIJWT(token)` — bootstrap unsigned OK when unprovisioned
-3. Map route → RBAC permission (`rbac.go` + [../edgelet-api-v1-rbac-resources.md](../edgelet-api-v1-rbac-resources.md))
+2. `auth.ValidateEdgeletAPIJWT(token)`: bootstrap unsigned OK when unprovisioned
+3. Map route → RBAC permission (`rbac.go` + [EdgeletAPI v1 RBAC resources](../edgelet-api-v1-rbac-resources.md))
 4. Deny unmapped routes and failed rule checks with `403 FORBIDDEN`
 
 Health/metrics routes skip auth middleware.
 
 ## Router layout
 
-Registered in `router.go` — all `/v1/...` routes use `chainMiddleware(..., authMiddlewareV1, accessLoggingMiddleware, requestIDMiddleware)`.
+Registered in `router.go`: all `/v1/...` routes use `chainMiddleware(..., authMiddlewareV1, accessLoggingMiddleware, requestIDMiddleware)`.
 
 Exception: `GET /v1/microservices/control` uses WebSocket control handler directly (auth inside handler).
 
@@ -84,7 +90,7 @@ Handler packages:
 | `handlers/api_envelope.go` | Success/error JSON helpers |
 | `websocket/control.go` | Microservice control WS |
 
-Domain logic stays in `runtimeapi` — handlers parse HTTP, call facade, map errors to stable codes.
+Domain logic stays in `runtimeapi`: handlers parse HTTP, call facade, map errors to stable codes.
 
 ## Configuration
 
@@ -95,7 +101,7 @@ Domain logic stays in `runtimeapi` — handlers parse HTTP, call facade, map err
 | PKI files under `/etc/edgelet/` | Server cert for `:54321` |
 | Provision state in config | Bootstrap vs signed JWT mode |
 
-Token lifecycle: `internal/auth/edgeletapi_token_lifecycle.go` (rotated by Field Agent worker).
+Token lifecycle: `internal/auth/edgeletapi_token_lifecycle.go` (rotated by Controller client worker).
 
 ## Data and persistence
 
@@ -135,7 +141,7 @@ Upgrade requests require bearer JWT with appropriate RBAC (or microservice self 
 | `403 FORBIDDEN` | RBAC deny or unmapped route |
 | Readiness fails | Listener timeout (15s) or TLS misconfiguration |
 
-See [../troubleshooting.md](../troubleshooting.md).
+See [Troubleshoot Edgelet](../troubleshooting.md).
 
 ## Code map
 
@@ -148,4 +154,4 @@ See [../troubleshooting.md](../troubleshooting.md).
 | `rbac.go` | Permission mapping and evaluation |
 | `request_context.go` | Per-request auth metadata |
 
-Related: [../edgelet-api-v1-rbac-resources.md](../edgelet-api-v1-rbac-resources.md), [store.md](store.md), [processmanager.md](processmanager.md).
+Related: [EdgeletAPI v1 RBAC resources](../edgelet-api-v1-rbac-resources.md), [SQLite store module](store.md), [Process manager module](processmanager.md).

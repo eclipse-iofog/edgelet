@@ -1,10 +1,16 @@
-# DNS Resolver
+---
+title: DNS resolver module
+description: How Edgelet's embedded DNS resolver keeps its workload registry, serves svc.bridge.local and forwards other queries upstream.
+audience: contributor
+---
 
-The embedded DNS resolver provides **authoritative bridge DNS** for workloads when using the `edgelet` container engine. It maintains an in-memory workload registry, serves `*.svc.bridge.local`, optional docker/podman compatibility aliases, and forwards non-local queries upstream.
+# DNS resolver module
 
-**Code:** `internal/dnsresolver/`
+The embedded DNS resolver provides authoritative bridge DNS for workloads when using the `edgelet` container engine. It maintains an in-memory workload registry, serves `*.svc.bridge.local`, optional docker/podman compatibility aliases, and forwards non-local queries upstream.
 
-**Operator guide:** [../dns.md](../dns.md)
+Code: `internal/dnsresolver/`
+
+Operator guide: [Edgelet DNS](../dns.md)
 
 ## Purpose
 
@@ -46,7 +52,7 @@ flowchart LR
     UDP -->|non-local| FWD
 ```
 
-Default zone: **`svc.bridge.local`**.
+Default zone: `svc.bridge.local`.
 
 ### Scopes
 
@@ -61,11 +67,11 @@ Agent DNS: `edgelet.default.svc.bridge.local`.
 
 Resolver starts when edgelet engine initializes (`Engine.Init` wires `GetInstance()`). Background workers:
 
-- **Reconcile loop** — sync registry from runtime snapshot (default 60s)
-- **Snapshot/stats** — counters for queries, NXDOMAIN, rate limits
-- **Bind retry** — retry listener bind every 5s on failure
+- Reconcile loop: sync registry from runtime snapshot (default 60s)
+- Snapshot/stats: counters for queries, NXDOMAIN, rate limits
+- Bind retry: retry listener bind every 5s on failure
 
-Not a Supervisor module with its own `Start()` — owned by engine lifecycle.
+Not a Supervisor module with its own `Start()`: owned by engine lifecycle.
 
 ## Record updates
 
@@ -79,7 +85,7 @@ Helper: `WorkloadBridgeNetworkAliases()` for docker ExtraHosts parity.
 
 ## Configuration
 
-Resolver reads config for reconcile interval, rate limits, max request sizes, compat alias enablement, upstream forwarders. See [../dns.md](../dns.md) for operator-facing keys.
+Resolver reads config for reconcile interval, rate limits, max request sizes, compat alias enablement, upstream forwarders. See [Edgelet DNS](../dns.md) for operator-facing keys.
 
 ## External APIs
 
@@ -114,4 +120,4 @@ Resolver reads config for reconcile interval, rate limits, max request sizes, co
 | `controlplane.go` | ControlPlane FQDN helpers |
 | `ratelimit.go` | Query rate limiting |
 
-Related: [engines.md](engines.md), [processmanager.md](processmanager.md), [../dns.md](../dns.md).
+Related: [Container engines module](engines.md), [Process manager module](processmanager.md), [Edgelet DNS](../dns.md).

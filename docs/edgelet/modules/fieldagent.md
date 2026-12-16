@@ -1,8 +1,14 @@
-# Field Agent
+---
+title: Controller client module
+description: How fieldagent, Edgelet's Controller client, polls for changes, stores desired state, posts status and handles provisioning.
+audience: contributor
+---
 
-The Field Agent is the **Controller client**. It polls the remote ioFog Controller over HTTPS (`/api/v3/...`), persists desired state to SQLite, drives Process Manager updates, posts aggregated status back to the controller, and handles provision/deprovision, OTA, exec/log WebSocket sessions, and service account token rotation.
+# Controller client module
 
-**Code:** `internal/fieldagent/`
+`fieldagent` is Edgelet's Controller client. It polls the Controller over HTTPS (`/api/v3/...`) and stores the desired state in SQLite. It drives process manager updates and posts aggregated status back to the Controller. It also handles provisioning and deprovisioning, upgrades, exec and log WebSocket sessions, and service account token rotation.
+
+Code: `internal/fieldagent/`
 
 ## Purpose
 
@@ -83,7 +89,7 @@ sequenceDiagram
     FA->>CP: PUT status
 ```
 
-Operator-facing ControlPlane deploy is documented in [../control-plane.md](../control-plane.md); reconcile still flows through Process Manager after SQLite rows exist.
+Operator-facing ControlPlane deploy is documented in [Run a Controller on an Edgelet node](../control-plane.md); reconcile still flows through Process Manager after SQLite rows exist.
 
 ## Configuration
 
@@ -98,11 +104,11 @@ Operator-facing ControlPlane deploy is documented in [../control-plane.md](../co
 | `edgeGuardFrequency` | Forced 0 when unprovisioned |
 | `privateKey` | In-memory; persisted in `agent_credentials` |
 
-Provision/deprovision via EdgeletAPI mutates config and clears or sets credentials; see [../edgelet-api-v1.md](../edgelet-api-v1.md).
+Provision/deprovision via EdgeletAPI mutates config and clears or sets credentials; see [EdgeletAPI v1 guide](../edgelet-api-v1.md).
 
 ## Data and persistence
 
-Field Agent is the primary writer for Controller-sourced rows:
+Controller client is the primary writer for Controller-sourced rows:
 
 | Table | Content |
 |-------|---------|
@@ -126,7 +132,7 @@ Local deploy tables (`local_workloads`, etc.) are written by EdgeletAPI/runtimea
 
 ## Observability
 
-- Log module name: `"Field Agent"`
+- Log module name: `"Controller client"`
 - StatusReporter index: `4` (`utils.FieldAgent`)
 - Controller connection state in system status (`controllerStatus`, verification flags)
 - Structured debug codes: `FAPC`, `FACL`, `FAPS`, etc. in `internal/utils/constants.go`
@@ -136,9 +142,9 @@ Local deploy tables (`local_workloads`, etc.) are written by EdgeletAPI/runtimea
 | Symptom | Typical cause |
 |---------|----------------|
 | No workloads start | Not provisioned; Controller unreachable |
-| Repeated deprovision | Edge Guard hash mismatch (see [../edgeguard.md](../edgeguard.md)) |
-| Deprovision during OTA/restart | Pre-v1.0.2 first-hit 401; upgrade Edgelet. v1.0.2+ defers until 5×401 over ≥60s (see [../troubleshooting.md](../troubleshooting.md#controller-status-401--unexpected-deprovision)) |
-| Status not updating | `postStatusWorker` blocked; certificate errors; controller `/status` 503 (not ready — pair with Controller ≥ v3.8.2) |
+| Repeated deprovision | Edge Guard hash mismatch (see [Edge Guard hardware attestation](../edgeguard.md)) |
+| Deprovision during OTA/restart | Pre-v1.0.2 first-hit 401; upgrade Edgelet. v1.0.2+ defers until 5×401 over ≥60s (see [Troubleshoot Edgelet](../troubleshooting.md#controller-status-401--unexpected-deprovision)) |
+| Status not updating | `postStatusWorker` blocked; certificate errors; controller `/status` 503 (not ready: pair with Controller ≥ v3.8.2) |
 | Exec/log failures | Active session map; WebSocket handler not registered |
 
 ## Code map
@@ -154,4 +160,4 @@ Local deploy tables (`local_workloads`, etc.) are written by EdgeletAPI/runtimea
 | `exec_*.go`, `log_*.go` | WebSocket/exec session bridging |
 | `provision_body.go` | Provision request handling |
 
-Related: [processmanager.md](processmanager.md), [store.md](store.md), [edgeletapi.md](edgeletapi.md).
+Related: [Process manager module](processmanager.md), [SQLite store module](store.md), [EdgeletAPI module](edgeletapi.md).

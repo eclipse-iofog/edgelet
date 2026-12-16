@@ -166,9 +166,9 @@ func (c *Client) TailContainerLogs(containerID string, sessionID, microserviceUU
 			// Context canceled, stop tailing
 		}
 
-		// Wait for readers to finish
-		<-stdoutDone
-		<-stderrDone
+		// Wait for readers to finish; their results are not used after the demux ends.
+		<-stdoutDone //nolint:errcheck // result not needed
+		<-stderrDone //nolint:errcheck // result not needed
 	}()
 
 	c.logger.Infof("Started tailing container logs: containerId=%s", containerID)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -507,6 +508,21 @@ func (s *Store) writeBlob(digest string, r io.Reader, appendIncomplete bool, exp
 		}
 	}
 
+	algo, hexPart, err := parseDigest(digest)
+	if err != nil {
+		return err
+	}
+	// Hash while the bytes are written. A finished blob is not read back from disk.
+	var summer hash.Hash
+	if algo == "sha256" {
+		summer = sha256.New()
+		if appendIncomplete {
+			if err := hashExisting(incomplete, summer); err != nil {
+				return err
+			}
+		}
+	}
+
 	flag := os.O_CREATE | os.O_WRONLY
 	if appendIncomplete {
 		flag |= os.O_APPEND
@@ -517,7 +533,11 @@ func (s *Store) writeBlob(digest string, r io.Reader, appendIncomplete bool, exp
 	if err != nil {
 		return fmt.Errorf("open incomplete blob: %w", err)
 	}
-	if _, err := io.Copy(f, r); err != nil {
+	dst := io.Writer(f)
+	if summer != nil {
+		dst = io.MultiWriter(f, summer)
+	}
+	if _, err := io.Copy(dst, r); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("write blob %s: %w", digest, err)
 	}
@@ -536,8 +556,12 @@ func (s *Store) writeBlob(digest string, r io.Reader, appendIncomplete bool, exp
 	if expectedSize > 0 && st.Size() < expectedSize {
 		return fmt.Errorf("incomplete download of blob %s: have %d of %d bytes", digest, st.Size(), expectedSize)
 	}
-	if err := verifyBlobFile(incomplete, digest); err != nil {
-		return err
+	if summer != nil {
+		if err := matchSHA256(summer, hexPart, incomplete); err != nil {
+			return err
+		}
+	} else {
+		return fmt.Errorf("cannot verify digest algorithm %q", algo)
 	}
 	if err := os.Rename(incomplete, path); err != nil {
 		return fmt.Errorf("commit blob %s: %w", digest, err)
@@ -545,25 +569,24 @@ func (s *Store) writeBlob(digest string, r io.Reader, appendIncomplete bool, exp
 	return nil
 }
 
-func verifyBlobFile(path, digest string) error {
-	algo, hexPart, err := parseDigest(digest)
+func hashExisting(path string, h io.Writer) error {
+	f, err := os.Open(path) // #nosec G304 -- path is the digest-addressed incomplete blob
 	if err != nil {
-		return err
-	}
-	if algo != "sha256" {
-		return fmt.Errorf("cannot verify digest algorithm %q", algo)
-	}
-	f, err := os.Open(path) // #nosec G304 -- path is digest-addressed and checked by safeUnderRoot
-	if err != nil {
-		return fmt.Errorf("open blob for verify: %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("hash incomplete blob: %w", err)
 	}
 	defer func() {
 		_ = f.Close()
 	}()
-	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return fmt.Errorf("hash blob: %w", err)
+		return fmt.Errorf("hash incomplete blob: %w", err)
 	}
+	return nil
+}
+
+func matchSHA256(h hash.Hash, hexPart, path string) error {
 	got := hex.EncodeToString(h.Sum(nil))
 	if got != hexPart {
 		_ = os.Remove(path)

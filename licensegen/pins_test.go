@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -12,7 +11,7 @@ func TestParsePins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pins.Go != "1.26.11" || pins.Crun != "1.30.1" || pins.CNI != "v1.9.1-k3s1" {
+	if pins.Go != "1.27.5" || pins.Crun != "1.30.1" || pins.CNI != "v1.9.1-k3s1" {
 		t.Fatalf("unexpected pins: %+v", pins)
 	}
 	if pins.PauseRepo != "portainer/pause" {
@@ -60,20 +59,6 @@ func TestReadmeLicenseFallback(t *testing.T) {
 	}
 	if detectLicense(got) != "Apache-2.0" {
 		t.Fatalf("license file lost: %q", detectLicense(got))
-	}
-}
-
-func TestFenceLicense(t *testing.T) {
-	got := fenceLicense("## COPYING ##\n```\nMPL\n```\n")
-	if !strings.HasPrefix(got, "````\n") || !strings.HasSuffix(got, "\n````\n") {
-		t.Fatalf("fence: %q", got)
-	}
-	if !strings.Contains(got, "## COPYING ##") || !strings.Contains(got, "```\nMPL\n```") {
-		t.Fatalf("body changed: %q", got)
-	}
-	plain := fenceLicense("Apache License\n")
-	if !strings.HasPrefix(plain, "```\n") || !strings.HasSuffix(plain, "\n```\n") {
-		t.Fatalf("plain fence: %q", plain)
 	}
 }
 

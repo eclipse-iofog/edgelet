@@ -3,7 +3,8 @@ package main
 import (
 	"fmt"
 	"net/url"
-	"sort"
+
+	"github.com/Datasance/license-gen/gomod"
 )
 
 // embedComponents are the binaries and images shipped inside the Linux zstd
@@ -43,7 +44,7 @@ func embedComponents(pins Pins, containerdPath, containerdVersion, gpl string) [
 		containedProject("ebtables", "GPL-2.0-only", gpl, parents, "bin/aux/ebtables*. k3s-root enables BR2_PACKAGE_EBTABLES."),
 		containedProject("util-linux", "GPL-2.0-or-later", gpl, parents, "bin/aux/mount and other util-linux binaries staged with bin/aux. k3s-root enables BR2_PACKAGE_UTIL_LINUX_BINARIES."),
 	)
-	shimRef := golangPURL(containerdPath, containerdVersion) + "#cmd/containerd-shim-runc-v2"
+	shimRef := gomod.PURL(containerdPath, containerdVersion) + "#cmd/containerd-shim-runc-v2"
 	out = append(out, Component{
 		Ref:      shimRef,
 		Type:     "application",
@@ -132,18 +133,3 @@ func trimV(v string) string {
 }
 
 const k3sRootLicenseNote = "The k3s-root source repository at this tag is Apache-2.0 (https://github.com/k3s-io/k3s-root). That license covers the build scripts and Buildroot config. It does not license the programs inside the tarball. Those programs are the contained GPL components."
-
-func sortComponents(comps []Component) {
-	sort.Slice(comps, func(i, j int) bool {
-		return comps[i].Ref < comps[j].Ref
-	})
-	for i := range comps {
-		sort.Strings(comps[i].Closures)
-		sort.Slice(comps[i].Props, func(a, b int) bool {
-			if comps[i].Props[a].Name == comps[i].Props[b].Name {
-				return comps[i].Props[a].Value < comps[i].Props[b].Value
-			}
-			return comps[i].Props[a].Name < comps[i].Props[b].Name
-		})
-	}
-}

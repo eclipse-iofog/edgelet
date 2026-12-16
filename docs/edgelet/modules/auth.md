@@ -1,8 +1,14 @@
-# Auth
+---
+title: Auth module
+description: How Edgelet's auth package handles signing keys, Controller JWTs, EdgeletAPI tokens, service account tokens and TLS material.
+audience: contributor
+---
 
-The auth package centralizes **cryptography and JWT lifecycle** for Edgelet: agent signing keys, Controller JWTs, EdgeletAPI tokens, service account minting, Edge Guard signatures, TLS material for EdgeletAPI, and bootstrap vs provisioned validation policy.
+# Auth module
 
-**Code:** `internal/auth/`
+The auth package centralizes cryptography and JWT lifecycle for Edgelet: agent signing keys, Controller JWTs, EdgeletAPI tokens, service account minting, Edge Guard signatures, TLS material for EdgeletAPI, and bootstrap vs provisioned validation policy.
+
+Code: `internal/auth/`
 
 ## Purpose
 
@@ -32,7 +38,7 @@ The auth package centralizes **cryptography and JWT lifecycle** for Edgelet: age
 
 | `tokenUse` claim | Audience | Consumer |
 |------------------|----------|----------|
-| `controller` | Controller URL | Field Agent → `/api/v3/...` |
+| `controller` | Controller URL | Controller client → `/api/v3/...` |
 | `edgeletapi` | `edgelet://edgeletapi/v1` | CLI, EdgeletAPI middleware |
 | `serviceaccount` | Edgelet bridge DNS | Workload pods (projected mount) |
 | `edgeguard` | `edgelet://edgeguard/v1` | Attestation baseline in SQLite |
@@ -45,8 +51,8 @@ Issuer constant: `https://edgelet.default.svc.bridge.local`.
 
 | State | Accepted tokens |
 |-------|-----------------|
-| Unprovisioned | **Unsigned** (`alg: none`) bootstrap JWT only; `tokenUse` must be `edgeletapi` |
-| Provisioned | **Signed** Ed25519 only; validated via `JWTManager.ValidateJWT()` + claim checks |
+| Unprovisioned | Unsigned (`alg: none`) bootstrap JWT only; `tokenUse` must be `edgeletapi` |
+| Provisioned | Signed Ed25519 only; validated via `JWTManager.ValidateJWT()` + claim checks |
 
 Required temporal claims on all tokens: `iat`, `nbf`, `exp`, `jti`.
 
@@ -54,17 +60,17 @@ Required temporal claims on all tokens: `iat`, `nbf`, `exp`, `jti`.
 
 `EnsureEdgeletAPITokenForCurrentState()` (`edgeletapi_token_lifecycle.go`):
 
-- **Unprovisioned:** write short-TTL bootstrap JWT (`sub: system:edgeletadmin:bootstrap`) with wildcard RBAC rules
-- **Provisioned:** signed admin JWT with `edgelet.iofog.org` rules `*:*`
+- Unprovisioned: write short-TTL bootstrap JWT (`sub: system:edgeletadmin:bootstrap`) with wildcard RBAC rules
+- Provisioned: signed admin JWT with `edgelet.iofog.org` rules `*:*`
 
-Called on provision, deprovision, config reload, and from Field Agent rotation worker.
+Called on provision, deprovision, config reload, and from Controller client rotation worker.
 
 Token persistence: `edgeletapi_token_file.go` → `/etc/edgelet/edgelet-api` (mode `0600`).
 
 ## Agent private key
 
 - Generated at provision; stored in SQLite `agent_credentials` (singleton row)
-- Hydrated into config + `JWTManager` at Field Agent start and on reload
+- Hydrated into config + `JWTManager` at Controller client start and on reload
 - Missing key blocks Controller auth paths and Edge Guard
 
 ## PKI and TLS
@@ -72,7 +78,7 @@ Token persistence: `edgeletapi_token_file.go` → `/etc/edgelet/edgelet-api` (mo
 `edgeletapi_pki.go`, `certificates.go`, `tls_config.go`:
 
 - EdgeletAPI server cert/key and CA for CLI trust
-- Paths documented in [../architecture.md](../architecture.md) persistence table
+- Paths documented in [Edgelet architecture](../architecture.md) persistence table
 
 ## Configuration
 
@@ -89,7 +95,7 @@ Auth reads provisioning state from config + DB, not standalone YAML keys except 
 No HTTP server in this package. Surfaces through:
 
 - EdgeletAPI middleware (validation)
-- Field Agent Controller client (outbound signed JWT)
+- Controller client Controller client (outbound signed JWT)
 - Service account projection files (`token`, `ca.crt`, `edgelet.jwk`)
 
 ## Observability
@@ -117,4 +123,4 @@ No HTTP server in this package. Surfaces through:
 | `crypto.go` | Ed25519 helpers |
 | `certificates.go`, `tls_config.go` | TLS for EdgeletAPI |
 
-Related: [edgeletapi.md](edgeletapi.md), [serviceaccount.md](serviceaccount.md), [edgeguard.md](edgeguard.md), [../edgelet-api-v1.md](../edgelet-api-v1.md).
+Related: [EdgeletAPI module](edgeletapi.md), [Service account module](serviceaccount.md), [Edge Guard module](edgeguard.md), [EdgeletAPI v1 guide](../edgelet-api-v1.md).

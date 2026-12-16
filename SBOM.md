@@ -26,7 +26,7 @@ Required 170, optional 0, excluded 233.
 | --- | --- | --- | --- |
 | busybox | — | GPL-2.0-only | linux |
 | ebtables | — | GPL-2.0-only | linux |
-| Go | 1.26.11 | BSD-3-Clause | — |
+| Go | 1.27.5 | BSD-3-Clause | — |
 | iproute2 | — | GPL-2.0-only | linux |
 | iptables | — | GPL-2.0-or-later | linux |
 | k3s-root (amd64) | v0.15.4 | NOASSERTION | linux |
@@ -101,7 +101,7 @@ Required 170, optional 0, excluded 233.
 | github.com/k3s-io/containerd/v2 | v2.3.7-k3s1 | Apache-2.0 | linux-fat |
 | containerd-shim-runc-v2 | v2.3.7-k3s1 | Apache-2.0 | linux |
 | github.com/k3s-io/kubernetes/staging/src/k8s.io/cri-api | v1.37.2-k3s1 | Apache-2.0 | linux-fat |
-| github.com/klauspost/compress | v1.20.3 | Apache-2.0 OR BSD-3-Clause OR MIT | linux-fat, linux-thin |
+| github.com/klauspost/compress | v1.20.3 | Apache-2.0 OR BSD-3-Clause OR MIT | darwin, linux-fat, linux-thin, windows |
 | github.com/knqyf263/go-plugin | v0.9.0 | MIT | linux-fat |
 | github.com/mattn/go-colorable | v0.1.2 | MIT | darwin, linux-thin, windows |
 | github.com/mattn/go-isatty | v0.0.24 | MIT | darwin, linux-thin, windows |
@@ -164,13 +164,13 @@ Required 170, optional 0, excluded 233.
 | go.opentelemetry.io/otel | v1.47.0 | Apache-2.0 OR BSD-3-Clause | darwin, linux-fat, windows |
 | go.yaml.in/yaml/v2 | v2.4.4 | Apache-2.0 | linux-fat |
 | go.yaml.in/yaml/v3 | v3.0.5 | Apache-2.0 OR MIT | darwin, linux-fat, linux-thin, windows |
-| golang.org/x/crypto | v0.58.0 | BSD-3-Clause | darwin, linux-fat, windows |
+| golang.org/x/crypto | v0.60.0 | BSD-3-Clause | darwin, linux-fat, windows |
 | golang.org/x/mod | v0.42.0 | BSD-3-Clause | linux-fat |
-| golang.org/x/net | v0.62.0 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
-| golang.org/x/sync | v0.24.0 | BSD-3-Clause | darwin, linux-fat, windows |
-| golang.org/x/sys | v0.49.0 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
-| golang.org/x/term | v0.47.0 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
-| golang.org/x/text | v0.43.0 | BSD-3-Clause | linux-fat |
+| golang.org/x/net | v0.64.0 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause | darwin, linux-fat, windows |
+| golang.org/x/sys | v0.50.0 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
+| golang.org/x/term | v0.48.0 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
+| golang.org/x/text | v0.44.0 | BSD-3-Clause | linux-fat |
 | golang.org/x/time | v0.15.0 | BSD-3-Clause | linux-fat |
 | google.golang.org/genproto/googleapis/rpc | v0.0.0-20260706201446-f0a921348800 | Apache-2.0 | linux-fat |
 | google.golang.org/grpc | v1.83.2 | Apache-2.0 | linux-fat |

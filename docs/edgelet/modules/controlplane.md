@@ -1,10 +1,16 @@
-# ControlPlane (runtime)
+---
+title: ControlPlane module
+description: "The internal/controlplane package: how a ControlPlane manifest becomes a Controller container spec, its environment and DNS names."
+audience: contributor
+---
 
-The `internal/controlplane` package holds **pure conversion logic** for local Datasance Controller deployments: manifest → runtime microservice model, controller environment variables, port/volume mappings, and DNS FQDN helpers. Reconcile and persistence live in Process Manager, store, and runtimeapi.
+# ControlPlane module
 
-**Code:** `internal/controlplane/`
+The `internal/controlplane` package holds pure conversion logic for a Controller deployed on the node: manifest → runtime microservice model, controller environment variables, port/volume mappings, and DNS FQDN helpers. Reconcile and persistence live in Process Manager, store, and runtimeapi.
 
-**Operator guide:** [../control-plane.md](../control-plane.md)
+Code: `internal/controlplane/`
+
+Operator guide: [Run a Controller on an Edgelet node](../control-plane.md)
 
 ## Purpose
 
@@ -13,7 +19,7 @@ The `internal/controlplane` package holds **pure conversion logic** for local Da
 - Merge capabilities and HTTPS cert bind mounts
 - Supply DNS FQDN lists for bridge registration
 
-Does **not** run HTTP or containers directly.
+Does not run HTTP or containers directly.
 
 ## Dependencies
 
@@ -35,8 +41,8 @@ Does **not** run HTTP or containers directly.
 |--------|----------------|
 | UUID | Generated controller UUID (stable in SQLite) |
 | `IsController` | `true`, `IsSystem` |
-| Host API port | **51121** → `spec.controller.port` (default 51121) |
-| Host console port | **80** → `spec.console.port` (default 8008) |
+| Host API port | 51121 → `spec.controller.port` (default 51121) |
+| Host console port | 80 → `spec.console.port` (default 8008) |
 | Volumes | `iofog-controller-db`, `iofog-controller-log` |
 | TLS | Optional bind mount to `/etc/iofog/controller-cert/` |
 | Registry | `RegistryID = 2` (local default) |
@@ -45,11 +51,11 @@ Constants in `runtime.go`: `HostAPIPort`, `HostConsolePort`, volume names, conta
 
 ## Environment
 
-`BuildControllerEnv(doc, controllerUUID)` produces controller container env (Datasance Controller expectations). Called during microservice build.
+`BuildControllerEnv(doc, controllerUUID)` produces controller container env (the variables the Controller image reads). Called during microservice build.
 
 ## DNS
 
-`ControlPlaneFQDNs(namespace, name)` returns bridge-local names consumed by dnsresolver when CP container is registered (see [dnsresolver.md](dnsresolver.md)).
+`ControlPlaneFQDNs(namespace, name)` returns bridge-local names consumed by dnsresolver when CP container is registered (see [DNS resolver module](dnsresolver.md)).
 
 ## Persistence and reconcile
 
@@ -57,10 +63,10 @@ Constants in `runtime.go`: `HostAPIPort`, `HostConsolePort`, volume names, conta
 |-------|----------------|
 | `store.system_control_plane` | Singleton deployment row + manifest YAML |
 | `runtimeapi` | Async apply, validation, operation polling |
-| `processmanager` | `reconcileControlPlane()` when that workload is due (spec change, container event, backoff or volume wait, catalog ready or failed, or the about-once-a-minute full compare). See [processmanager.md](processmanager.md) |
+| `processmanager` | `reconcileControlPlane()` when that workload is due (spec change, container event, backoff or volume wait, catalog ready or failed, or the about-once-a-minute full compare). See [Process manager module](processmanager.md) |
 | `processmanager/controlplane_dns.go` | Upsert/remove DNS workload record |
 
-At most **one** CP deployment per node (SQLite `id=1` check).
+At most one CP deployment per node (SQLite `id=1` check).
 
 ## External APIs
 
@@ -90,4 +96,4 @@ At most **one** CP deployment per node (SQLite `id=1` check).
 | `env.go` | Controller env construction |
 | `runtime_test.go` | Conversion tests |
 
-Related: [runtimeapi.md](runtimeapi.md), [processmanager.md](processmanager.md), [store.md](store.md), [../control-plane.md](../control-plane.md).
+Related: [Runtime API facade module](runtimeapi.md), [Process manager module](processmanager.md), [SQLite store module](store.md), [Run a Controller on an Edgelet node](../control-plane.md).

@@ -364,17 +364,17 @@ Public License instead of this License.
 
 Components:
 
-- Go@1.26.11 (BSD-3-Clause)
-- golang.org/x/crypto@v0.58.0 (BSD-3-Clause)
+- Go@1.27.5 (BSD-3-Clause)
+- golang.org/x/crypto@v0.60.0 (BSD-3-Clause)
 - golang.org/x/exp/typeparams@v0.0.0-20260209203927-2842357ff358 (BSD-3-Clause)
 - golang.org/x/exp@v0.0.0-20241108190413-2d47ceb2692f (BSD-3-Clause)
 - golang.org/x/mod@v0.42.0 (BSD-3-Clause)
-- golang.org/x/net@v0.62.0 (BSD-3-Clause)
+- golang.org/x/net@v0.64.0 (BSD-3-Clause)
 - golang.org/x/oauth2@v0.36.0 (BSD-3-Clause)
-- golang.org/x/sync@v0.24.0 (BSD-3-Clause)
-- golang.org/x/sys@v0.49.0 (BSD-3-Clause)
-- golang.org/x/term@v0.47.0 (BSD-3-Clause)
-- golang.org/x/text@v0.43.0 (BSD-3-Clause)
+- golang.org/x/sync@v0.25.0 (BSD-3-Clause)
+- golang.org/x/sys@v0.50.0 (BSD-3-Clause)
+- golang.org/x/term@v0.48.0 (BSD-3-Clause)
+- golang.org/x/text@v0.44.0 (BSD-3-Clause)
 - golang.org/x/time@v0.15.0 (BSD-3-Clause)
 - golang.org/x/tools@v0.52.0 (BSD-3-Clause)
 

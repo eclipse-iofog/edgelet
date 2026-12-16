@@ -2,7 +2,7 @@
   "bomFormat": "CycloneDX",
   "components": [
     {
-      "bom-ref": "pkg:generic/go@1.26.11",
+      "bom-ref": "pkg:generic/go@1.27.5",
       "description": "Toolchain pin from scripts/version.sh. The SBOM does not record the patch level of the machine that generated it.",
       "licenses": [
         {
@@ -10,10 +10,10 @@
         }
       ],
       "name": "Go",
-      "purl": "pkg:generic/go@1.26.11",
+      "purl": "pkg:generic/go@1.27.5",
       "scope": "required",
       "type": "library",
-      "version": "1.26.11"
+      "version": "1.27.5"
     },
     {
       "bom-ref": "pkg:generic/k3s-root@v0.15.4?arch=amd64",
@@ -1436,7 +1436,7 @@
       "properties": [
         {
           "name": "edgelet:closures",
-          "value": "linux-fat,linux-thin"
+          "value": "darwin,linux-fat,linux-thin,windows"
         }
       ],
       "purl": "pkg:golang/github.com/klauspost/compress@v1.20.3",
@@ -2623,7 +2623,7 @@
       "version": "v3.0.5"
     },
     {
-      "bom-ref": "pkg:golang/golang.org/x/crypto@v0.58.0",
+      "bom-ref": "pkg:golang/golang.org/x/crypto@v0.60.0",
       "licenses": [
         {
           "expression": "BSD-3-Clause"
@@ -2636,10 +2636,10 @@
           "value": "darwin,linux-fat,windows"
         }
       ],
-      "purl": "pkg:golang/golang.org/x/crypto@v0.58.0",
+      "purl": "pkg:golang/golang.org/x/crypto@v0.60.0",
       "scope": "required",
       "type": "library",
-      "version": "v0.58.0"
+      "version": "v0.60.0"
     },
     {
       "bom-ref": "pkg:golang/golang.org/x/mod@v0.42.0",
@@ -2661,7 +2661,7 @@
       "version": "v0.42.0"
     },
     {
-      "bom-ref": "pkg:golang/golang.org/x/net@v0.62.0",
+      "bom-ref": "pkg:golang/golang.org/x/net@v0.64.0",
       "licenses": [
         {
           "expression": "BSD-3-Clause"
@@ -2674,13 +2674,13 @@
           "value": "darwin,linux-fat,linux-thin,windows"
         }
       ],
-      "purl": "pkg:golang/golang.org/x/net@v0.62.0",
+      "purl": "pkg:golang/golang.org/x/net@v0.64.0",
       "scope": "required",
       "type": "library",
-      "version": "v0.62.0"
+      "version": "v0.64.0"
     },
     {
-      "bom-ref": "pkg:golang/golang.org/x/sync@v0.24.0",
+      "bom-ref": "pkg:golang/golang.org/x/sync@v0.25.0",
       "licenses": [
         {
           "expression": "BSD-3-Clause"
@@ -2693,13 +2693,13 @@
           "value": "darwin,linux-fat,windows"
         }
       ],
-      "purl": "pkg:golang/golang.org/x/sync@v0.24.0",
+      "purl": "pkg:golang/golang.org/x/sync@v0.25.0",
       "scope": "required",
       "type": "library",
-      "version": "v0.24.0"
+      "version": "v0.25.0"
     },
     {
-      "bom-ref": "pkg:golang/golang.org/x/sys@v0.49.0",
+      "bom-ref": "pkg:golang/golang.org/x/sys@v0.50.0",
       "licenses": [
         {
           "expression": "BSD-3-Clause"
@@ -2712,13 +2712,13 @@
           "value": "darwin,linux-fat,linux-thin,windows"
         }
       ],
-      "purl": "pkg:golang/golang.org/x/sys@v0.49.0",
+      "purl": "pkg:golang/golang.org/x/sys@v0.50.0",
       "scope": "required",
       "type": "library",
-      "version": "v0.49.0"
+      "version": "v0.50.0"
     },
     {
-      "bom-ref": "pkg:golang/golang.org/x/term@v0.47.0",
+      "bom-ref": "pkg:golang/golang.org/x/term@v0.48.0",
       "licenses": [
         {
           "expression": "BSD-3-Clause"
@@ -2731,13 +2731,13 @@
           "value": "darwin,linux-fat,linux-thin,windows"
         }
       ],
-      "purl": "pkg:golang/golang.org/x/term@v0.47.0",
+      "purl": "pkg:golang/golang.org/x/term@v0.48.0",
       "scope": "required",
       "type": "library",
-      "version": "v0.47.0"
+      "version": "v0.48.0"
     },
     {
-      "bom-ref": "pkg:golang/golang.org/x/text@v0.43.0",
+      "bom-ref": "pkg:golang/golang.org/x/text@v0.44.0",
       "licenses": [
         {
           "expression": "BSD-3-Clause"
@@ -2750,10 +2750,10 @@
           "value": "linux-fat"
         }
       ],
-      "purl": "pkg:golang/golang.org/x/text@v0.43.0",
+      "purl": "pkg:golang/golang.org/x/text@v0.44.0",
       "scope": "required",
       "type": "library",
-      "version": "v0.43.0"
+      "version": "v0.44.0"
     },
     {
       "bom-ref": "pkg:golang/golang.org/x/time@v0.15.0",
@@ -3203,7 +3203,7 @@
   "dependencies": [
     {
       "dependsOn": [
-        "pkg:generic/go@1.26.11",
+        "pkg:generic/go@1.27.5",
         "pkg:generic/k3s-root@v0.15.4?arch=amd64",
         "pkg:generic/k3s-root@v0.15.4?arch=arm",
         "pkg:generic/k3s-root@v0.15.4?arch=arm64",
@@ -3337,13 +3337,13 @@
         "pkg:golang/go.opentelemetry.io/otel@v1.47.0",
         "pkg:golang/go.yaml.in/yaml/v2@v2.4.4",
         "pkg:golang/go.yaml.in/yaml/v3@v3.0.5",
-        "pkg:golang/golang.org/x/crypto@v0.58.0",
+        "pkg:golang/golang.org/x/crypto@v0.60.0",
         "pkg:golang/golang.org/x/mod@v0.42.0",
-        "pkg:golang/golang.org/x/net@v0.62.0",
-        "pkg:golang/golang.org/x/sync@v0.24.0",
-        "pkg:golang/golang.org/x/sys@v0.49.0",
-        "pkg:golang/golang.org/x/term@v0.47.0",
-        "pkg:golang/golang.org/x/text@v0.43.0",
+        "pkg:golang/golang.org/x/net@v0.64.0",
+        "pkg:golang/golang.org/x/sync@v0.25.0",
+        "pkg:golang/golang.org/x/sys@v0.50.0",
+        "pkg:golang/golang.org/x/term@v0.48.0",
+        "pkg:golang/golang.org/x/text@v0.44.0",
         "pkg:golang/golang.org/x/time@v0.15.0",
         "pkg:golang/google.golang.org/genproto/googleapis/rpc@v0.0.0-20260706201446-f0a921348800",
         "pkg:golang/google.golang.org/grpc@v1.83.2",
@@ -3396,14 +3396,14 @@
     "tools": {
       "components": [
         {
-          "name": "edgelet-licensegen",
+          "name": "license-gen",
           "type": "application",
-          "version": "1"
+          "version": "1.0.0"
         }
       ]
     }
   },
-  "serialNumber": "urn:uuid:b77962aa-a31e-5e60-991f-cbf728f6c1de",
+  "serialNumber": "urn:uuid:4b4edafd-51ff-582d-9070-4b6f611e8218",
   "specVersion": "1.6",
   "version": 1
 }

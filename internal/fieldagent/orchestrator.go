@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet/internal/auth"
 	"github.com/eclipse-iofog/edgelet/internal/config"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 )
@@ -174,7 +175,7 @@ func (o *Orchestrator) renewCertificateIfNeeded() error {
 	}
 
 	// If certificate is a file path, check if it needs renewal
-	if strings.HasPrefix(cfg.ControllerCert, "/") || strings.HasPrefix(cfg.ControllerCert, "./") {
+	if auth.IsControllerCertPath(cfg.ControllerCert) {
 		// Check if file exists
 		if _, err := os.Stat(cfg.ControllerCert); os.IsNotExist(err) {
 			// File doesn't exist, try to get certificate from controller

@@ -609,13 +609,13 @@ func (e *Engine) StartContainer(containerID string) error {
 
 // recordStartTime stores the current time as startedAt in the state map and container label.
 func (e *Engine) recordStartTime(ctx context.Context, c client.Container, containerID string) {
-	now := time.Now().UnixMilli()
+	nowMs := time.Now().UnixMilli()
 	if st, ok := e.store.get(containerID); ok {
-		st.startedAt = now
+		st.startedAt = nowMs
 	} else {
-		e.store.set(containerID, &containerState{startedAt: now})
+		e.store.set(containerID, &containerState{startedAt: nowMs})
 	}
-	_, _ = c.SetLabels(ctx, map[string]string{labelStartedAt: labelInt64(now)})
+	_, _ = c.SetLabels(ctx, map[string]string{labelStartedAt: labelInt64(nowMs)})
 }
 
 // StopContainer stops the container via CRI (SIGTERM, then SIGKILL after timeout).

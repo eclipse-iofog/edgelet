@@ -1,351 +1,161 @@
-# EdgeletAPI v1 RBAC Resources and Verbs
-
-This document defines canonical EdgeletAPI v1 endpoint-to-RBAC mapping.
-All mappings are deny-by-default: if a route is not explicitly mapped, authorization must fail.
-
-## Canonical HTTP Method to Verb Mapping
-
-- `GET` -> `get`
-- `POST` -> `create`
-- `PATCH`/`PUT` -> `update`
-- `DELETE` -> `delete`
-
-Evaluator alias policy is canonical + alias tolerant:
-- `patch`/`put` are accepted as `update`.
-
-## Endpoint to Resource Mapping
-
-- Endpoint: `GET /v1/system/status`
-  - Resource: `system/status`
-  - Verb: `get`
-  - Scope examples:
-    - `system:localadmin:*` (local admin token)
-    - serviceaccount rule including `system/status` + `get`
-
-- Endpoint: `GET /v1/system/info`
-  - Resource: `system/info`
-  - Verb: `get`
-  - Scope examples:
-    - local admin
-    - serviceaccount with `system/info:get`
-
-- Endpoint: `GET /v1/system/version`
-  - Resource: `system/version`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/system/provision`
-  - Resource: `system/provision`
-  - Verb: `create`
-
-- Endpoint: `DELETE /v1/system/provision`
-  - Resource: `system/provision`
-  - Verb: `delete`
-
-- Endpoint: `POST /v1/system/reload`
-  - Resource: `system/reload`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/system/prune`
-  - Resource: `system/prune`
-  - Verb: `create`
-  - Compatibility note: top-level `edgelet prune` is removed; use `edgelet system prune` or `edgelet image prune`.
-
-- Endpoint: `GET /v1/images`
-  - Resource: `images`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/images:pull`
-  - Resource: `images/pull`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/images:pull/{operationId}`
-  - Resource: `images/pull/status`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/images:load`
-  - Resource: `images/load`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/images:prune`
-  - Resource: `images/prune`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/images:remove`
-  - Resource: `images/remove`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/models`
-  - Resource: `models`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/models/{name}`
-  - Resource: `models`
-  - Verb: `get`
-  - ResourceName: `{name}`
-
-- Endpoint: `DELETE /v1/models/{name}`
-  - Resource: `models`
-  - Verb: `delete`
-  - ResourceName: `{name}`
-
-- Endpoint: `POST /v1/models:pull`
-  - Resource: `models/pull`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/models:pull/{operationId}`
-  - Resource: `models/pull/status`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/models:prune`
-  - Resource: `models/prune`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/knowledge`
-  - Resource: `knowledge`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/knowledge/{name}`
-  - Resource: `knowledge`
-  - Verb: `get`
-  - ResourceName: `{name}`
-
-- Endpoint: `DELETE /v1/knowledge/{name}`
-  - Resource: `knowledge`
-  - Verb: `delete`
-  - ResourceName: `{name}`
-
-- Endpoint: `POST /v1/knowledge:pull`
-  - Resource: `knowledge/pull`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/knowledge:pull/{operationId}`
-  - Resource: `knowledge/pull/status`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/knowledge:prune`
-  - Resource: `knowledge/prune`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/volumes`
-  - Resource: `volumes`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/volumes/shared/{name}`
-  - Resource: `volumes`
-  - Verb: `get`
-  - ResourceName: `{name}`
-
-- Endpoint: `DELETE /v1/volumes/{uuid}`
-  - Resource: `volumes`
-  - Verb: `delete`
-  - ResourceName: `{uuid}`
-  - Scope: private persistent VOLUME only
-
-- Endpoint: `DELETE /v1/volumes/shared/{name}`
-  - Resource: `volumes`
-  - Verb: `delete`
-  - ResourceName: `{name}`
-  - Scope: shared persistent VOLUME only
-
-- Endpoint: `POST /v1/volumes:prune`
-  - Resource: `volumes/prune`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/system/gps`
-  - Resource: `system/gps`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/system/gps`
-  - Resource: `system/gps`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/system/config`
-  - Resource: `system/config`
-  - Verb: `get`
-
-- Endpoint: `PATCH /v1/system/config`
-  - Resource: `system/config`
-  - Verb: `update`
-
-- Endpoint: `POST /v1/system/controller/cert`
-  - Resource: `system/controller/cert`
-  - Verb: `update`
-
-- Endpoint: `POST /v1/system/config/switch`
-  - Resource: `system/config/switch`
-  - Verb: `update`
-
-- Endpoint: `GET /v1/microservices/config`
-  - Resource: `microservices/config/self`
-  - Verb: `get`
-  - Identity binding: server resolves caller UUID from JWT claim `iofog.org.microservice.uuid`
-
-- Endpoint: `GET /v1/microservices/control` (WSS upgrade)
-  - Resource: `microservices/control/self`
-  - Verb: `get`
-  - Identity binding: server resolves caller UUID from JWT claim `iofog.org.microservice.uuid`
-
-- Endpoint: `GET /v1/ms`
-  - Resource: `microservices`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/ms/{id}`
-  - Resource: `microservices`
-  - Verb: `get`
-  - ResourceName: `{id}`
-
-- Endpoint: `DELETE /v1/ms/{id}`
-  - Resource: `microservices`
-  - Verb: `delete`
-  - ResourceName: `{id}`
-
-- Endpoint: `POST /v1/ms/{id}/start`
-  - Resource: `microservices`
-  - Verb: `create`
-  - ResourceName: `{id}`
-
-- Endpoint: `POST /v1/ms/{id}/stop`
-  - Resource: `microservices`
-  - Verb: `create`
-  - ResourceName: `{id}`
-
-- Endpoint: `POST /v1/ms/{id}/restart`
-  - Resource: `microservices`
-  - Verb: `create`
-  - ResourceName: `{id}`
-
-- Endpoint: `POST /v1/ms/{id}/kill`
-  - Resource: `microservices`
-  - Verb: `create`
-  - ResourceName: `{id}`
-
-- Endpoint: `GET /v1/ms/{id}/logs`
-  - Resource: `microservices`
-  - Verb: `get`
-  - ResourceName: `{id}`
-
-- Endpoint: `GET /v1/ms/{id}/logs:stream` (WSS upgrade)
-  - Resource: `microservices`
-  - Verb: `get`
-  - ResourceName: `{id}`
-
-- Endpoint: `POST /v1/ms/{id}/exec/sessions`
-  - Resource: `microservices`
-  - Verb: `create`
-  - ResourceName: `{id}`
-
-- Endpoint: `GET /v1/ms/{id}/exec/sessions/{sessionId}`
-  - Resource: `microservices`
-  - Verb: `get`
-  - ResourceName: `{id}`
-
-- Endpoint: `DELETE /v1/ms/{id}/exec/sessions/{sessionId}`
-  - Resource: `microservices`
-  - Verb: `delete`
-  - ResourceName: `{id}`
-
-- Endpoint: `GET /v1/ms/{id}/exec/sessions/{sessionId}:attach` (WSS upgrade)
-  - Resource: `microservices`
-  - Verb: `get`
-  - ResourceName: `{id}`
-
-- Endpoint: `POST /v1/deploy/microservices:apply`
-  - Resource: `deploy/microservices`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/deploy/microservices:apply/{operationId}`
-  - Resource: `deploy/microservices/apply/status`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/deploy/microservices:validate`
-  - Resource: `deploy/microservices`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/deploy/microservices`
-  - Resource: `deploy/microservices`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/deploy/microservices/{id}`
-  - Resource: `deploy/microservices`
-  - Verb: `get`
-
-- Endpoint: `DELETE /v1/deploy/microservices/{id}`
-  - Resource: `deploy/microservices`
-  - Verb: `delete`
-
-- Endpoint: `POST /v1/deploy/registries:apply`
-  - Resource: `deploy/registries`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/deploy/registries:validate`
-  - Resource: `deploy/registries`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/deploy/registries`
-  - Resource: `deploy/registries`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/deploy/registries/{id}`
-  - Resource: `deploy/registries`
-  - Verb: `get`
-
-- Endpoint: `DELETE /v1/deploy/registries/{id}`
-  - Resource: `deploy/registries`
-  - Verb: `delete`
-
-- Endpoint: `POST /v1/deploy/models:apply`
-  - Resource: `deploy/models`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/deploy/models:validate`
-  - Resource: `deploy/models`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/deploy/knowledge:apply`
-  - Resource: `deploy/knowledge`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/deploy/knowledge:validate`
-  - Resource: `deploy/knowledge`
-  - Verb: `create`
-
-- Endpoint: `POST /v1/deploy/runtimeclasses:apply`
-  - Resource: `deploy/runtimeclasses`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/deploy/runtimeclasses:apply/{operationId}`
-  - Resource: `deploy/runtimeclasses/apply/status`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/deploy/runtimeclasses:validate`
-  - Resource: `deploy/runtimeclasses`
-  - Verb: `create`
-
-- Endpoint: `GET /v1/deploy/runtimeclasses`
-  - Resource: `deploy/runtimeclasses`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/deploy/runtimeclasses/{name}`
-  - Resource: `deploy/runtimeclasses`
-  - Verb: `get`
-
-- Endpoint: `DELETE /v1/deploy/runtimeclasses/{name}`
-  - Resource: `deploy/runtimeclasses`
-  - Verb: `delete`
-
-- Endpoint: `GET /v1/deploy/runtimeclasses:delete/{operationId}`
-  - Resource: `deploy/runtimeclasses/delete/status`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/auth/whoami`
-  - Resource: `auth/whoami`
-  - Verb: `get`
-
-- Endpoint: `GET /v1/auth/tokens`
-  - Resource: `auth/tokens`
-  - Verb: `get`
-
-- Endpoint: `POST /v1/auth/tokens/revoke`
-  - Resource: `auth/tokens`
-  - Verb: `create`
-
+---
+title: EdgeletAPI v1 RBAC resources
+description: The RBAC resource and verb that each EdgeletAPI v1 route needs, how HTTP methods map to verbs, and which tokens bypass the rules.
+audience: developer
+---
+
+# EdgeletAPI v1 RBAC resources
+
+Every EdgeletAPI v1 request is authorised against an RBAC resource and a verb. This page lists them per route, so you can write service account rules that grant exactly what a client needs. The mapping is in `internal/edgeletapi/rbac.go`.
+
+Authorisation is deny by default. A route that isn't mapped is refused.
+
+## How a request is authorised
+
+The HTTP method sets the verb:
+
+| Method | Verb |
+| --- | --- |
+| `GET` | `get` |
+| `POST` | `create` |
+| `PATCH`, `PUT` | `update` |
+| `DELETE` | `delete` |
+
+A few routes set their verb in code instead; the tables below mark them. In rules, `patch` and `put` are accepted as aliases of `update`, and `*` matches every verb.
+
+All resources belong to the API group `edgelet.iofog.org/v1`. A rule under the group `*` also matches.
+
+An EdgeletAPI admin token (`tokenUse` `edgeletapi` and a `sub` that starts with `system:edgeletadmin:`) passes every check. The CLI's local token is one. Any other token needs a rule in its `edgelet.iofog.org` claim, under `rbac.rulesByGroup`, that names the resource and verb. When a route has a resource name, such as a microservice ID, a rule with `resourceNames` must also list that name.
+
+## System
+
+| Route | Resource | Verb |
+| --- | --- | --- |
+| `GET /v1/system/status` | `system/status` | `get` |
+| `GET /v1/system/info` | `system/info` | `get` |
+| `GET /v1/system/version` | `system/version` | `get` |
+| `POST /v1/system/provision` | `system/provision` | `create` |
+| `DELETE /v1/system/provision` | `system/provision` | `delete` |
+| `POST /v1/system/reload` | `system/reload` | `create` |
+| `POST /v1/system/prune` | `system/prune` | `create` |
+| `GET /v1/system/logs` | `system/logs` | `get` |
+| `GET /v1/system/logs:stream` (WebSocket) | `system/logs/stream` | `get` |
+| `GET /v1/system/gps` | `system/gps` | `get` |
+| `POST /v1/system/gps` | `system/gps` | `create` |
+| `GET /v1/system/config` | `system/config` | `get` |
+| `PATCH /v1/system/config` | `system/config` | `update` |
+| `POST /v1/system/controller/cert` | `system/controller/cert` | `update` (set in code) |
+| `POST /v1/system/config/switch` | `system/config/switch` | `update` (set in code) |
+| `GET /v1/system/controller` | `system/controller` | `get` |
+| `GET /v1/system/controlplane` | `system/controlplane` | `get` |
+| `DELETE /v1/system/controlplane` | `system/controlplane` | `delete` |
+| `GET /v1/system/controlplane/manifest` | `system/controlplane` | `get` |
+| `POST /v1/system/controlplane/restart` | `system/controlplane` | `create` (set in code) |
+| `POST /v1/runtime/drain` | `runtime/drain` | `create` |
+
+There is no top-level `edgelet prune` command. Use `edgelet system prune` or `edgelet image prune`.
+
+## Images
+
+| Route | Resource | Verb |
+| --- | --- | --- |
+| `GET /v1/images` | `images` | `get` |
+| `POST /v1/images:pull` | `images/pull` | `create` |
+| `GET /v1/images:pull/{operationId}` | `images/pull/status` | `get` |
+| `POST /v1/images:load` | `images/load` | `create` |
+| `GET /v1/images:load/{operationId}` | `images/load/status` | `get` |
+| `POST /v1/images:prune` | `images/prune` | `create` |
+| `POST /v1/images:remove` | `images/remove` | `create` |
+
+## Models and Knowledge
+
+| Route | Resource | Verb | Resource name |
+| --- | --- | --- | --- |
+| `GET /v1/models` | `models` | `get` | None |
+| `GET /v1/models/{name}` | `models` | `get` | `{name}` |
+| `DELETE /v1/models/{name}` | `models` | `delete` | `{name}` |
+| `POST /v1/models:pull` | `models/pull` | `create` | None |
+| `GET /v1/models:pull/{operationId}` | `models/pull/status` | `get` | None |
+| `POST /v1/models:prune` | `models/prune` | `create` | None |
+| `GET /v1/knowledge` | `knowledge` | `get` | None |
+| `GET /v1/knowledge/{name}` | `knowledge` | `get` | `{name}` |
+| `DELETE /v1/knowledge/{name}` | `knowledge` | `delete` | `{name}` |
+| `POST /v1/knowledge:pull` | `knowledge/pull` | `create` | None |
+| `GET /v1/knowledge:pull/{operationId}` | `knowledge/pull/status` | `get` | None |
+| `POST /v1/knowledge:prune` | `knowledge/prune` | `create` | None |
+
+## Volumes
+
+| Route | Resource | Verb | Resource name |
+| --- | --- | --- | --- |
+| `GET /v1/volumes` | `volumes` | `get` | None |
+| `GET /v1/volumes/shared/{name}` | `volumes` | `get` | `{name}` |
+| `DELETE /v1/volumes/{uuid}` | `volumes` | `delete` | `{uuid}`. Private persistent `VOLUME` only. |
+| `DELETE /v1/volumes/shared/{name}` | `volumes` | `delete` | `{name}`. Shared persistent `VOLUME` only. |
+| `POST /v1/volumes:prune` | `volumes/prune` | `create` | None |
+
+## Microservices
+
+| Route | Resource | Verb | Resource name |
+| --- | --- | --- | --- |
+| `GET /v1/microservices/config` | `microservices/config/self` | `get` | None |
+| `GET /v1/microservices/control` (WebSocket) | `microservices/control/self` | `get` | None |
+| `GET /v1/ms` | `microservices` | `get` | None |
+| `GET /v1/ms/{id}` | `microservices` | `get` | `{id}` |
+| `DELETE /v1/ms/{id}` | `microservices` | `delete` | `{id}` |
+| `POST /v1/ms/{id}/start` | `microservices` | `create` | `{id}` |
+| `POST /v1/ms/{id}/stop` | `microservices` | `create` | `{id}` |
+| `POST /v1/ms/{id}/restart` | `microservices` | `create` | `{id}` |
+| `POST /v1/ms/{id}/kill` | `microservices` | `create` | `{id}` |
+| `GET /v1/ms/{id}/logs` | `microservices` | `get` | `{id}` |
+| `GET /v1/ms/{id}/logs:stream` (WebSocket) | `microservices` | `get` | `{id}` |
+| `POST /v1/ms/{id}/exec/sessions` | `microservices` | `create` | `{id}` |
+| `GET /v1/ms/{id}/exec/sessions/{sessionId}` | `microservices` | `get` | `{id}` |
+| `DELETE /v1/ms/{id}/exec/sessions/{sessionId}` | `microservices` | `delete` | `{id}` |
+| `GET /v1/ms/{id}/exec/sessions/{sessionId}:attach` (WebSocket) | `microservices` | `get` | `{id}` |
+
+For `/v1/microservices/config` and `/v1/microservices/control`, the server takes the caller's microservice UUID from the JWT claim `iofog.org.microservice.uuid`. A microservice can only read its own configuration and control channel.
+
+## Deploy
+
+| Route | Resource | Verb | Resource name |
+| --- | --- | --- | --- |
+| `POST /v1/deploy/microservices:apply` | `deploy/microservices` | `create` | None |
+| `GET /v1/deploy/microservices:apply/{operationId}` | `deploy/microservices/apply/status` | `get` | None |
+| `POST /v1/deploy/microservices:validate` | `deploy/microservices` | `create` | None |
+| `GET /v1/deploy/microservices` | `deploy/microservices` | `get` | None |
+| `GET /v1/deploy/microservices/{id}` | `deploy/microservices` | `get` | `{id}` |
+| `DELETE /v1/deploy/microservices/{id}` | `deploy/microservices` | `delete` | `{id}` |
+| `POST /v1/deploy/registries:apply` | `deploy/registries` | `create` | None |
+| `POST /v1/deploy/registries:validate` | `deploy/registries` | `create` | None |
+| `GET /v1/deploy/registries` | `deploy/registries` | `get` | None |
+| `GET /v1/deploy/registries/{id}` | `deploy/registries` | `get` | `{id}` |
+| `DELETE /v1/deploy/registries/{id}` | `deploy/registries` | `delete` | `{id}` |
+| `POST /v1/deploy/models:apply` | `deploy/models` | `create` | None |
+| `POST /v1/deploy/models:validate` | `deploy/models` | `create` | None |
+| `POST /v1/deploy/knowledge:apply` | `deploy/knowledge` | `create` | None |
+| `POST /v1/deploy/knowledge:validate` | `deploy/knowledge` | `create` | None |
+| `POST /v1/deploy/runtimeclasses:apply` | `deploy/runtimeclasses` | `create` | None |
+| `GET /v1/deploy/runtimeclasses:apply/{operationId}` | `deploy/runtimeclasses` | `get` | None |
+| `POST /v1/deploy/runtimeclasses:validate` | `deploy/runtimeclasses` | `create` | None |
+| `GET /v1/deploy/runtimeclasses` | `deploy/runtimeclasses` | `get` | None |
+| `GET /v1/deploy/runtimeclasses/{name}` | `deploy/runtimeclasses` | `get` | `{name}` |
+| `DELETE /v1/deploy/runtimeclasses/{name}` | `deploy/runtimeclasses` | `delete` | `{name}` |
+| `GET /v1/deploy/runtimeclasses:delete/{operationId}` | `deploy/runtimeclasses` | `get` | None |
+| `POST /v1/deploy/controlplane:apply` | `deploy/controlplane` | `create` | None |
+| `GET /v1/deploy/controlplane:apply/{operationId}` | `deploy/controlplane/apply/status` | `get` | None |
+| `POST /v1/deploy/controlplane:validate` | `deploy/controlplane` | `create` | None |
+
+## Auth
+
+| Route | Resource | Verb |
+| --- | --- | --- |
+| `GET /v1/auth/whoami` | `auth/whoami` | `get` |
+| `GET /v1/auth/tokens` | `auth/tokens` | `get` |
+| `POST /v1/auth/tokens/revoke` | `auth/tokens` | `create` |
+
+## Related pages
+
+- [EdgeletAPI v1 guide](edgelet-api-v1.md): transport, tokens and errors
+- [EdgeletAPI v1 OpenAPI specification](edgelet-api-v1-openapi.yaml)
+- [Service account module](modules/serviceaccount.md): how microservice tokens get their rules

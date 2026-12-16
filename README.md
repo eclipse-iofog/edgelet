@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci.yml/badge.svg)](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/eclipse-iofog/edgelet?include_prereleases)](https://github.com/eclipse-iofog/edgelet/releases)
-[![Go](https://img.shields.io/badge/Go-1.26.11-blue.svg)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27.5-blue.svg)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-EPL--2.0-blue.svg)](LICENSE)
 [![Binary size](https://img.shields.io/badge/linux%20thin-~35%20MiB-informational)](https://github.com/eclipse-iofog/edgelet/releases)
 [![govulncheck](https://github.com/eclipse-iofog/edgelet/actions/workflows/govulncheck.yml/badge.svg)](https://github.com/eclipse-iofog/edgelet/actions/workflows/govulncheck.yml)
@@ -87,11 +87,11 @@ CLI reference: [docs/cli/README.md](docs/cli/README.md) · [output schemas](docs
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Go | **1.26.11+** | See `go.mod` |
+| Go | **1.27.5+** | See `go.mod` |
 | Make | any | GNU Make |
-| Docker | 26.10+ | Required for macOS release builds and embed CI |
-| Docker / Podman | 26.10+ | When `containerEngine` is `docker` or `podman` |
-| golangci-lint | v2.12.2 | Auto-installed by `make lint` |
+| Docker | 26.1+ | Required for macOS release builds and embed CI |
+| Docker / Podman | Docker 27.3+, Podman 3.0+ | When `containerEngine` is `docker` or `podman`. Edgelet uses Docker API 1.47. |
+| golangci-lint | v2.16.0 | Auto-installed by `make lint` |
 
 On **Linux** native embed builds, install cross-compilers:
 

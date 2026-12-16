@@ -1,25 +1,26 @@
-# EdgeletAPI v1
+---
+title: EdgeletAPI v1 guide
+description: "How to call the EdgeletAPI on a node: transports, tokens, errors, route groups, WebSocket channels and the stability rules of v1."
+audience: developer
+---
 
-The **EdgeletAPI** is the on-device operator API exposed by the Edgelet daemon. The `edgelet` CLI is a thin transport client over this API and must not implement daemon runtime logic.
+# EdgeletAPI v1 guide
 
-> **Not the Controller API.** Remote Pot/Controller REST remains at `/api/v3/...` on the controller URL. EdgeletAPI is localhost-only administration under `/v1/...`.
+The EdgeletAPI is the API that the Edgelet daemon serves on the node. The `edgelet` CLI is a client of this API and holds no runtime logic of its own. This guide covers transports, authentication, errors and how each route group behaves. It is for developers who script against a node and for operators who debug the CLI.
+
+> **Note:** The EdgeletAPI isn't the Controller API. The Controller's REST API stays at `/api/v3/` on the Controller's URL. The EdgeletAPI is local administration under `/v1/`.
 
 ## Related documents
 
 | Document | Role |
 |----------|------|
-| [edgelet-api-v1-openapi.yaml](edgelet-api-v1-openapi.yaml) | OpenAPI 3.1 baseline — request/response schemas and route inventory |
-| [edgelet-api-v1-rbac-resources.md](edgelet-api-v1-rbac-resources.md) | Endpoint → RBAC resource/verb mapping (deny-by-default) |
-| [../cli/README.md](../cli/README.md) | CLI command reference |
-| [../cli/output-schemas.md](../cli/output-schemas.md) | JSON/YAML output shapes for `-o json` |
-| [models.md](models.md) | Model artifact lifecycle |
-| [knowledge.md](knowledge.md) | Knowledge artifact lifecycle |
-| [CONTROLLER-HANDOFF-MODELS.md](CONTROLLER-HANDOFF-MODELS.md) | Controller JSON contract (status, RuntimeClass, catalog, prune) |
-| [CONTROLLER-HANDOFF-KNOWLEDGE.md](CONTROLLER-HANDOFF-KNOWLEDGE.md) | Controller Knowledge JSON (`GET knowledge`, catalog, status, prune) |
-| [CONTROLLER-HANDOFF-VOLUMES.md](CONTROLLER-HANDOFF-VOLUMES.md) | Controller `volumeMappings[].scope` (`private` \| `shared`) |
-| [volumes.md](volumes.md) | Persistent VOLUME retain/reclaim |
-
----
+| [EdgeletAPI v1 OpenAPI specification](edgelet-api-v1-openapi.yaml) | OpenAPI 3.1 baseline: request/response schemas and route inventory |
+| [EdgeletAPI v1 RBAC resources](edgelet-api-v1-rbac-resources.md) | Endpoint → RBAC resource/verb mapping (deny-by-default) |
+| [CLI overview](../cli/README.md) | CLI command reference |
+| [CLI output shapes](../cli/output-schemas.md) | JSON/YAML output shapes for `-o json` |
+| [Edgelet model artifacts](models.md) | Model artifact lifecycle |
+| [Edgelet Knowledge artifacts](knowledge.md) | Knowledge artifact lifecycle |
+| [Edgelet volumes](volumes.md) | Persistent VOLUME retain/reclaim |
 
 ## Base URL and transport
 
@@ -43,8 +44,6 @@ These routes skip JWT auth (for orchestrators and monitoring):
 | `GET /health/ready` | Readiness (daemon modules up) |
 | `GET /metrics` | Prometheus metrics |
 
----
-
 ## Authentication
 
 Send the bearer token from `/etc/edgelet/edgelet-api`:
@@ -60,9 +59,9 @@ curl -sk --cacert /etc/edgelet/edgeletapi-ca.crt \
 
 | Agent state | Token policy |
 |-------------|--------------|
-| **Unprovisioned (bootstrap)** | Unsigned bootstrap JWT accepted on all EdgeletAPI routes |
-| **Provisioned** | Unsigned JWT rejected globally; signed Ed25519 JWT required |
-| **Deprovisioned** | Reverts to bootstrap mode |
+| Unprovisioned (bootstrap) | Unsigned bootstrap JWT accepted on all EdgeletAPI routes |
+| Provisioned | Unsigned JWT rejected globally; signed Ed25519 JWT required |
+| Deprovisioned | Reverts to bootstrap mode |
 
 CLI admin tokens use:
 
@@ -80,11 +79,9 @@ RBAC rules are evaluated from JWT claims:
 - Rules under `edgelet.iofog.org/v1` and `edgelet.datasance.com/v1` are normalized to the `edgelet.iofog.org` group key.
 - Other API groups are passed through under their own group keys.
 
----
-
 ## Authorization (RBAC)
 
-Authorization is **deny-by-default**. Every `/v1/...` route must appear in [edgelet-api-v1-rbac-resources.md](edgelet-api-v1-rbac-resources.md); unmapped routes return `403 FORBIDDEN`.
+Authorization is deny-by-default. Every `/v1/...` route must appear in [EdgeletAPI v1 RBAC resources](edgelet-api-v1-rbac-resources.md); unmapped routes return `403 FORBIDDEN`.
 
 ### HTTP method → verb
 
@@ -99,12 +96,10 @@ The evaluator accepts `patch`/`put` as aliases for `update`.
 
 ### Scope examples
 
-- Local admin token: broad rules such as `system:localadmin:*`
-- Service account token: explicit resource + verb, e.g. `microservices` + `get` with optional resource name
+- EdgeletAPI admin token (`tokenUse: edgeletapi`, `sub` starting with `system:edgeletadmin:`): passes every RBAC check. The CLI's local token is one.
+- Service account token: explicit resource + verb, for example `microservices` + `get` with optional resource name
 
 Microservice self routes (`/v1/microservices/config`, `/v1/microservices/control`) bind identity from the JWT claim `iofog.org.microservice.uuid`; the server resolves the caller UUID and rejects mismatches.
-
----
 
 ## Response envelope
 
@@ -134,9 +129,7 @@ The `details` object is optional and appears on validation failures and RuntimeC
 
 ### Async operations
 
-Long-running applies (ControlPlane, RuntimeClass, some image pulls) may return **HTTP 202** with an `operationId`. Poll status endpoints documented in OpenAPI (for example `GET /v1/deploy/controlplane:apply/{operationId}`). Terminal failure on a known operation still returns HTTP 200 with `success=true` and `data.status=failed` plus nested `data.error`.
-
----
+Long-running applies (ControlPlane, RuntimeClass, some image pulls) may return HTTP 202 with an `operationId`. Poll status endpoints documented in OpenAPI (for example `GET /v1/deploy/controlplane:apply/{operationId}`). Terminal failure on a known operation still returns HTTP 200 with `success=true` and `data.status=failed` plus nested `data.error`.
 
 ## Error taxonomy
 
@@ -148,7 +141,7 @@ Stable error codes for API and CLI consumers:
 | `UNAUTHORIZED` | Missing or invalid authentication token |
 | `FORBIDDEN` | Authenticated but RBAC denied |
 | `NOT_FOUND` | Requested resource does not exist |
-| `CONFLICT` | State conflict prevents the operation (e.g. apply already in progress) |
+| `CONFLICT` | State conflict prevents the operation (for example apply already in progress) |
 | `NOT_IMPLEMENTED` | Endpoint or operation not implemented |
 | `METHOD_NOT_ALLOWED` | HTTP method not supported for route |
 | `EXEC_START_TIMEOUT` | Local exec session shell did not start within 15s (HTTP 504) |
@@ -165,58 +158,56 @@ Stable error codes for API and CLI consumers:
 | `NOT_IMPLEMENTED` | 6 |
 | All others | 1 |
 
-Daemon unreachable (connection failure) uses exit code **10** (not an API error code).
+Daemon unreachable (connection failure) uses exit code 10 (not an API error code).
 
 ### RuntimeClass-specific errors
 
-When RuntimeClass endpoints are called outside supported mode (`full` build flavor + `containerEngine=edgelet`):
+When a RuntimeClass endpoint is called on a node that doesn't support RuntimeClasses (see [RuntimeClass gating](#runtimeclass-gating)):
 
 - HTTP `400`
 - code: `INVALID_ARGUMENT`
-- message: `runtimeclass is supported only when containerEngine=edgelet on full flavor builds`
+- message: `runtimeclass is supported only when containerEngine=edgelet`
 
-**Reserved runtime delete** (e.g. `crun`):
+Reserved runtime delete (for example `crun`):
 
 - HTTP `400`, code `INVALID_ARGUMENT`
 - message: `runtimeclass delete is not allowed for reserved runtime name: <name>`
 - `details.runtimeClassName` set
 
-**Runtime class in use**:
+Runtime class in use:
 
 - HTTP `400`, code `INVALID_ARGUMENT`
 - message includes blocking microservice UUID and runtime name
 - `details`: `runtimeClassName`, `runtimeNames`, `blockingMicroserviceUuids`
 
-**RuntimeClass operation polling** (`GET .../runtimeclasses:apply/{operationId}`, `GET .../runtimeclasses:delete/{operationId}`):
+RuntimeClass operation polling (`GET .../runtimeclasses:apply/{operationId}`, `GET .../runtimeclasses:delete/{operationId}`):
 
 - Known operation: HTTP 200, `success=true`; terminal failure uses `data.status=failed` with nested error
 - Unknown operation ID: HTTP 404, code `NOT_FOUND`
-
----
 
 ## Route groups
 
 ### `/v1/system/*`
 
-Daemon administration: status, info, version, provision/deprovision, config get/patch/switch, reload, stop, prune, GPS, controller certificate upload, controller connection status, ControlPlane get/restart/delete, daemon logs (HTTP and `:stream` WebSocket). Config field catalog: [config.md](config.md).
+Daemon administration: status, info, version, provision/deprovision, config get/patch/switch, reload, stop, prune, GPS, controller certificate upload, controller connection status, ControlPlane get/restart/delete, daemon logs (HTTP and `:stream` WebSocket). Config field catalog: [Edgelet configuration reference](config.md).
 
 Notable behaviors:
 
-- `GET /v1/system/status` — daemon status object. Existing scalars stay strings. `runtimeClasses` is applied classes `{ name, handler, source }`; `availableCdiDevices` is fully-qualified CDI names (empty on docker/podman/desktop).
-- `POST /v1/system/reload` — SIGHUP-style config reload; rejected changes do not mutate on-disk config
-- `POST /v1/system/provision` / `DELETE /v1/system/provision` — agent lifecycle; affects JWT mode
-- `GET /v1/system/controlplane` — local Datasance Controller deployment status (see [control-plane.md](control-plane.md))
-- `POST /v1/system/controlplane/restart` — bounce the controller container; optional `?pull=true`; allowed when provisioned (see [control-plane.md](control-plane.md#restart))
+- `GET /v1/system/status`: daemon status object. Existing scalars stay strings. `runtimeClasses` is applied classes `{ name, handler, source }`; `availableCdiDevices` is fully-qualified CDI names (empty on docker/podman/desktop).
+- `POST /v1/system/reload`: SIGHUP-style config reload; rejected changes do not mutate on-disk config
+- `POST /v1/system/provision` / `DELETE /v1/system/provision`: agent lifecycle; affects JWT mode
+- `GET /v1/system/controlplane`: status of the local Controller deployment (see [Run a Controller on an Edgelet node](control-plane.md))
+- `POST /v1/system/controlplane/restart`: bounce the controller container; optional `?pull=true`; allowed when provisioned (see [Run a Controller on an Edgelet node](control-plane.md#restart-the-controller))
 
 ### `/v1/ms/*`
 
 Runtime view and lifecycle for workloads (managed, local, and control-plane sources):
 
-- `GET /v1/ms` — list microservices; **`source` query only**: `managed`, `local`, `controlplane`, or `all` (default). Pagination filters (`cursor`, `limit`, `application`, `name`, `state`) are not implemented.
-- `GET /v1/ms/{id}` — inspect (UUID or `namespace.name`). Includes catalog `models` and `knowledge` (`bindPath`, `permissions`, `items[].name`) when bound, `podId` when known (edgelet = pause/sandbox; docker/podman = `containerId`), `statusText` when the start gate is waiting for download or a bound model or Knowledge Failed, and crash fields when set: `errorMessage` (current; kept until 30s continuous RUNNING), `lastError` / `lastErrorAt` (last crash; not cleared on recovery; omitted when empty), `restartCount` (omitted when 0), `imagePullStatus` (`failed` when the desired image could not be downloaded; omitted otherwise). Docker/Podman crash text looks like `exitCode=N oomKilled=…`; the embedded engine keeps `CRI reason=…`.
+- `GET /v1/ms`: list microservices; `source` query only: `managed`, `local`, `controlplane`, or `all` (default). Pagination filters (`cursor`, `limit`, `application`, `name`, `state`) are not implemented.
+- `GET /v1/ms/{id}`: inspect (UUID or `namespace.name`). Includes catalog `models` and `knowledge` (`bindPath`, `permissions`, `items[].name`) when bound, `podId` when known (edgelet = pause/sandbox; docker/podman = `containerId`), `statusText` when the start gate is waiting for download or a bound model or Knowledge Failed, and crash fields when set: `errorMessage` (current; kept until 30s continuous RUNNING), `lastError` / `lastErrorAt` (last crash; not cleared on recovery; omitted when empty), `restartCount` (omitted when 0), `imagePullStatus` (`failed` when the desired image could not be downloaded; omitted otherwise). Docker/Podman crash text looks like `exitCode=N oomKilled=…`; the embedded engine keeps `CRI reason=…`.
 - Lifecycle: `start`, `stop`, `restart`, `kill`
 - Logs: `GET .../logs` (HTTP); `GET .../logs:stream` (WebSocket follow)
-- Exec: session create/get/delete; `GET .../exec/sessions/{sessionId}:attach` (interactive WebSocket). See [exec-sessions.md](exec-sessions.md) for multi-session behavior, the 15s start wait, and `EXEC_START_TIMEOUT`.
+- Exec: session create/get/delete; `GET .../exec/sessions/{sessionId}:attach` (interactive WebSocket). See [Edgelet exec sessions](exec-sessions.md) for multi-session behavior, the 15s start wait, and `EXEC_START_TIMEOUT`.
 
 ### `/v1/deploy/*`
 
@@ -231,7 +222,7 @@ Manifest-driven local persistence and apply:
 | RuntimeClass | `POST .../runtimeclasses:apply` | `...:validate` | `GET/DELETE .../runtimeclasses/{name}` |
 | ControlPlane | `POST .../controlplane:apply` (async) | `...:validate` | status via `/v1/system/controlplane` |
 
-Manifest YAML uses `apiVersion: edgelet.iofog.org/v1`. See [manifest-reference.md](manifest-reference.md).
+Manifest YAML uses `apiVersion: edgelet.iofog.org/v1`. See [Edgelet manifest reference](manifest-reference.md).
 
 #### Deploy apply semantics
 
@@ -240,7 +231,7 @@ Apply uses `multipart/form-data`:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `manifest` | yes | YAML manifest body |
-| `dryRun` | no | Validate only — HTTP 200, no persistence |
+| `dryRun` | no | Validate only: HTTP 200, no persistence |
 | `async` | no | HTTP 202 with `operationId` for background apply |
 
 Poll: `GET /v1/deploy/{kind}:apply/{operationId}` (and RuntimeClass delete status route).
@@ -261,47 +252,47 @@ Engine image operations: list, pull (with async status poll), load, prune, remov
 
 ### `/v1/models/*`
 
-Model artifact operations (not container images). Operator guide: [models.md](models.md).
+Model artifact operations (not container images). Operator guide: [Edgelet model artifacts](models.md).
 
 | Route | Purpose |
 |-------|---------|
 | `GET /v1/models` | List deployed models (`source` is `local` or `managed`) |
 | `GET /v1/models/{name}` | Inspect (`source`; managed rows also include `uuid` and `bindRefCount`) |
-| `POST /v1/models:pull` | Start async pull — HTTP 202. Body `{"name"}` retries an existing row; optional `repo`, `revision`, `registryId`, `files`, `format` upsert then pull |
+| `POST /v1/models:pull` | Start async pull: HTTP 202. Body `{"name"}` retries an existing row; optional `repo`, `revision`, `registryId`, `files`, `format` upsert then pull |
 | `GET /v1/models:pull/{operationId}` | Pull progress / terminal status |
-| `POST /v1/models:prune` | Dangling prune (`?mode=dangling`) — unused local models (managed names kept) |
+| `POST /v1/models:prune` | Dangling prune (`?mode=dangling`): unused local models (managed names kept) |
 | `DELETE /v1/models/{name}` | Remove row and on-disk artifacts |
 
 Local Model apply is refused while `watchdogEnabled` is on.
 
 ### `/v1/knowledge*`
 
-Knowledge artifact operations (not container images, not Models). Mass noun — **`/v1/knowledges` is not registered**. Operator guide: [knowledge.md](knowledge.md).
+Knowledge artifact operations (not container images, not Models). Mass noun: `/v1/knowledges` is not registered. Operator guide: [Edgelet Knowledge artifacts](knowledge.md).
 
 | Route | Purpose |
 |-------|---------|
 | `GET /v1/knowledge` | List deployed Knowledge (`source` is `local` or `managed`) |
 | `GET /v1/knowledge/{name}` | Inspect (`source`; managed rows also include `uuid` and `bindRefCount`) |
-| `POST /v1/knowledge:pull` | Start async pull — HTTP 202. Body `{"name"}` retries an existing row; optional `repo`, `revision`, `registryId`, `files`, `format` upsert then pull |
+| `POST /v1/knowledge:pull` | Start async pull: HTTP 202. Body `{"name"}` retries an existing row; optional `repo`, `revision`, `registryId`, `files`, `format` upsert then pull |
 | `GET /v1/knowledge:pull/{operationId}` | Pull progress / terminal status |
-| `POST /v1/knowledge:prune` | Dangling prune (`?mode=dangling`) — unused local Knowledge (managed names kept) |
+| `POST /v1/knowledge:prune` | Dangling prune (`?mode=dangling`): unused local Knowledge (managed names kept) |
 | `DELETE /v1/knowledge/{name}` | Remove row and on-disk artifacts |
 
 Local Knowledge apply is refused while `watchdogEnabled` is on.
 
 ### `/v1/volumes*`
 
-Persistent `VOLUME` claims (not BIND host paths, not secret/configmap staging). Admin RBAC: `volumes` / `volumes/prune`. Operator guide: [volumes.md](volumes.md).
+Persistent `VOLUME` claims (not BIND host paths, not secret/configmap staging). Admin RBAC: `volumes` / `volumes/prune`. Operator guide: [Edgelet volumes](volumes.md).
 
 | Route | Purpose |
 |-------|---------|
 | `GET /v1/volumes` | List claims. Private rows set `uuid`; shared rows set `uuid` null and list `consumers` (local and/or controller UUIDs) |
 | `GET /v1/volumes/shared/{name}` | Inspect one shared claim |
-| `DELETE /v1/volumes/{uuid}` | Destroy **private** data. Optional `?name=` and `?force=`. Does not delete `volumes/shared/` |
-| `DELETE /v1/volumes/shared/{name}` | Destroy a **shared** claim. Remaining consumers or a mounted path → 409 |
+| `DELETE /v1/volumes/{uuid}` | Destroy private data. Optional `?name=` and `?force=`. Does not delete `volumes/shared/` |
+| `DELETE /v1/volumes/shared/{name}` | Destroy a shared claim. Remaining consumers or a mounted path → 409 |
 | `POST /v1/volumes:prune` | Dry-run by default. Destroy requires `yes: true`. 24h grace unless `force`. Control-plane volumes are never pruned |
 
-`DELETE /v1/system/provision?purgeVolumes=true` destroys **workload** persistent volumes only (shared only if no remaining consumers). Control-plane volumes stay.
+`DELETE /v1/system/provision?purgeVolumes=true` destroys workload persistent volumes only (shared only if no remaining consumers). Control-plane volumes stay.
 
 ### Microservice self routes
 
@@ -311,8 +302,6 @@ Persistent `VOLUME` claims (not BIND host paths, not secret/configmap staging). 
 | `GET /v1/microservices/control` | WebSocket | Control/message channel for calling microservice |
 
 Both require a JWT with `iofog.org.microservice.uuid` matching a running workload.
-
----
 
 ## WebSockets
 
@@ -330,37 +319,33 @@ Server → client binary opcodes on the control channel:
 | Opcode | Meaning | Client action |
 |--------|---------|---------------|
 | `0x9` | Ping | Respond with pong |
-| `0xA` | Pong | — |
-| `0xB` | ACK | — |
+| `0xA` | Pong | None |
+| `0xB` | ACK | None |
 | `0xC` | Config changed | `GET /v1/microservices/config` |
 | `0xF` | Resource limits changed | Re-read agent limits / adjust behavior |
 
 Exact message framing is defined in OpenAPI operation descriptions.
 
----
-
 ## RuntimeClass gating
 
 RuntimeClass endpoints under `/v1/deploy/runtimeclasses*` require:
 
-1. **Full** build flavor (embedded engine bundle present)
-2. `containerEngine=edgelet` in active config
+1. A Linux build, which carries the embedded engine bundle.
+2. `containerEngine=edgelet` in the active configuration.
 
-Other combinations return HTTP 400 with `INVALID_ARGUMENT` (see error taxonomy above). Operator guide: [container-engine.md](container-engine.md).
-
----
+Other combinations return HTTP 400 with `INVALID_ARGUMENT` (see error taxonomy above). Operator guide: [Edgelet container engines](container-engine.md).
 
 ## Contract stability
 
-EdgeletAPI in this repository is **v1-only**. The canonical contract is [edgelet-api-v1-openapi.yaml](edgelet-api-v1-openapi.yaml).
+EdgeletAPI in this repository is v1-only. The canonical contract is [EdgeletAPI v1 OpenAPI specification](edgelet-api-v1-openapi.yaml).
 
 ### Locked decisions
 
 1. Route namespace `/v1/...` (no v2 fallback routes)
 2. Dual transport: Unix socket `/run/edgelet/edgelet.sock` and HTTPS/WSS on port 54321
 3. Bootstrap vs provisioned JWT policy (see Authentication)
-4. RuntimeClass surface is part of v1 with full+edgelet gating
-5. CLI remains a thin client — no daemon logic in `cmd/edgelet` beyond transport
+4. RuntimeClass routes are part of v1, available on Linux with `containerEngine=edgelet`
+5. CLI remains a thin client: no daemon logic in `cmd/edgelet` beyond transport
 
 ### Breaking changes
 
@@ -373,8 +358,6 @@ The following require an explicit contract amendment before merge:
 
 Non-breaking additions (new optional fields, new routes with RBAC entries) should still update OpenAPI, RBAC mapping, and this document together.
 
----
-
 ## Implementation map
 
 | Layer | Package | Role |
@@ -385,4 +368,4 @@ Non-breaking additions (new optional fields, new routes with RBAC entries) shoul
 | Domain | `internal/runtimeapi` | Facade to processmanager, fieldagent, store |
 | Auth | `internal/auth` | JWT validation, PKI, token file |
 
-Runtime module details: [modules/edgeletapi.md](modules/edgeletapi.md).
+Runtime module details: [EdgeletAPI module](modules/edgeletapi.md).

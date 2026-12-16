@@ -5,6 +5,28 @@ All notable changes to Edgelet are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Windows Controller CA:** a `controllerCert` set to a Windows path (`C:\...`, `C:/...`, `.\...` or `\\server\share\...`) is read as a file. Before, Edgelet parsed it as base64 or PEM, found no certificate and ignored the CA, and it skipped fetching the CA from the Controller. When `config.yaml` doesn't set `controllerCert`, the default on Windows is now `%ProgramData%\Edgelet\config\cert.crt`, next to `config.yaml`, instead of the Linux path `/etc/edgelet/cert.crt`. Linux and macOS are unchanged.
+- **Edgelet API reference:** the OpenAPI spec now describes `POST /v1/runtime/drain`.
+- **Docs:** the Docker minimum for `containerEngine: docker` is Docker 27.3, the first release with Docker API 1.47, which Edgelet uses. The docs gave 26.10, a version that does not exist.
+
+### Changed
+
+- **SBOM tooling:** `licensegen` is now a thin program on the shared license-gen v1.0.0 library (`github.com/Datasance/license-gen`). It keeps its own collectors for the embedded runtime components and the `-release` mode. `SBOM.md` and `LICENSE-3RD-PARTY.md` are unchanged. In `sbom.cdx.json` and `sbom.spdx.json` only the tool name and version and the document IDs change.
+- **Model and Knowledge pull:** an OCI blob is fingerprinted while it is saved, instead of being read again from disk afterward. A raw file is cloned into `content/` when the disk supports that, and copied when it does not. Compressed tar layers unpack with a faster gzip reader.
+- **macOS builds:** the darwin binaries need macOS 13 or later, the minimum for Go 1.27.
+- **Build tooling:** golangci-lint is pinned to **v2.16.0** and govulncheck to **v1.11.0**, the releases that work with Go 1.27 modules.
+
+### Security
+
+- **Go toolchain:** Edgelet, edgelet-kube and the SBOM generator build with **Go 1.27.5**. CI, release, CodeQL, govulncheck and the Linux Docker gates use the same version. This clears [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039) and [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), and the standard-library part of [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052). Their `golang.org/x/net` part still needs a module update. Regenerated `SBOM.md`, `LICENSE-3RD-PARTY.md`, `sbom.cdx.json` and `sbom.spdx.json`.
+- **Go dependencies:** Edgelet and edgelet-kube use `golang.org/x/net` **v0.64.0**, which fixes the `golang.org/x/net` part of [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052). The update also moves `golang.org/x/crypto` to **v0.60.0**, `golang.org/x/sys` to **v0.50.0**, `golang.org/x/term` to **v0.48.0**, `golang.org/x/text` to **v0.44.0** and `golang.org/x/sync` to **v0.25.0**. `go.mod` no longer lists `github.com/xeipuuv/gojsonschema` as a direct requirement; edgelet code does not import it. No edgelet API changes. Regenerated the SBOM files.
+- **edgelet-kube:** the indirect `github.com/google/cel-go` dependency is at **v0.30.0**, which fixes [GO-2026-6094](https://pkg.go.dev/vuln/GO-2026-6094) (GHSA-gcjh-h69q-9w9g). `make vulncheck-kube` and the edgelet-kube CI now run govulncheck on the kube module. [GO-2025-3521](https://pkg.go.dev/vuln/GO-2025-3521) and [GO-2025-3547](https://pkg.go.dev/vuln/GO-2025-3547) in `k8s.io/kubernetes` have no fixed version and are listed as exceptions in `SECURITY.md`.
+- **Container images:** the `golang` builder in `Dockerfile` and `build/Dockerfile.embedded` is pinned to the current `1.27.5-trixie` index digest. The `alpine:3.22` and `alpine:3.24` pins were already at their tags' current digests and are unchanged.
+
 ## [v1.1.4]
 
 ### Fixed

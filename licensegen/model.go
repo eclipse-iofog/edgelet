@@ -1,60 +1,34 @@
 package main
 
-import "strings"
+import "github.com/Datasance/license-gen/sbom"
 
-const (
-	scopeRequired = "required"
-	scopeOptional = "optional"
-	scopeExcluded = "excluded"
-
-	relDepends  = "depends"
-	relContains = "contains"
-	relTest     = "test"
-	relExcluded = "excluded"
+type (
+	Component = sbom.Component
+	Hash      = sbom.Hash
+	Prop      = sbom.Prop
 )
 
-// Component is one SBOM entry. Ref is the CycloneDX bom-ref and must be unique.
-type Component struct {
-	Ref         string
-	Type        string
-	Name        string
-	Version     string
-	PURL        string
-	Scope       string
-	License     string
-	LicenseText string
-	Closures    []string
-	Hashes      []Hash
-	Props       []Prop
-	Note        string
-	Relation    string
-	ContainedBy string
-}
+const (
+	scopeRequired = sbom.ScopeRequired
+	scopeOptional = sbom.ScopeOptional
+	scopeExcluded = sbom.ScopeExcluded
 
-type Hash struct {
-	Alg     string
-	Content string
-}
+	relDepends  = sbom.RelDepends
+	relContains = sbom.RelContains
+	relTest     = sbom.RelTest
+	relExcluded = sbom.RelExcluded
 
-type Prop struct {
-	Name  string
-	Value string
-}
+	propPrefix = "edgelet:"
+)
 
-func (c Component) spdxID() string {
-	var b strings.Builder
-	b.WriteString("SPDXRef-")
-	for _, r := range c.Ref {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-	}
-	return b.String()
-}
+func prop(name, value string) Prop { return sbom.P(name, value) }
 
-func prop(name, value string) Prop {
-	return Prop{Name: name, Value: value}
-}
+func sortComponents(comps []Component) { sbom.Sort(comps) }
+
+func detectLicense(text string) string { return sbom.DetectLicense(text) }
+
+func readLicenseText(dir string) (string, error) { return sbom.ReadLicenseText(dir) }
+
+func normalizeNewlines(s string) string { return sbom.NormalizeNewlines(s) }
+
+func uniqueStrings(in []string) []string { return sbom.UniqueStrings(in) }

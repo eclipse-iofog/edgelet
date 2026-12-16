@@ -1,8 +1,14 @@
-# Network Manager
+---
+title: Network module
+description: How Edgelet's network manager detects the host IP and primary interface at start and refreshes them while the daemon runs.
+audience: contributor
+---
 
-The network interface manager detects the **host IP and primary interface** used for agent identity and networking features. It runs an initial detection at start and refreshes periodically.
+# Network module
 
-**Code:** `internal/network/`
+The network interface manager detects the host IP and primary interface used for agent identity and networking features. It runs an initial detection at start and refreshes periodically.
+
+Code: `internal/network/`
 
 ## Purpose
 
@@ -19,7 +25,7 @@ The network interface manager detects the **host IP and primary interface** used
 
 | Used by | Reason |
 |---------|--------|
-| `supervisor` | Started before Field Agent |
+| `supervisor` | Started before Controller client |
 | `dnsresolver` | `GatewayIPForScope()` for listener bind addresses |
 | `processmanager` | Network setup for workloads |
 | `runtimeapi` | Status/info enrichment |
@@ -28,11 +34,11 @@ The network interface manager detects the **host IP and primary interface** used
 
 ### Start
 
-1. **Sync tier** — up to **5** `UpdateNetworkInterface()` attempts with **200ms** spacing (≤~3s blocking)
+1. Sync tier: up to 5 `UpdateNetworkInterface()` attempts with 200ms spacing (≤~3s blocking)
 2. On IP found: start periodic refresh goroutine; return nil
-3. On sync failure: log WARN, leave empty IP, **return nil** (degraded continue — supervisor and Field Agent proceed)
-4. **Async recovery** — when sync tier leaves IP empty, a background goroutine runs up to **10** more attempts (15 total) with exponential backoff (30s base, double each loop, 8 min cap)
-5. **Periodic refresh** — **60s** while IP empty; **30 min** when IP is set; errors are logged and the same goroutine continues (no respawn)
+3. On sync failure: log WARN, leave empty IP, return nil (degraded continue. Supervisor and Controller client proceed)
+4. Async recovery: when sync tier leaves IP empty, a background goroutine runs up to 10 more attempts (15 total) with exponential backoff (30s base, double each loop, 8 min cap)
+5. Periodic refresh: 60s while IP empty; 30 min when IP is set; errors are logged and the same goroutine continues (no respawn)
 
 ### Stop
 
@@ -74,4 +80,4 @@ No dedicated EdgeletAPI routes; IP/interface appear in system status/info payloa
 |------|------|
 | `manager.go` | Detection, periodic update, gateway helpers |
 
-Related: [dnsresolver.md](dnsresolver.md), [statusreporter.md](statusreporter.md).
+Related: [DNS resolver module](dnsresolver.md), [Status reporter module](statusreporter.md).

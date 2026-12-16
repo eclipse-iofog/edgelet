@@ -1,4 +1,4 @@
-.PHONY: build build-cli build-daemon build-daemon-embedded build-edgelet build-edgelet-linux build-edgelet-local deps test test-linux test-linux-race test-linux-race-arm64 test-linux-race-amd64 test-race lint lint-fix clean docker-build install install-dev start-dev stop-dev setup-dev-env export-dev-env fmt vet static staticcheck staticcheck-standalone install-staticcheck help build-all-archs build-release-matrix build-linux-amd64 build-linux-arm64 build-linux-arm build-linux-riscv64 release-binaries build-desktop-darwin build-desktop-windows test-embedded test-embedded-ci cli-docs cli-docs-check cli-help-check cli-completion test-embedded-docker ci-docker quality-linux quality-linux-arm64 quality-linux-amd64 vet-kube lint-kube quality-linux-kube install-scripts install-scripts-check test-lifecycle test-lifecycle-race test-deadlock pre-it
+.PHONY: build build-cli build-daemon build-daemon-embedded build-edgelet build-edgelet-linux build-edgelet-local deps test test-linux test-linux-race test-linux-race-arm64 test-linux-race-amd64 test-linux-kube test-race lint lint-fix clean docker-build install install-dev start-dev stop-dev setup-dev-env export-dev-env fmt vet static staticcheck staticcheck-standalone install-staticcheck help build-all-archs build-release-matrix build-linux-amd64 build-linux-arm64 build-linux-arm build-linux-riscv64 release-binaries build-desktop-darwin build-desktop-windows test-embedded test-embedded-ci cli-docs cli-docs-check cli-help-check cli-completion test-embedded-docker ci-docker quality-linux quality-linux-arm64 quality-linux-amd64 vet-kube lint-kube vulncheck-kube quality-linux-kube install-scripts install-scripts-check test-lifecycle test-lifecycle-race test-deadlock pre-it
 
 GOBIN ?= $(shell go env GOBIN)
 ifeq ($(GOBIN),)
@@ -8,7 +8,7 @@ endif
 export PATH := $(GOBIN):$(PATH)
 
 # golangci-lint — pinned version; override with GOLANGCI_LINT_VERSION=vX.Y.Z
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GOLANGCI_LINT_VERSION ?= v2.16.0
 GOLANGCI_LINT         := $(GOBIN)/golangci-lint
 
 # staticcheck — pinned standalone dev target; also enabled inside golangci-lint (not chained before lint in CI/pre-it)
@@ -220,6 +220,10 @@ test-linux-race-arm64: ## Full unit-test race detector in linux/arm64 Docker
 test-linux-race-amd64: ## Full unit-test race detector in linux/amd64 Docker
 	@chmod +x scripts/test-linux.sh
 	@TEST_FLAGS="$(RACE_TEST_FLAGS)" GOARCH=amd64 scripts/test-linux.sh
+
+test-linux-kube: ## Run kube module tests in Linux Docker (GOARCH=host arch)
+	@chmod +x kube/scripts/test-linux.sh
+	@GOARCH=$${GOARCH:-$$(go env GOARCH)} kube/scripts/test-linux.sh
 
 test-embedded: ## Run embedded-containerd integration tests in a Lima VM (macOS only)
 	@echo "Running embedded containerd integration tests..."
@@ -543,7 +547,7 @@ build-size: build ## Show binary sizes
 	@ls -lh build/edgelet* 2>/dev/null | awk '{print $$5 "\t" $$9}' || true
 
 # Security tooling — pinned govulncheck; gosec on the root module, then the kube module.
-GOVULNCHECK_VERSION ?= v1.1.4
+GOVULNCHECK_VERSION ?= v1.11.0
 GOSEC_SCOPE           := ./cmd/... ./internal/... ./pkg/...
 GOSEC_KUBE_SCOPE      := ./cmd/... ./internal/...
 
@@ -575,6 +579,17 @@ vet-kube: ## Run go vet in the kube module
 lint-kube: $(GOLANGCI_LINT) ## Run golangci-lint in the kube module
 	@echo "Running golangci-lint $(GOLANGCI_LINT_VERSION) (kube)..."
 	@cd kube && GOWORK=off $(GOLANGCI_LINT) run --config .golangci.yaml
+
+vulncheck-kube: ## Run govulncheck + go mod verify in the kube module (exceptions in SECURITY.md)
+	@echo "🔐 Running govulncheck (kube)..."
+	@if ! command -v govulncheck >/dev/null 2>&1; then \
+		echo "⬇️  Installing govulncheck..."; \
+		go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION); \
+	fi
+	@chmod +x kube/scripts/vulncheck.sh
+	@kube/scripts/vulncheck.sh
+	@echo "🔍 Verifying module integrity (kube)..."
+	@cd kube && GOWORK=off go mod verify
 
 quality-linux-kube: ## Vet and lint the kube module (Docker on macOS)
 	@chmod +x kube/scripts/quality-linux.sh
