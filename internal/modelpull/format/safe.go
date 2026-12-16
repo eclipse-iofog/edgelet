@@ -2,13 +2,14 @@ package format
 
 import (
 	"archive/tar"
-	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/klauspost/compress/gzip"
 )
 
 // BlobOpener opens a stored blob by digest (sha256:…).
@@ -52,6 +53,16 @@ func copyBlobToFile(opener BlobOpener, digest, dest string) error {
 	defer func() {
 		_ = rc.Close()
 	}()
+	// A clone shares the data until one side is written. A hard link is not used:
+	// a writable catalog mount of content/ must not change the blob store.
+	if src, ok := rc.(*os.File); ok {
+		if err := cloneFile(src.Name(), dest); err == nil {
+			return nil
+		}
+		if _, seekErr := src.Seek(0, io.SeekStart); seekErr != nil {
+			return fmt.Errorf("rewind blob %s: %w", digest, seekErr)
+		}
+	}
 	f, err := os.Create(dest) // #nosec G304 -- dest is validated by safeJoin under the model content root
 	if err != nil {
 		return fmt.Errorf("create content file %q: %w", dest, err)

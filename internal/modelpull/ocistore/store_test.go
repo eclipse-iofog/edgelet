@@ -243,4 +243,45 @@ func TestWriteBlob_RejectsMismatch(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatalf("expected digest mismatch, got %v", err)
 	}
+	path, err := store.blobPath(wrong)
+	if err != nil {
+		t.Fatalf("blob path: %v", err)
+	}
+	if _, statErr := os.Stat(path + incompleteExt); !os.IsNotExist(statErr) {
+		t.Fatal("mismatch must remove the partial blob")
+	}
+	has, err := store.HasBlob(wrong)
+	if err != nil || has {
+		t.Fatalf("mismatch must not commit the blob, has=%v err=%v", has, err)
+	}
+}
+
+func TestWriteBlob_AppendMismatchRemovesPartial(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	full := bytes.Repeat([]byte("a"), 1024)
+	digest := sha256Digest(full)
+
+	err = store.WriteBlob(digest, bytes.NewReader(full[:200]), int64(len(full)))
+	if err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("expected incomplete write, got %v", err)
+	}
+
+	err = store.AppendBlob(digest, bytes.NewReader(bytes.Repeat([]byte("b"), 824)), int64(len(full)))
+	if err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected digest mismatch, got %v", err)
+	}
+	path, err := store.blobPath(digest)
+	if err != nil {
+		t.Fatalf("blob path: %v", err)
+	}
+	if _, statErr := os.Stat(path + incompleteExt); !os.IsNotExist(statErr) {
+		t.Fatal("mismatch must remove the partial blob")
+	}
+	has, err := store.HasBlob(digest)
+	if err != nil || has {
+		t.Fatalf("mismatch must not commit the blob, has=%v err=%v", has, err)
+	}
 }

@@ -5,6 +5,12 @@ All notable changes to Edgelet are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Model and Knowledge pull:** an OCI blob is fingerprinted while it is saved, instead of being read again from disk afterward. A raw file is cloned into `content/` when the disk supports that, and copied when it does not. Compressed tar layers unpack with a faster gzip reader.
+
 ## [v1.1.4]
 
 ### Fixed

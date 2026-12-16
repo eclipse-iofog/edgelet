@@ -1,4 +1,4 @@
-.PHONY: build build-cli build-daemon build-daemon-embedded build-edgelet build-edgelet-linux build-edgelet-local deps test test-linux test-linux-race test-linux-race-arm64 test-linux-race-amd64 test-race lint lint-fix clean docker-build install install-dev start-dev stop-dev setup-dev-env export-dev-env fmt vet static staticcheck staticcheck-standalone install-staticcheck help build-all-archs build-release-matrix build-linux-amd64 build-linux-arm64 build-linux-arm build-linux-riscv64 release-binaries build-desktop-darwin build-desktop-windows test-embedded test-embedded-ci cli-docs cli-docs-check cli-help-check cli-completion test-embedded-docker ci-docker quality-linux quality-linux-arm64 quality-linux-amd64 vet-kube lint-kube quality-linux-kube install-scripts install-scripts-check test-lifecycle test-lifecycle-race test-deadlock pre-it
+.PHONY: build build-cli build-daemon build-daemon-embedded build-edgelet build-edgelet-linux build-edgelet-local deps test test-linux test-linux-race test-linux-race-arm64 test-linux-race-amd64 test-linux-kube test-race lint lint-fix clean docker-build install install-dev start-dev stop-dev setup-dev-env export-dev-env fmt vet static staticcheck staticcheck-standalone install-staticcheck help build-all-archs build-release-matrix build-linux-amd64 build-linux-arm64 build-linux-arm build-linux-riscv64 release-binaries build-desktop-darwin build-desktop-windows test-embedded test-embedded-ci cli-docs cli-docs-check cli-help-check cli-completion test-embedded-docker ci-docker quality-linux quality-linux-arm64 quality-linux-amd64 vet-kube lint-kube quality-linux-kube install-scripts install-scripts-check test-lifecycle test-lifecycle-race test-deadlock pre-it
 
 GOBIN ?= $(shell go env GOBIN)
 ifeq ($(GOBIN),)
@@ -220,6 +220,10 @@ test-linux-race-arm64: ## Full unit-test race detector in linux/arm64 Docker
 test-linux-race-amd64: ## Full unit-test race detector in linux/amd64 Docker
 	@chmod +x scripts/test-linux.sh
 	@TEST_FLAGS="$(RACE_TEST_FLAGS)" GOARCH=amd64 scripts/test-linux.sh
+
+test-linux-kube: ## Run kube module tests in Linux Docker (GOARCH=host arch)
+	@chmod +x kube/scripts/test-linux.sh
+	@GOARCH=$${GOARCH:-$$(go env GOARCH)} kube/scripts/test-linux.sh
 
 test-embedded: ## Run embedded-containerd integration tests in a Lima VM (macOS only)
 	@echo "Running embedded containerd integration tests..."

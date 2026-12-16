@@ -3,6 +3,7 @@ package format
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"io"
 	"os"
 	"path/filepath"
@@ -116,6 +117,90 @@ func TestExtractTar_WritesRegularFile(t *testing.T) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatal("extracted bytes mismatch")
+	}
+}
+
+func TestExtractTar_GzipRoundTrip(t *testing.T) {
+	payload := []byte("weights")
+	var raw bytes.Buffer
+	tw := tar.NewWriter(&raw)
+	if err := tw.WriteHeader(&tar.Header{Name: "model.bin", Size: int64(len(payload)), Mode: 0o644}); err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, err := zw.Write(raw.Bytes()); err != nil {
+		t.Fatalf("gzip: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close gzip: %v", err)
+	}
+	dir := t.TempDir()
+	paths, err := extractTar(&compressed, dir, true)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if len(paths) != 1 || paths[0] != "model.bin" {
+		t.Fatalf("paths: %v", paths)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "model.bin"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("extracted bytes mismatch")
+	}
+}
+
+type pathBlob struct {
+	path string
+}
+
+func (p pathBlob) Open(string) (io.ReadCloser, error) {
+	return os.Open(p.path)
+}
+
+func TestCopyBlobToFile_WriteDoesNotChangeBlob(t *testing.T) {
+	dir := t.TempDir()
+	payload := []byte("weights-v1")
+	src := filepath.Join(dir, "blob")
+	if err := os.WriteFile(src, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "content", "model.gguf")
+	if err := copyBlobToFile(pathBlob{path: src}, "sha256:abc", dest); err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("read content: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("content mismatch")
+	}
+	f, err := os.OpenFile(dest, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open content: %v", err)
+	}
+	if _, err := f.WriteAt([]byte("X"), 0); err != nil {
+		_ = f.Close()
+		t.Fatalf("write content: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read blob: %v", err)
+	}
+	if !bytes.Equal(blob, payload) {
+		t.Fatal("writing content changed the blob store")
 	}
 }
 
