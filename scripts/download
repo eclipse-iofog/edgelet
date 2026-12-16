@@ -11,6 +11,9 @@ CRUN_DIR=build/src/github.com/containers/crun
 umask 022
 rm -rf "${CONTAINERD_DIR}" "${CRUN_DIR}"
 mkdir -p build/src/github.com/containerd build/src/github.com/containers
+# Keep the cloned sources out of the edgelet module: crun's libocispec holds
+# Go packages without a go.mod, which `go list ./...` would otherwise load.
+printf 'module edgelet-build-src\n' > build/src/go.mod
 
 case ${OS} in
   linux)
