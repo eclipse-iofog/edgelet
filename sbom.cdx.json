@@ -2,7 +2,7 @@
   "bomFormat": "CycloneDX",
   "components": [
     {
-      "bom-ref": "pkg:generic/go@1.26.11",
+      "bom-ref": "pkg:generic/go@1.27.5",
       "description": "Toolchain pin from scripts/version.sh. The SBOM does not record the patch level of the machine that generated it.",
       "licenses": [
         {
@@ -10,10 +10,10 @@
         }
       ],
       "name": "Go",
-      "purl": "pkg:generic/go@1.26.11",
+      "purl": "pkg:generic/go@1.27.5",
       "scope": "required",
       "type": "library",
-      "version": "1.26.11"
+      "version": "1.27.5"
     },
     {
       "bom-ref": "pkg:generic/k3s-root@v0.15.4?arch=amd64",
@@ -1436,7 +1436,7 @@
       "properties": [
         {
           "name": "edgelet:closures",
-          "value": "linux-fat,linux-thin"
+          "value": "darwin,linux-fat,linux-thin,windows"
         }
       ],
       "purl": "pkg:golang/github.com/klauspost/compress@v1.20.3",
@@ -3203,7 +3203,7 @@
   "dependencies": [
     {
       "dependsOn": [
-        "pkg:generic/go@1.26.11",
+        "pkg:generic/go@1.27.5",
         "pkg:generic/k3s-root@v0.15.4?arch=amd64",
         "pkg:generic/k3s-root@v0.15.4?arch=arm",
         "pkg:generic/k3s-root@v0.15.4?arch=arm64",
@@ -3403,7 +3403,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:b77962aa-a31e-5e60-991f-cbf728f6c1de",
+  "serialNumber": "urn:uuid:4a4e12c9-e75b-5c35-afb2-eb261df95c11",
   "specVersion": "1.6",
   "version": 1
 }

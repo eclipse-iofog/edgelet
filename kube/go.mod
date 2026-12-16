@@ -1,6 +1,6 @@
 module github.com/eclipse-iofog/edgelet-kube
 
-go 1.26.11
+go 1.27.5
 
 require (
 	github.com/containerd/containerd/v2 v2.3.2

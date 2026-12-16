@@ -364,7 +364,7 @@ Public License instead of this License.
 
 Components:
 
-- Go@1.26.11 (BSD-3-Clause)
+- Go@1.27.5 (BSD-3-Clause)
 - golang.org/x/crypto@v0.58.0 (BSD-3-Clause)
 - golang.org/x/exp/typeparams@v0.0.0-20260209203927-2842357ff358 (BSD-3-Clause)
 - golang.org/x/exp@v0.0.0-20241108190413-2d47ceb2692f (BSD-3-Clause)

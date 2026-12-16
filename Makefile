@@ -8,7 +8,7 @@ endif
 export PATH := $(GOBIN):$(PATH)
 
 # golangci-lint — pinned version; override with GOLANGCI_LINT_VERSION=vX.Y.Z
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GOLANGCI_LINT_VERSION ?= v2.16.0
 GOLANGCI_LINT         := $(GOBIN)/golangci-lint
 
 # staticcheck — pinned standalone dev target; also enabled inside golangci-lint (not chained before lint in CI/pre-it)
@@ -547,7 +547,7 @@ build-size: build ## Show binary sizes
 	@ls -lh build/edgelet* 2>/dev/null | awk '{print $$5 "\t" $$9}' || true
 
 # Security tooling — pinned govulncheck; gosec on the root module, then the kube module.
-GOVULNCHECK_VERSION ?= v1.1.4
+GOVULNCHECK_VERSION ?= v1.11.0
 GOSEC_SCOPE           := ./cmd/... ./internal/... ./pkg/...
 GOSEC_KUBE_SCOPE      := ./cmd/... ./internal/...
 
