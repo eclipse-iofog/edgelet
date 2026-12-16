@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Model and Knowledge pull:** an OCI blob is fingerprinted while it is saved, instead of being read again from disk afterward. A raw file is cloned into `content/` when the disk supports that, and copied when it does not. Compressed tar layers unpack with a faster gzip reader.
+- **macOS builds:** the darwin binaries need macOS 13 or later, the minimum for Go 1.27.
+- **Build tooling:** golangci-lint is pinned to **v2.16.0** and govulncheck to **v1.11.0**, the releases that work with Go 1.27 modules.
+
+### Security
+
+- **Go toolchain:** Edgelet, edgelet-kube and the SBOM generator build with **Go 1.27.5**. CI, release, CodeQL, govulncheck and the Linux Docker gates use the same version. This clears [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039) and [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049), and the standard-library part of [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052). Their `golang.org/x/net` part still needs a module update. Regenerated `SBOM.md`, `LICENSE-3RD-PARTY.md`, `sbom.cdx.json` and `sbom.spdx.json`.
+- **Container images:** the `golang` builder in `Dockerfile` and `build/Dockerfile.embedded` is pinned to the current `1.27.5-trixie` index digest. The `alpine:3.22` and `alpine:3.24` pins were already at their tags' current digests and are unchanged.
 
 ## [v1.1.4]
 

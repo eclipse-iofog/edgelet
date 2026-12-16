@@ -16,7 +16,7 @@ on:
 permissions: read-all
 
 env:
-  GO_VERSION: '1.26.11'
+  GO_VERSION: '1.27.5'
   GOWORK: 'off'
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@82606bf257cbaff209d206a39f5134f0cfbfd2ee # v9.2.1
         with:
-          version: v2.12.2
+          version: v2.16.0
           working-directory: kube
           args: --timeout=5m0s --config=.golangci.yaml
 

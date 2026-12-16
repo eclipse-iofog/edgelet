@@ -20,7 +20,7 @@ func TestMain(m *testing.M) {
 	handled, err := MaybeRunChild(os.Args)
 	if handled {
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "containerd child: %v\n", err)
+			_, _ = fmt.Fprintf(os.Stderr, "containerd child: %v\n", err)
 			unix.Exit(1)
 		}
 		unix.Exit(0)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -218,7 +219,7 @@ func executeModelThenMicroservice(ctx context.Context, api run.EdgeletAPIClient,
 		return nil, err
 	}
 	human := strings.TrimSpace(strings.TrimSpace(modelResult.Human) + "\n" + strings.TrimSpace(msResult.Human))
-	stages := append(append([]string{}, modelResult.Stages...), msResult.Stages...)
+	stages := slices.Concat(modelResult.Stages, msResult.Stages)
 	return &Result{
 		Data: map[string]any{
 			"models":        modelResult.Data,

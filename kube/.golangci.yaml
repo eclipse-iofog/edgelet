@@ -1,5 +1,5 @@
 # golangci-lint configuration for edgelet-kube
-# Target: Go 1.26.11, module github.com/eclipse-iofog/edgelet-kube
+# Target: Go 1.27.5, module github.com/eclipse-iofog/edgelet-kube
 
 version: "2"
 
@@ -44,9 +44,16 @@ linters:
         - {name: function-result-limit, disabled: true}
         - {name: import-shadowing, disabled: true}
         - {name: line-length-limit, disabled: true}
+        - {name: marshal-receiver, disabled: true}
         - {name: max-control-nesting, disabled: true}
         - {name: max-public-structs, disabled: true}
+        - {name: multiline-if-init, disabled: true}
         - {name: redundant-import-alias, disabled: true}
+        - name: unhandled-error
+          arguments:
+            - 'strings\.Builder\..*'
+            - 'bytes\.Buffer\..*'
+            - 'fmt\.Print.*'
         - {name: unsecure-url-scheme, disabled: true}
         - {name: unused-parameter, disabled: true}
         - {name: unused-receiver, disabled: true}

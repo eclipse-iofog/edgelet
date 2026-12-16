@@ -5,7 +5,7 @@ set -euo pipefail
 KUBE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "${KUBE}/.." && pwd)"
 
-GO_IMAGE="${GO_IMAGE:-golang:1.26.11}"
+GO_IMAGE="${GO_IMAGE:-golang:1.27.5}"
 GOARCH="${GOARCH:-$(go env GOARCH)}"
 
 echo "=== test-linux-kube (linux/${GOARCH}) ==="

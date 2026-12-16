@@ -6,8 +6,8 @@ set -euo pipefail
 KUBE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "${KUBE}/.." && pwd)"
 
-GO_IMAGE="${GO_IMAGE:-golang:1.26.11}"
-GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.12.2}"
+GO_IMAGE="${GO_IMAGE:-golang:1.27.5}"
+GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.16.0}"
 
 run_checks() {
 	cd "${KUBE}"
