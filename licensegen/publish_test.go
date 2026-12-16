@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/Datasance/license-gen/sbom"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ func TestPublishedComponentsOmitExcludedAndVersionless(t *testing.T) {
 		{Ref: "pkg:generic/util-linux?vendored-by=k3s-root", Name: "util-linux", Scope: scopeRequired, PURL: "pkg:generic/util-linux?vendored-by=k3s-root"},
 		{Ref: "pkg:golang/testonly@v1.2.3", Name: "testonly", Version: "v1.2.3", Scope: scopeOptional, PURL: "pkg:golang/testonly@v1.2.3"},
 	}
-	got := publishedComponents(in)
+	got := sbom.Published(in)
 	if len(got) != 2 || got[0].Name != "keep" || got[1].Name != "testonly" {
 		t.Fatalf("published = %+v", names(got))
 	}

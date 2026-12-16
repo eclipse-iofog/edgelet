@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **SBOM tooling:** `licensegen` is now a thin program on the shared license-gen v1.0.0 library (`github.com/Datasance/license-gen`). It keeps its own collectors for the embedded runtime components and the `-release` mode. `SBOM.md` and `LICENSE-3RD-PARTY.md` are unchanged. In `sbom.cdx.json` and `sbom.spdx.json` only the tool name and version and the document IDs change.
 - **Model and Knowledge pull:** an OCI blob is fingerprinted while it is saved, instead of being read again from disk afterward. A raw file is cloned into `content/` when the disk supports that, and copied when it does not. Compressed tar layers unpack with a faster gzip reader.
 - **macOS builds:** the darwin binaries need macOS 13 or later, the minimum for Go 1.27.
 - **Build tooling:** golangci-lint is pinned to **v2.16.0** and govulncheck to **v1.11.0**, the releases that work with Go 1.27 modules.
