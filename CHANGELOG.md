@@ -5,6 +5,12 @@ All notable changes to Edgelet are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **SBOM tooling:** `licensegen` uses license-gen v1.0.1, which recognises the Unlicense text. `github.com/mndrix/tap-go` is now listed as Unlicense.
+
 ## [v1.1.5]
 
 ### Fixed
