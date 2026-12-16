@@ -489,7 +489,7 @@ func (c *Config) createDefaultYamlConfig() *models.YamlConfig {
 	// Create default profile with default values
 	defaultProfile := models.NewProfileConfig()
 	defaultProfile.SetProperty("controllerUrl", "http://localhost:54421/api/v3/")
-	defaultProfile.SetProperty("controllerCert", "/etc/edgelet/cert.crt")
+	defaultProfile.SetProperty("controllerCert", utils.DefaultControllerCertPath())
 	defaultProfile.SetProperty("networkInterface", "dynamic")
 	defaultProfile.SetProperty("containerEngineUrl", "unix:///var/run/docker.sock")
 	defaultProfile.SetProperty("diskDirectory", "/var/lib/edgelet/")

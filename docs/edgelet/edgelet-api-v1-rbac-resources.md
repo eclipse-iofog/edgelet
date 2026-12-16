@@ -146,8 +146,6 @@ For `/v1/microservices/config` and `/v1/microservices/control`, the server takes
 | `GET /v1/deploy/controlplane:apply/{operationId}` | `deploy/controlplane/apply/status` | `get` | None |
 | `POST /v1/deploy/controlplane:validate` | `deploy/controlplane` | `create` | None |
 
-<!-- TODO(verify): the previous page listed deploy/runtimeclasses/apply/status and deploy/runtimeclasses/delete/status for the two RuntimeClass operation routes. rbac.go maps both to deploy/runtimeclasses, because the "/v1/deploy/runtimeclasses" prefix case catches them. Confirm which is intended. -->
-
 ## Auth
 
 | Route | Resource | Verb |

@@ -42,9 +42,7 @@ On Linux, `/usr/local/bin/edgelet` (thin) extracts the bundle when needed and ru
 | darwin | Admin for `/usr/local/bin`; Docker or Podman for `containerEngine` |
 | windows | Admin; Docker or Podman |
 | edgelet engine (linux) | No external container runtime |
-| docker / podman | Docker 26.10+ or Podman 3.0+ on host |
-
-<!-- TODO(verify): Docker has no 26.10 release. Confirm the minimum Docker version. -->
+| docker / podman | Docker 27.3+ (Docker API 1.47) or Podman 3.0+ on host |
 
 ## Orchestrator contract
 

@@ -89,8 +89,8 @@ CLI reference: [docs/cli/README.md](docs/cli/README.md) · [output schemas](docs
 |------|---------|-------|
 | Go | **1.27.5+** | See `go.mod` |
 | Make | any | GNU Make |
-| Docker | 26.10+ | Required for macOS release builds and embed CI |
-| Docker / Podman | 26.10+ | When `containerEngine` is `docker` or `podman` |
+| Docker | 26.1+ | Required for macOS release builds and embed CI |
+| Docker / Podman | Docker 27.3+, Podman 3.0+ | When `containerEngine` is `docker` or `podman`. Edgelet uses Docker API 1.47. |
 | golangci-lint | v2.16.0 | Auto-installed by `make lint` |
 
 On **Linux** native embed builds, install cross-compilers:

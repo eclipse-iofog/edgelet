@@ -129,7 +129,7 @@ func loadConfigValues(cfg *Config) {
 	// privateKey durability moved to SQLite; keep runtime value empty until FieldAgent hydrates from DB.
 	cfg.PrivateKey = ""
 	cfg.ControllerURL = getProp("controllerUrl", "http://localhost:54421/api/v3/")
-	cfg.ControllerCert = getProp("controllerCert", "/etc/edgelet/cert.crt")
+	cfg.ControllerCert = getProp("controllerCert", utils.DefaultControllerCertPath())
 	cfg.NetworkInterface = getProp("networkInterface", "dynamic")
 	cfg.ContainerEngine = getProp("containerEngine", "edgelet")
 	cfg.ContainerEngineURL = getProp("containerEngineUrl", "unix:///run/edgelet/containerd.sock")
@@ -237,7 +237,7 @@ func createDefaultYamlConfigForLoader() *models.YamlConfig {
 	// Create default profile with default values
 	defaultProfile := models.NewProfileConfig()
 	defaultProfile.SetProperty("controllerUrl", "http://localhost:54421/api/v3/")
-	defaultProfile.SetProperty("controllerCert", "/etc/edgelet/cert.crt")
+	defaultProfile.SetProperty("controllerCert", utils.DefaultControllerCertPath())
 	defaultProfile.SetProperty("networkInterface", "dynamic")
 	defaultProfile.SetProperty("containerEngine", "edgelet")
 	defaultProfile.SetProperty("containerEngineUrl", "unix:///run/edgelet/containerd.sock")

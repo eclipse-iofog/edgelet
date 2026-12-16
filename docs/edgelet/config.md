@@ -96,7 +96,7 @@ Columns:
 | YAML key | CLI / API | Ctrl pull | Ctrl push | Default | Description |
 |----------|-----------|-----------|-----------|---------|-------------|
 | `controllerUrl` | `--controller-url` / `controllerUrl` | Yes | No | `http://localhost:54421/api/v3/` | Base URL for `/api/v3/agent/...`. Must match TLS/trust. Not auto-set by ControlPlane deploy ([Run a Controller on an Edgelet node](control-plane.md)). |
-| `controllerCert` | `--controller-cert` / `controllerCert` | Yes | No | `/etc/edgelet/cert.crt` | Path to PEM CA for Controller HTTPS. Install via `edgelet config cert` or provision flow. Empty allowed for some lab setups. |
+| `controllerCert` | `--controller-cert` / `controllerCert` | Yes | No | `/etc/edgelet/cert.crt`; Windows: `%ProgramData%\Edgelet\config\cert.crt` | Path to PEM CA for Controller HTTPS. Install via `edgelet config cert` or provision flow. Empty allowed for some lab setups. |
 | `controllerRequestTimeoutSeconds` | None | No | No | `30` | HTTP timeout for Controller API requests (5–300). YAML / manual edit only. |
 | `controllerPingTimeoutSeconds` | None | No | No | `60` | Ping worker timeout (5–300). YAML / manual edit only. |
 
