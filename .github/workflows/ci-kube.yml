@@ -53,6 +53,11 @@ jobs:
           fi
           GOWORK=off gosec ./cmd/... ./internal/...
 
+      - name: Vulnerability scan
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          make vulncheck-kube
+
   build:
     name: Build linux/amd64
     runs-on: ubuntu-latest

@@ -27,11 +27,13 @@ Before release tags, run:
 ```bash
 make security-code   # gosec on ./cmd ./internal ./pkg
 make vulncheck       # govulncheck@v1.11.0 + go mod verify
+make vulncheck-kube  # same for the kube module (edgelet-kube)
 ```
 
 - **gosec** is intentionally **not** in golangci-lint; static analysis is scoped to edgelet module trees.
 - **govulncheck** scans `./cmd/... ./internal/... ./pkg/...`. Goal: **zero** vulnerabilities affecting call paths.
-- CI: [`.github/workflows/govulncheck.yml`](.github/workflows/govulncheck.yml) (on `go.sum` push, daily cron, manual dispatch).
+- **govulncheck (kube)** scans `./cmd/...` and `./internal/...` in `kube/`, with the exceptions listed below.
+- CI: [`.github/workflows/govulncheck.yml`](.github/workflows/govulncheck.yml) (on `go.sum` or `kube/go.sum` push, daily cron, manual dispatch) and the lint job of [`.github/workflows/ci-kube.yml`](.github/workflows/ci-kube.yml).
 
 ## Dependency updates (beta)
 
@@ -41,7 +43,14 @@ make vulncheck       # govulncheck@v1.11.0 + go mod verify
 
 ## Known vulnerability exceptions
 
-`make vulncheck` must pass with **zero** vulnerabilities affecting edgelet call paths. There are **no** active exceptions.
+`make vulncheck` must pass with **zero** vulnerabilities affecting edgelet call paths. There are **no** active exceptions for the edgelet module.
+
+`make vulncheck-kube` allows the exceptions below for the kube module (edgelet-kube) only. They are listed in `kube/scripts/vulncheck.sh` `ALLOWED_VULNS`.
+
+| GO ID | CVE / GHSA | Component | Rationale | Fix timeline |
+|-------|------------|-----------|-----------|--------------|
+| GO-2025-3521 | CVE-2025-1767, GHSA-3wgm-2gw2-vh5m | `k8s.io/kubernetes` (kubelet gitRepo volume) | No fixed version of `k8s.io/kubernetes` exists. The advisory names no symbols, so govulncheck reports every use of the module, and edgelet-kube embeds the API server and kubelet. edgelet-kube is not released. | Re-check on every Kubernetes bump; remove when a fixed version is listed. |
+| GO-2025-3547 | CVE-2024-7598, GHSA-r56h-j38w-hrqq | `k8s.io/kubernetes` (kube-apiserver) | No fixed version of `k8s.io/kubernetes` exists. The advisory names no symbols, so govulncheck reports every use of the module, and edgelet-kube embeds the API server and kubelet. edgelet-kube is not released. | Re-check on every Kubernetes bump; remove when a fixed version is listed. |
 
 Previously accepted exceptions removed after dependency fixes:
 
@@ -53,7 +62,7 @@ Previously accepted exceptions removed after dependency fixes:
 New exceptions require:
 
 1. Entry in this table (GO ID, CVE if any, component, rationale, fix timeline).
-2. Matching ID in `scripts/vulncheck.sh` `ALLOWED_VULNS`.
+2. Matching ID in `scripts/vulncheck.sh` (edgelet) or `kube/scripts/vulncheck.sh` (edgelet-kube) `ALLOWED_VULNS`.
 3. Brief note under **Known limitations** in `CHANGELOG.md` at next release (15-4).
 
 Undocumented findings **fail** `make vulncheck` and CI.

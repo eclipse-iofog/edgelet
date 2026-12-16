@@ -1,4 +1,4 @@
-.PHONY: build build-cli build-daemon build-daemon-embedded build-edgelet build-edgelet-linux build-edgelet-local deps test test-linux test-linux-race test-linux-race-arm64 test-linux-race-amd64 test-linux-kube test-race lint lint-fix clean docker-build install install-dev start-dev stop-dev setup-dev-env export-dev-env fmt vet static staticcheck staticcheck-standalone install-staticcheck help build-all-archs build-release-matrix build-linux-amd64 build-linux-arm64 build-linux-arm build-linux-riscv64 release-binaries build-desktop-darwin build-desktop-windows test-embedded test-embedded-ci cli-docs cli-docs-check cli-help-check cli-completion test-embedded-docker ci-docker quality-linux quality-linux-arm64 quality-linux-amd64 vet-kube lint-kube quality-linux-kube install-scripts install-scripts-check test-lifecycle test-lifecycle-race test-deadlock pre-it
+.PHONY: build build-cli build-daemon build-daemon-embedded build-edgelet build-edgelet-linux build-edgelet-local deps test test-linux test-linux-race test-linux-race-arm64 test-linux-race-amd64 test-linux-kube test-race lint lint-fix clean docker-build install install-dev start-dev stop-dev setup-dev-env export-dev-env fmt vet static staticcheck staticcheck-standalone install-staticcheck help build-all-archs build-release-matrix build-linux-amd64 build-linux-arm64 build-linux-arm build-linux-riscv64 release-binaries build-desktop-darwin build-desktop-windows test-embedded test-embedded-ci cli-docs cli-docs-check cli-help-check cli-completion test-embedded-docker ci-docker quality-linux quality-linux-arm64 quality-linux-amd64 vet-kube lint-kube vulncheck-kube quality-linux-kube install-scripts install-scripts-check test-lifecycle test-lifecycle-race test-deadlock pre-it
 
 GOBIN ?= $(shell go env GOBIN)
 ifeq ($(GOBIN),)
@@ -579,6 +579,17 @@ vet-kube: ## Run go vet in the kube module
 lint-kube: $(GOLANGCI_LINT) ## Run golangci-lint in the kube module
 	@echo "Running golangci-lint $(GOLANGCI_LINT_VERSION) (kube)..."
 	@cd kube && GOWORK=off $(GOLANGCI_LINT) run --config .golangci.yaml
+
+vulncheck-kube: ## Run govulncheck + go mod verify in the kube module (exceptions in SECURITY.md)
+	@echo "🔐 Running govulncheck (kube)..."
+	@if ! command -v govulncheck >/dev/null 2>&1; then \
+		echo "⬇️  Installing govulncheck..."; \
+		go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION); \
+	fi
+	@chmod +x kube/scripts/vulncheck.sh
+	@kube/scripts/vulncheck.sh
+	@echo "🔍 Verifying module integrity (kube)..."
+	@cd kube && GOWORK=off go mod verify
 
 quality-linux-kube: ## Vet and lint the kube module (Docker on macOS)
 	@chmod +x kube/scripts/quality-linux.sh
