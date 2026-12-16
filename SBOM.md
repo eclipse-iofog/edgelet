@@ -332,7 +332,7 @@ Required 170, optional 0, excluded 233.
 | github.com/mdlayher/packet | v1.1.2 | MIT | — |
 | github.com/mistifyio/go-zfs/v3 | v3.0.1 | Apache-2.0 | — |
 | github.com/mitchellh/go-homedir | v1.1.0 | MIT | — |
-| github.com/mndrix/tap-go | v0.0.0-20171203230836-629fa407e90b | LicenseRef-88d9b4eb6057 | — |
+| github.com/mndrix/tap-go | v0.0.0-20171203230836-629fa407e90b | Unlicense | — |
 | github.com/moby/sys/sequential | v0.6.0 | Apache-2.0 | — |
 | github.com/moby/term | v0.5.2 | Apache-2.0 | — |
 | github.com/modern-go/concurrent | v0.0.0-20180306012644-bacd9c7ef1dd | Apache-2.0 | — |

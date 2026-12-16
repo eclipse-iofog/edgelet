@@ -3398,12 +3398,12 @@
         {
           "name": "license-gen",
           "type": "application",
-          "version": "1.0.0"
+          "version": "1.0.1"
         }
       ]
     }
   },
-  "serialNumber": "urn:uuid:4b4edafd-51ff-582d-9070-4b6f611e8218",
+  "serialNumber": "urn:uuid:71161064-e9e2-573a-87bd-789379db0159",
   "specVersion": "1.6",
   "version": 1
 }
