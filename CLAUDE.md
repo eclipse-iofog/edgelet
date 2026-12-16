@@ -41,7 +41,7 @@ make cli-docs-check  # when CLI commands or help text change
 make cli-help-check
 ```
 
-`make ci-docker` runs the Linux CI gate in Docker; use it on macOS. Race and deadlock passes (`test-race`, `test-linux-race`, `test-lifecycle-race`, `test-deadlock`) are slow: run them for changes to lifecycle, supervisor or concurrency code. For `kube/`, use its own targets (`vet-kube`, `lint-kube`, `quality-linux-kube`).
+`make ci-docker` runs the Linux CI gate in Docker; use it on macOS. Race and deadlock passes (`test-race`, `test-linux-race`, `test-lifecycle-race`, `test-deadlock`) are slow: run them for changes to lifecycle, supervisor or concurrency code. For `kube/`, use its own targets (`vet-kube`, `lint-kube`, `vulncheck-kube`, `quality-linux-kube`).
 
 ## Rules
 
