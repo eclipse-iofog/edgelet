@@ -13,7 +13,7 @@ No additional re-entrant mutex deadlocks were found in the audit packages. Lock 
 
 **19-D (LC-4):** `runChangesWorker` has top-level and per-tick `recover()` plus a 5-minute `processChanges` timeout so the worker resumes polling after panic or slow work.
 
-**22-C (BR-C7):** `controllerReconcile` holds `reconcileMu` for the full Pot reload chain (registries → volume mounts → microservices). The ping worker starts reconcile in a background goroutine with `recover()` so the ping timer is not blocked. `runChangesWorker` / `processChanges` do not acquire `reconcileMu`; init-path dedup uses `shouldSkipInitReload()` (reads `reconnect.mu` + `state.IsInitialization()` without holding `reconcileMu`). Volume mount LC-1: reconcile calls the same `loadVolumeMounts` → `ProcessVolumeMountChanges` path as getChanges; no new nested `indexLock` pattern. Lock order when both are touched: `reconcileMu` → short `reconnect.mu` write at reconcile completion; never `reconnect.mu` → `reconcileMu`.
+**22-C (BR-C7):** `controllerReconcile` holds `reconcileMu` for the full Controller reload chain (registries → volume mounts → microservices). The ping worker starts reconcile in a background goroutine with `recover()` so the ping timer is not blocked. `runChangesWorker` / `processChanges` do not acquire `reconcileMu`; init-path dedup uses `shouldSkipInitReload()` (reads `reconnect.mu` + `state.IsInitialization()` without holding `reconcileMu`). Volume mount LC-1: reconcile calls the same `loadVolumeMounts` → `ProcessVolumeMountChanges` path as getChanges; no new nested `indexLock` pattern. Lock order when both are touched: `reconcileMu` → short `reconnect.mu` write at reconcile completion; never `reconnect.mu` → `reconcileMu`.
 
 ## Mutex inventory
 
@@ -48,7 +48,7 @@ No additional re-entrant mutex deadlocks were found in the audit packages. Lock 
 | `bootstrapMu` | `bootstrap_sync.go` | Cache-loaded flag | Independent |
 | `reconcileMu` | `reconnect_reconcile.go` | `controllerReconcile` single-flight | Does not nest `state.mu`; see reconnect reconcile section below |
 | `reconnect.mu` | `reconnect_reconcile.go` | Connect generation + last reconcile metadata | Independent of `reconcileMu`; lock order: `reconcileMu` then brief `reconnect.mu` at end of reconcile |
-| `state.mu` | `state.go` | Controller status / init flags | `shouldSkipInitReload` reads init under `reconnect.mu` only; reconcile reads init without holding `reconcileMu` across Pot HTTP |
+| `state.mu` | `state.go` | Controller status / init flags | `shouldSkipInitReload` reads init under `reconnect.mu` only; reconcile reads init without holding `reconcileMu` across Controller HTTP calls |
 | `controllerRegister.mu` | `controller_register.go` | Register retry state | Independent |
 
 WebSocket / log-session mutexes (`connMu`, `writeMu`, `lsm.mu`, `exec_callback.mu`) are per-handler; documented deadlock avoidance in `log_session_manager.go` (async stream start).

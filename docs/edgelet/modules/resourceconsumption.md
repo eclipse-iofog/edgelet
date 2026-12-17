@@ -25,7 +25,7 @@ Code: `internal/resourceconsumption/`
 | `agentCpu` / `agentMemory` | Control-plane `edgelet daemon` process (cores / bytes): local API only |
 | `runtimeCpu` / `runtimeMemory` | Embedded containerd child (embedded engine only; cores / bytes): local API only |
 | `edgeletStackCpu` / `edgeletStackMemory` | Stack totals (cores / bytes): local API only |
-| `cpuUsage` / `memoryUsage` | Edgelet stack total (agent + runtime when available): also sent to Pot in `PUT status`. Stack CPU uses per-core scale (`100` = one logical CPU); human CLI prints stack breakdown in cores and hides duplicate `cpuUsage` when `edgeletStackCpu` is present. |
+| `cpuUsage` / `memoryUsage` | Edgelet stack total (agent + runtime when available): also sent to the Controller in `PUT status`. Stack CPU uses per-core scale (`100` = one logical CPU); human CLI prints stack breakdown in cores and hides duplicate `cpuUsage` when `edgeletStackCpu` is present. |
 | `diskUsage` | Edgelet data directory usage in GiB (not host filesystem total) |
 | `systemCpus` | Logical CPU count |
 | `systemOs` / `systemOsVersion` / `systemKernelVersion` | GOOS family (`linux`, `darwin`, `windows`); Linux `PRETTY_NAME` or platform+version; Linux kernel only (`""` on non-Linux) |
