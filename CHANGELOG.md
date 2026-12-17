@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **SBOM tooling:** `licensegen` uses license-gen v1.0.1, which recognises the Unlicense text. `github.com/mndrix/tap-go` is now listed as Unlicense.
+- `make vulncheck` and `make security-code` now install the pinned govulncheck (v1.11.0) and gosec (v2.30.0) on every run, so both are always built with the Go in use. A copy left over from an older Go could not load Go 1.27 packages. `make lint` reinstalls golangci-lint when the binary is not v2.16.0. gosec was unpinned (`@latest`) in the Makefile, `ci-kube.yml` and `scripts/quality-linux.sh`; `scripts/lint.sh` now leaves the install to `make lint`. Applies to the kube module targets too.
 
 ## [v1.1.5]
 
