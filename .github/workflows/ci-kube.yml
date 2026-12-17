@@ -48,9 +48,7 @@ jobs:
       - name: Static security analysis
         working-directory: kube
         run: |
-          if ! command -v gosec >/dev/null 2>&1; then
-            go install github.com/securego/gosec/v2/cmd/gosec@latest
-          fi
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           GOWORK=off gosec ./cmd/... ./internal/...
 
       - name: Vulnerability scan

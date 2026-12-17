@@ -248,11 +248,13 @@ profile: ## Run performance profiling (requires running agent)
 
 # Download golangci-lint using the official install script if the binary is absent
 # or if its version does not match GOLANGCI_LINT_VERSION.
+.PHONY: $(GOLANGCI_LINT)
 $(GOLANGCI_LINT):
-	@echo "⬇️  Installing golangci-lint $(GOLANGCI_LINT_VERSION) → $(GOBIN)..."
-	@curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
-		| sh -s -- -b $(GOBIN) $(GOLANGCI_LINT_VERSION)
-	@echo "✓ golangci-lint $(GOLANGCI_LINT_VERSION) installed"
+	@if [ "$$($(GOLANGCI_LINT) version --short 2>/dev/null)" != "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then \
+		echo "Installing golangci-lint $(GOLANGCI_LINT_VERSION) -> $(GOBIN)..."; \
+		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
+			| sh -s -- -b $(GOBIN) $(GOLANGCI_LINT_VERSION); \
+	fi
 
 .PHONY: install-lint
 install-lint: $(GOLANGCI_LINT) ## Install golangci-lint (pinned to GOLANGCI_LINT_VERSION)
@@ -548,15 +550,14 @@ build-size: build ## Show binary sizes
 
 # Security tooling — pinned govulncheck; gosec on the root module, then the kube module.
 GOVULNCHECK_VERSION ?= v1.11.0
+GOSEC_VERSION ?= v2.30.0
 GOSEC_SCOPE           := ./cmd/... ./internal/... ./pkg/...
 GOSEC_KUBE_SCOPE      := ./cmd/... ./internal/...
 
 vulncheck: ## Run dependency vulnerability scan (govulncheck + go mod verify)
 	@echo "🔐 Running govulncheck..."
-	@if ! command -v govulncheck >/dev/null 2>&1; then \
-		echo "⬇️  Installing govulncheck..."; \
-		go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION); \
-	fi
+	@echo "Installing govulncheck $(GOVULNCHECK_VERSION) with $$(go env GOVERSION)..."
+	@go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	@chmod +x scripts/vulncheck.sh
 	@scripts/vulncheck.sh
 	@echo "🔍 Verifying module integrity..."
@@ -564,10 +565,8 @@ vulncheck: ## Run dependency vulnerability scan (govulncheck + go mod verify)
 
 security-code: ## Run static Go security analysis (gosec)
 	@echo "🔍 Running Go static security analysis..."
-	@if ! command -v gosec >/dev/null 2>&1; then \
-		echo "⬇️  Installing gosec..."; \
-		go install github.com/securego/gosec/v2/cmd/gosec@latest; \
-	fi
+	@echo "Installing gosec $(GOSEC_VERSION) with $$(go env GOVERSION)..."
+	@go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 	@gosec -exclude-dir=build $(GOSEC_SCOPE)
 	@echo "🔍 Running Go static security analysis (kube)..."
 	@cd kube && GOWORK=off gosec $(GOSEC_KUBE_SCOPE)
@@ -582,10 +581,8 @@ lint-kube: $(GOLANGCI_LINT) ## Run golangci-lint in the kube module
 
 vulncheck-kube: ## Run govulncheck + go mod verify in the kube module (exceptions in SECURITY.md)
 	@echo "🔐 Running govulncheck (kube)..."
-	@if ! command -v govulncheck >/dev/null 2>&1; then \
-		echo "⬇️  Installing govulncheck..."; \
-		go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION); \
-	fi
+	@echo "Installing govulncheck $(GOVULNCHECK_VERSION) with $$(go env GOVERSION)..."
+	@go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	@chmod +x kube/scripts/vulncheck.sh
 	@kube/scripts/vulncheck.sh
 	@echo "🔍 Verifying module integrity (kube)..."
