@@ -36,7 +36,7 @@ Tables are grouped by source prefix (schema v4 extends v3, which extends v2, whi
 
 | Prefix | Examples | Contents |
 |--------|----------|----------|
-| `controller_*` | `controller_microservices`, `controller_registries`, `controller_volume_mounts`, `controller_models`, `controller_knowledge`, `controller_runtime_classes` | Pot controller snapshot (MS list, registries, volume mounts, fleet models, fleet Knowledge, fleet RuntimeClass) |
+| `controller_*` | `controller_microservices`, `controller_registries`, `controller_volume_mounts`, `controller_models`, `controller_knowledge`, `controller_runtime_classes` | Controller snapshot (MS list, registries, volume mounts, fleet models, fleet Knowledge, fleet RuntimeClass) |
 | `agent_*` | `agent_credentials`, `agent_edgeguard_signature` | Agent identity and EdgeGuard material |
 | `local_*` | `local_workloads`, `local_registries`, `local_models`, `local_knowledge`, `local_runtime_classes`, `local_service_account_tokens`, … | EdgeletAPI deploy, local registries, local models, local Knowledge, applied RuntimeClass, RBAC tokens |
 | `system_*` | `system_control_plane` | Singleton ControlPlane deployment row |

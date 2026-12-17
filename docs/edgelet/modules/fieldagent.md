@@ -70,7 +70,7 @@ Workers skip Controller calls when not provisioned or not connected.
 
 ## Controller API
 
-All paths are relative to `{controllerUrl}/api/v3/...` (Pot-compatible). The `APIClient` wraps HTTP with agent JWT and TLS settings from config.
+All paths are relative to `{controllerUrl}/api/v3/...` (Controller REST API). The `APIClient` wraps HTTP with agent JWT and TLS settings from config.
 
 Typical flows:
 

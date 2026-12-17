@@ -19,7 +19,7 @@
 apiVersion: edgelet.iofog.org/v1 # required
 kind: ControlPlane                 # required
 # Identity: metadata.namespace + metadata.name → CONTROLLER_* env and bridge DNS.
-# Pot register API uses microservice name "controller" (fixed); see control-plane.md.
+# The Controller register API uses microservice name "controller" (fixed); see control-plane.md.
 
 metadata:
   name: pot                        # required — DNS-1123 label (≤63 chars); CONTROLLER_NAME + DNS

@@ -84,7 +84,7 @@ Current `errorMessage` stays set until 30 seconds of continuous RUNNING, then is
 | `GET /v1/system/status` | Primary operator view |
 | Controller status POST | Controller client aggregates reporter state |
 
-External reporter helpers in `reporter_external.go` format Pot-compatible payloads.
+External reporter helpers in `reporter_external.go` format payloads for the Controller API.
 
 ## Configuration
 
