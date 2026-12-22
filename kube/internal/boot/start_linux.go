@@ -44,7 +44,9 @@ type Config struct {
 	Settle time.Duration
 	// Log receives containerd output. A nil Log uses standard output and error.
 	Log io.Writer
-	// Datastore opens the database after image import. Nil leaves it unopened.
+	// Images are the references an empty ImagesDir pulls. Nil uses the pinned list.
+	Images []string
+	// Datastore opens the database while images are imported. Nil leaves it unopened.
 	// Kube-apiserver is not started.
 	Datastore func(ctx context.Context) error
 }
@@ -53,6 +55,21 @@ type Config struct {
 type Process struct {
 	cmd  *exec.Cmd
 	stop sync.Once
+
+	imported  chan struct{}
+	importErr error
+}
+
+// Wait returns once containerd is ready and the archives in the images
+// directory are imported and pinned. Kubelet starts after it. Downloads of
+// missing images can still be running.
+func (p *Process) Wait(ctx context.Context) error {
+	select {
+	case <-p.imported:
+		return p.importErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Pid is the containerd child process id.
@@ -73,11 +90,10 @@ func (p *Process) Stop() {
 	})
 }
 
-// Start starts the containerd child, imports and pins images, then opens the
-// datastore when Config.Datastore is set. An empty images directory pulls the
-// pinned list. Start returns after that import and the datastore open. The
-// images directory stays watched until ctx is canceled. Image import finishes
-// before Start returns. Kubelet is not started.
+// Start starts the containerd child and opens the datastore when
+// Config.Datastore is set. Images are imported and pinned at the same time,
+// and Process.Wait returns when that is done. The images directory stays
+// watched until ctx is canceled. Kubelet is not started.
 func Start(ctx context.Context, cfg Config) (*Process, error) {
 	socket, root, state, cniConf, imagesDir := cfg.paths()
 	for _, dir := range []string{root, state, cniConf, filepath.Dir(socket), imagesDir} {
@@ -93,22 +109,22 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	proc := &Process{cmd: cmd}
-	if err := waitReady(ctx, socket); err != nil {
-		proc.Stop()
-		return nil, err
-	}
-	if err := images.Run(ctx, images.Config{
-		Dir:      imagesDir,
-		Socket:   socket,
-		Pull:     cfg.Pull,
-		Registry: cfg.Registry,
-		Settle:   cfg.Settle,
-		Log:      cfg.Log,
-	}); err != nil {
-		proc.Stop()
-		return nil, err
-	}
+	proc := &Process{cmd: cmd, imported: make(chan struct{})}
+	go func() {
+		defer close(proc.imported)
+		if proc.importErr = waitReady(ctx, socket); proc.importErr != nil {
+			return
+		}
+		proc.importErr = images.Run(ctx, images.Config{
+			Dir:      imagesDir,
+			Socket:   socket,
+			Images:   cfg.Images,
+			Pull:     cfg.Pull,
+			Registry: cfg.Registry,
+			Settle:   cfg.Settle,
+			Log:      cfg.Log,
+		})
+	}()
 	if cfg.Datastore != nil {
 		if err := cfg.Datastore(ctx); err != nil {
 			proc.Stop()

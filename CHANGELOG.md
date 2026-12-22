@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **SBOM tooling:** `licensegen` uses license-gen v1.0.1, which recognises the Unlicense text. `github.com/mndrix/tap-go` is now listed as Unlicense.
 - `make vulncheck` and `make security-code` now install the pinned govulncheck (v1.11.0) and gosec (v2.30.0) on every run, so both are always built with the Go in use. A copy left over from an older Go could not load Go 1.27 packages. `make lint` reinstalls golangci-lint when the binary is not v2.16.0. gosec was unpinned (`@latest`) in the Makefile, `ci-kube.yml` and `scripts/quality-linux.sh`; `scripts/lint.sh` now leaves the install to `make lint`. Applies to the kube module targets too.
+- **edgelet-kube startup:** images are imported while the datastore and API server start, and kubelet starts when the import is done. An archive that has not changed since its last import is not read again.
+- **edgelet-kube image downloads:** with an empty images directory, a node downloads only the images its enabled addons need, plus the pause image, and skips those it already has. Downloads run in the background. A failed download is logged and does not stop the node, so a node restarts without registry access. The pause image is fetched by its pinned digest.
 
 ## [v1.1.5]
 

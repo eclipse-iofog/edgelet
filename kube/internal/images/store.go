@@ -16,6 +16,9 @@ const (
 
 // Store pulls, imports, and pins images in Namespace.
 type Store interface {
+	// Lookup returns the digest name points at. It is empty when a container
+	// could not start from the image without a pull.
+	Lookup(ctx context.Context, name string) (string, error)
 	Pull(ctx context.Context, ref string) error
 	// Keep records the names kubelet can look up a present image by.
 	Keep(ctx context.Context, ref string) error

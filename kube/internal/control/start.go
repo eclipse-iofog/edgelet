@@ -43,6 +43,9 @@ type Config struct {
 	// Manifests are additional YAML documents applied after the built-in addons.
 	// Chart objects are supplied by the caller.
 	Manifests []byte
+	// Runtime returns once containerd and the imported images are ready for
+	// kubelet. Nil starts kubelet and kube-controller-manager without waiting.
+	Runtime func(ctx context.Context) error
 }
 
 // Runtime is the running API processes.
@@ -78,7 +81,8 @@ func (r *Runtime) Stop() {
 
 // Start runs kube-apiserver against the open datastore, writes the bridge
 // conflist, then starts kube-controller-manager, kubelet, and kube-proxy.
-// Image import has already finished. Kubelet sets up its volume plugins once
+// The last three start once Config.Runtime returns, which waits for containerd
+// and the image import. Kubelet sets up its volume plugins once
 // kube-controller-manager has created its controllers. The conflist write does not wait on the
 // apiserver and finishes before kubelet creates a sandbox.
 // Addon manifests are applied after those processes, once the apiserver is ready.
@@ -147,6 +151,13 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	}
 	if err := waitReady(ctx, paths.AdminKubeconfig, errCh); err != nil {
 		return stop(err)
+	}
+	// The controllers would mark the node NotReady while a long import holds
+	// kubelet back, and later evict its pods.
+	if cfg.Runtime != nil {
+		if err := cfg.Runtime(ctx); err != nil {
+			return stop(err)
+		}
 	}
 	controllerListen := controllerPort(cfg.Server.HTTPSListenPort)
 	controllerArgs, err := controllerManagerArgs(cfg.Server, cfg.Store.LeaderElect, controllerListen, paths)

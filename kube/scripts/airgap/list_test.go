@@ -37,3 +37,18 @@ func TestImagesForRISCVOmitsUnpublishedAddons(t *testing.T) {
 		t.Fatalf("omitted %d", omitted)
 	}
 }
+
+func TestByDigest(t *testing.T) {
+	tag, digest, _ := strings.Cut(Images()[0], "@")
+	repo := strings.TrimSuffix(tag, ":latest")
+	for _, tc := range []struct{ registry, name, want string }{
+		{"", tag, repo + "@" + digest},
+		{"registry.example", "registry.example/" + tag, "registry.example/" + repo + "@" + digest},
+		{"", "example.com/pause:1", "example.com/pause:1"},
+		{"", Images()[0], Images()[0]},
+	} {
+		if got := ByDigest(tc.registry, tc.name); got != tc.want {
+			t.Errorf("%s with %q: %s", tc.name, tc.registry, got)
+		}
+	}
+}

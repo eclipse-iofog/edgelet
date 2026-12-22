@@ -1,7 +1,7 @@
 //go:build linux && cgo
 
 // Package main is the fat runtime.
-// server starts containerd, imports images, opens the datastore, and then
+// server starts containerd, imports images while it opens the datastore, and
 // starts kube-apiserver, the bridge conflist, kube-controller-manager,
 // kubelet, and kube-proxy. Addon manifests are applied
 // after the API server is ready. The load balancer controller starts then
@@ -33,6 +33,8 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/dispatch"
 	"github.com/eclipse-iofog/edgelet-kube/internal/kubectl"
+	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
+	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
 )
 
 const readyLine = "edgelet-kube runtime"
@@ -83,7 +85,7 @@ func main() {
 	_, _ = fmt.Printf("%s %s\n", readyLine, name)
 }
 
-// serve starts containerd and imports images before the datastore opens.
+// serve starts containerd and opens the datastore while images are imported.
 // The bridge conflist is written before kubelet. kubelet and kube-proxy start
 // with kube-controller-manager, after image import returns.
 // Addon manifests are applied once the API server is ready. The load
@@ -108,8 +110,9 @@ func serve() error {
 	proc, err := boot.Start(ctx, boot.Config{
 		RegistryFile:           loaded.PrivateRegistry,
 		DisableDefaultEndpoint: loaded.DisableDefaultRegistryEndpoint,
-		PauseImage:             loaded.PauseImage,
+		PauseImage:             airgap.ByDigest(loaded.SystemDefaultRegistry, loaded.PauseImage),
 		Registry:               loaded.SystemDefaultRegistry,
+		Images:                 stage.Images(loaded),
 		Datastore: func(ctx context.Context) error {
 			opened, err := datastore.Open(ctx, datastore.Config{
 				DataDir:           loaded.DataDir,
@@ -139,7 +142,7 @@ func serve() error {
 	}
 	defer proc.Stop()
 	defer store.Close()
-	api, err := control.Start(ctx, control.Config{Server: loaded, Store: store})
+	api, err := control.Start(ctx, control.Config{Server: loaded, Store: store, Runtime: proc.Wait})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
