@@ -52,7 +52,13 @@ type Settings struct {
 	// CgroupDriver is used by crun and every discovered runc-type runtime.
 	// Kubelet asks containerd for it. The server always passes it.
 	CgroupDriver cgroup.Driver
+	// StopWithParent stops containerd when the server that started it ends.
+	// StartChild sets it and passes the pipe it needs.
+	StopWithParent bool
 }
+
+// stopWithParentFlag sets Settings.StopWithParent.
+const stopWithParentFlag = "stop-with-parent"
 
 // ParseChildArgs reads the containerd child command line.
 // args[0] is the executable and args[1] is ChildArg.
@@ -104,6 +110,12 @@ func ParseChildArgs(args []string) (Settings, error) {
 				return Settings{}, errors.New("disable-default-registry-endpoint requires true or false")
 			}
 			settings.DisableDefaultEndpoint = flag
+		case stopWithParentFlag:
+			flag, err := strconv.ParseBool(value)
+			if err != nil {
+				return Settings{}, fmt.Errorf("%s requires true or false", stopWithParentFlag)
+			}
+			settings.StopWithParent = flag
 		default:
 			return Settings{}, fmt.Errorf("unknown containerd child flag %q", name)
 		}
