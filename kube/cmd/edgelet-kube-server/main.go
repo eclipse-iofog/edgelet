@@ -27,6 +27,7 @@ import (
 
 	"github.com/eclipse-iofog/edgelet-kube/internal/boot"
 	"github.com/eclipse-iofog/edgelet-kube/internal/bundle"
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/containerd"
 	"github.com/eclipse-iofog/edgelet-kube/internal/control"
@@ -102,6 +103,14 @@ func serve() error {
 	if err := control.CheckSELinux(loaded.SELinux); err != nil {
 		return err
 	}
+	driver, reason := cgroup.Detect()
+	_, _ = fmt.Printf("edgelet-kube: cgroup driver %s: %s\n", driver, reason)
+	if err := cgroup.CheckHost(driver); err != nil {
+		if !errors.Is(err, cgroup.ErrNotV2) || !control.CgroupV1Allowed(loaded.KubeletArg) {
+			return err
+		}
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: warning: continuing because kubelet-arg sets fail-cgroupv1=false: %v\n", err)
+	}
 	// The containerd child inherits PATH. The bridge plugin looks up iptables there.
 	if err := control.PreferBundledBin(loaded.PreferBundledBin); err != nil {
 		return err
@@ -113,6 +122,7 @@ func serve() error {
 		PauseImage:             airgap.ByDigest(loaded.SystemDefaultRegistry, loaded.PauseImage),
 		Registry:               loaded.SystemDefaultRegistry,
 		Images:                 stage.Images(loaded),
+		CgroupDriver:           driver,
 		Datastore: func(ctx context.Context) error {
 			opened, err := datastore.Open(ctx, datastore.Config{
 				DataDir:           loaded.DataDir,
@@ -142,7 +152,7 @@ func serve() error {
 	}
 	defer proc.Stop()
 	defer store.Close()
-	api, err := control.Start(ctx, control.Config{Server: loaded, Store: store, Runtime: proc.Wait})
+	api, err := control.Start(ctx, control.Config{Server: loaded, CgroupDriver: driver, Store: store, Runtime: proc.Wait})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil

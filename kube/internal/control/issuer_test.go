@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
@@ -136,10 +137,11 @@ func bootServer(t *testing.T, srv *config.Server) *Runtime {
 	srv.NodePodCIDR = "10.20.0.0/24"
 	srv.DefaultLocalStoragePath = filepath.Join(dir, "volumes")
 	rt, err := Start(ctx, Config{
-		Server:     *srv,
-		Store:      store,
-		CNIConfDir: filepath.Join(dir, "net.d"),
-		CNIBinDir:  filepath.Join(dir, "bin"),
+		CgroupDriver: cgroup.Systemd,
+		Server:       *srv,
+		Store:        store,
+		CNIConfDir:   filepath.Join(dir, "net.d"),
+		CNIBinDir:    filepath.Join(dir, "bin"),
 	})
 	if err != nil {
 		t.Fatal(err)

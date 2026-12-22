@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/containerd"
 	"github.com/eclipse-iofog/edgelet-kube/internal/images"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
@@ -38,6 +39,8 @@ type Config struct {
 	DisableDefaultEndpoint bool
 	// PauseImage is the sandbox image.
 	PauseImage string
+	// CgroupDriver is the detected driver. Containerd does not start without it.
+	CgroupDriver cgroup.Driver
 	// Registry prefixes pin-list images. Empty leaves those names unchanged.
 	Registry string
 	// Settle is how long a new archive must stay unchanged before import.
@@ -175,6 +178,7 @@ func childArgs(cfg Config) []string {
 	add("cni-conf-dir", cfg.CNIConfDir)
 	add("private-registry", cfg.RegistryFile)
 	add("pause-image", cfg.PauseImage)
+	add("cgroup-driver", string(cfg.CgroupDriver))
 	if cfg.DisableDefaultEndpoint {
 		args = append(args, "--disable-default-registry-endpoint=true")
 	}

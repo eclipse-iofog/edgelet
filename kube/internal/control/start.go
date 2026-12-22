@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/helm"
@@ -30,6 +31,8 @@ import (
 type Config struct {
 	// Server is the loaded server configuration.
 	Server config.Server
+	// CgroupDriver is the detected driver, the same one containerd got.
+	CgroupDriver cgroup.Driver
 	// Store is the open datastore. The API processes use its endpoint.
 	Store *datastore.Store
 	// CNIConfDir is the conflist directory. Empty uses the installed directory.
@@ -123,7 +126,7 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	kArgs, err := kubeletArgs(cfg.Server, advertise, paths, cfg.CNIConfDir, cfg.CNIBinDir)
+	kArgs, err := kubeletArgs(cfg.Server, cfg.CgroupDriver, advertise, paths, cfg.CNIConfDir, cfg.CNIBinDir)
 	if err != nil {
 		return nil, err
 	}

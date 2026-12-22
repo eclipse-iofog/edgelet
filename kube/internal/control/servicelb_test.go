@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	corev1 "k8s.io/api/core/v1"
@@ -181,10 +182,11 @@ func startControl(t *testing.T, disable []string) kubernetes.Interface {
 	srv.DefaultLocalStoragePath = filepath.Join(dir, "volumes")
 	srv.Disable = disable
 	rt, err := Start(ctx, Config{
-		Server:     srv,
-		Store:      store,
-		CNIConfDir: filepath.Join(dir, "net.d"),
-		CNIBinDir:  filepath.Join(dir, "bin"),
+		CgroupDriver: cgroup.Systemd,
+		Server:       srv,
+		Store:        store,
+		CNIConfDir:   filepath.Join(dir, "net.d"),
+		CNIBinDir:    filepath.Join(dir, "bin"),
 	})
 	if err != nil {
 		t.Fatal(err)

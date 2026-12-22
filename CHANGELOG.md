@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Signed images with SBOM and provenance:** the edgelet and debugger images get a BuildKit SBOM and SLSA provenance attestation and a keyless cosign signature. Verify with `cosign verify <image>@<digest> --certificate-identity-regexp '^https://github.com/<owner>/edgelet/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+- **edgelet-kube without systemd:** the server picks the cgroup driver once at start: `systemd` where systemd is the init system, `cgroupfs` elsewhere. Kubelet, containerd and every runc-type runtime get the same driver, and the log names it. There is no setting for it, and a `kubelet-arg` with another `cgroup-driver` stops the start. Hosts with systemd keep their driver and cgroup paths. The server also checks at start that cgroup v2 is mounted and that the cpu, cpuset, memory and pids controllers are available. If not, it stops with an error that says how to fix it.
 
 ### Fixed
 

@@ -24,6 +24,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	kubecontainerd "github.com/eclipse-iofog/edgelet-kube/internal/containerd"
 	kubeimages "github.com/eclipse-iofog/edgelet-kube/internal/images"
 	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
@@ -69,13 +70,14 @@ func TestEmptyDirectoryPinsListBeforeKubelet(t *testing.T) {
 	var mu sync.Mutex
 	var pulled []string
 	proc, err := Start(ctx, Config{
-		Socket:     sock,
-		Root:       filepath.Join(dir, "root"),
-		State:      filepath.Join(dir, "state"),
-		CNIConfDir: filepath.Join(dir, "net.d"),
-		ImagesDir:  imagesDir,
-		Settle:     200 * time.Millisecond,
-		Log:        logFile,
+		CgroupDriver: cgroup.Systemd,
+		Socket:       sock,
+		Root:         filepath.Join(dir, "root"),
+		State:        filepath.Join(dir, "state"),
+		CNIConfDir:   filepath.Join(dir, "net.d"),
+		ImagesDir:    imagesDir,
+		Settle:       200 * time.Millisecond,
+		Log:          logFile,
 		Pull: func(ctx context.Context, ref string) error {
 			mu.Lock()
 			pulled = append(pulled, ref)
@@ -153,12 +155,13 @@ func TestArchiveWithOnePlatformIsImported(t *testing.T) {
 	t.Cleanup(cancel)
 	sock := filepath.Join(dir, "containerd.sock")
 	proc, err := Start(ctx, Config{
-		Socket:     sock,
-		Root:       filepath.Join(dir, "root"),
-		State:      filepath.Join(dir, "state"),
-		CNIConfDir: filepath.Join(dir, "net.d"),
-		ImagesDir:  imagesDir,
-		Log:        io.Discard,
+		CgroupDriver: cgroup.Systemd,
+		Socket:       sock,
+		Root:         filepath.Join(dir, "root"),
+		State:        filepath.Join(dir, "state"),
+		CNIConfDir:   filepath.Join(dir, "net.d"),
+		ImagesDir:    imagesDir,
+		Log:          io.Discard,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -200,14 +203,15 @@ func TestDownloadReplacesOldImageUnderTag(t *testing.T) {
 	t.Cleanup(cancel)
 	sock := filepath.Join(dir, "containerd.sock")
 	proc, err := Start(ctx, Config{
-		Socket:     sock,
-		Root:       filepath.Join(dir, "root"),
-		State:      filepath.Join(dir, "state"),
-		CNIConfDir: filepath.Join(dir, "net.d"),
-		ImagesDir:  filepath.Join(dir, "images"),
-		Images:     []string{tag + "@" + want},
-		Registry:   registry,
-		Log:        io.Discard,
+		CgroupDriver: cgroup.Systemd,
+		Socket:       sock,
+		Root:         filepath.Join(dir, "root"),
+		State:        filepath.Join(dir, "state"),
+		CNIConfDir:   filepath.Join(dir, "net.d"),
+		ImagesDir:    filepath.Join(dir, "images"),
+		Images:       []string{tag + "@" + want},
+		Registry:     registry,
+		Log:          io.Discard,
 		// The image service records the digest without the tag.
 		Pull: func(ctx context.Context, _ string) error {
 			return errors.Join(seedImage(ctx, sock, tag), seedImage(ctx, sock, repo+"@"+want))
@@ -247,12 +251,13 @@ func TestArchiveWithoutLayerIsReported(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	proc, err := Start(ctx, Config{
-		Socket:     filepath.Join(dir, "containerd.sock"),
-		Root:       filepath.Join(dir, "root"),
-		State:      filepath.Join(dir, "state"),
-		CNIConfDir: filepath.Join(dir, "net.d"),
-		ImagesDir:  imagesDir,
-		Log:        logFile,
+		CgroupDriver: cgroup.Systemd,
+		Socket:       filepath.Join(dir, "containerd.sock"),
+		Root:         filepath.Join(dir, "root"),
+		State:        filepath.Join(dir, "state"),
+		CNIConfDir:   filepath.Join(dir, "net.d"),
+		ImagesDir:    imagesDir,
+		Log:          logFile,
 	})
 	if err != nil {
 		t.Fatal(err)

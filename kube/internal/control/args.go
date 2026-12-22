@@ -1,7 +1,6 @@
 package control
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/eclipse-iofog/edgelet-kube/internal/bundle"
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
 	"github.com/eclipse-iofog/edgelet-kube/internal/place"
@@ -119,7 +119,10 @@ func controllerManagerArgs(srv config.Server, leader bool, port int, paths certP
 	return flagArgs(values, srv.KubeControllerManagerArg), nil
 }
 
-func kubeletArgs(srv config.Server, nodeIP string, certs certPaths, cniConfDir, cniBinDir string) ([]string, error) {
+func kubeletArgs(srv config.Server, driver cgroup.Driver, nodeIP string, certs certPaths, cniConfDir, cniBinDir string) ([]string, error) {
+	if _, err := cgroup.Parse(string(driver)); err != nil {
+		return nil, err
+	}
 	confDir, binDir, err := cniDirs(cniConfDir, cniBinDir)
 	if err != nil {
 		return nil, err
@@ -177,22 +180,35 @@ func kubeletArgs(srv config.Server, nodeIP string, certs certPaths, cniConfDir, 
 	}
 	pauseKey, pauseValue := splitArg(srv.KubeletPauseArg())
 	values[pauseKey] = pauseValue
-	// The cgroup driver is systemd, matching crun.
+	// The cgroup driver is the detected one, which containerd also gets.
 	// protect-kernel-defaults is passed when that setting is enabled.
-	extra, err := kubeletExtra(srv.KubeletArg)
+	extra, err := kubeletExtra(srv.KubeletArg, driver)
 	if err != nil {
 		return nil, err
 	}
-	values["cgroup-driver"] = "systemd"
+	values["cgroup-driver"] = string(driver)
 	if srv.ProtectKernelDefaults {
 		values["protect-kernel-defaults"] = "true"
 	}
 	return flagArgs(values, extra), nil
 }
 
+// CgroupV1Allowed reports whether kubelet-arg turns off kubelet's refusal to
+// run on cgroup v1. The last value wins, as it does for kubelet.
+func CgroupV1Allowed(extra []string) bool {
+	allowed := false
+	for _, raw := range extra {
+		if key, value := splitArg(raw); key == "fail-cgroupv1" {
+			fail, err := strconv.ParseBool(value)
+			allowed = err == nil && !fail
+		}
+	}
+	return allowed
+}
+
 // kubeletExtra drops arguments that would select another cgroup driver or
 // override protect-kernel-defaults. The server setting decides that flag.
-func kubeletExtra(extra []string) ([]string, error) {
+func kubeletExtra(extra []string, driver cgroup.Driver) ([]string, error) {
 	if len(extra) == 0 {
 		return nil, nil
 	}
@@ -201,8 +217,8 @@ func kubeletExtra(extra []string) ([]string, error) {
 		key, value := splitArg(raw)
 		switch key {
 		case "cgroup-driver":
-			if value != "systemd" {
-				return nil, errors.New("kubelet cgroup driver is systemd")
+			if value != string(driver) {
+				return nil, fmt.Errorf("kubelet-arg cgroup-driver=%s does not match this host: the detected cgroup driver is %s, so remove the argument", value, driver)
 			}
 		case "protect-kernel-defaults":
 		default:

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
 	"github.com/pelletier/go-toml"
@@ -68,7 +69,7 @@ func TestClientsUseSocket(t *testing.T) {
 }
 
 func TestDefaultRuntimePaths(t *testing.T) {
-	settings, err := ParseChildArgs([]string{"edgelet-kube", ChildArg})
+	settings, err := ParseChildArgs([]string{"edgelet-kube", ChildArg, "--cgroup-driver=systemd"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +127,7 @@ func TestWriteConfigUsesCrun(t *testing.T) {
 		"--shim", filepath.Join(dir, "containerd-shim-runc-v2"),
 		"--cni-bin-dir", filepath.Join(dir, "bin"),
 		"--cni-conf-dir", filepath.Join(dir, "net.d"),
+		"--cgroup-driver", string(cgroup.Systemd),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -265,6 +267,7 @@ func childSettings(t *testing.T, dir string) Settings {
 		"--shim", filepath.Join(dir, "containerd-shim-runc-v2"),
 		"--cni-bin-dir", filepath.Join(dir, "bin"),
 		"--cni-conf-dir", filepath.Join(dir, "net.d"),
+		"--cgroup-driver", string(cgroup.Systemd),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -280,6 +283,7 @@ func TestParseChildRejectsHostPaths(t *testing.T) {
 		"--address", "/run/containerd/containerd.sock",
 		"--root", filepath.Join(dir, "root"),
 		"--state", filepath.Join(dir, "state"),
+		"--cgroup-driver", string(cgroup.Systemd),
 	})
 	if err == nil {
 		t.Fatal("accepted the host containerd socket")
@@ -291,6 +295,7 @@ func TestParseChildRejectsHostPaths(t *testing.T) {
 		"--root", filepath.Join(dir, "root"),
 		"--state", filepath.Join(dir, "state"),
 		"--cni-bin-dir", "/opt/cni/bin",
+		"--cgroup-driver", string(cgroup.Systemd),
 	})
 	if err == nil {
 		t.Fatal("accepted the host cni directory")
@@ -322,6 +327,7 @@ func TestWriteConfigRegistersDiscoveredRuntimes(t *testing.T) {
 		"--shim", filepath.Join(dir, "containerd-shim-runc-v2"),
 		"--cni-bin-dir", filepath.Join(dir, "bin"),
 		"--cni-conf-dir", filepath.Join(dir, "net.d"),
+		"--cgroup-driver", string(cgroup.Systemd),
 	})
 	if err != nil {
 		t.Fatal(err)
