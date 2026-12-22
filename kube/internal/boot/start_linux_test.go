@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,8 +66,8 @@ func TestEmptyDirectoryPinsListBeforeKubelet(t *testing.T) {
 	t.Cleanup(cancel)
 
 	want := airgap.ImagesFor(runtime.GOARCH)
+	var mu sync.Mutex
 	var pulled []string
-	importedBeforeDatastore := false
 	proc, err := Start(ctx, Config{
 		Socket:     sock,
 		Root:       filepath.Join(dir, "root"),
@@ -75,22 +77,24 @@ func TestEmptyDirectoryPinsListBeforeKubelet(t *testing.T) {
 		Settle:     200 * time.Millisecond,
 		Log:        logFile,
 		Pull: func(ctx context.Context, ref string) error {
+			mu.Lock()
 			pulled = append(pulled, ref)
+			mu.Unlock()
 			return seedImage(ctx, sock, ref)
 		},
-		Datastore: func(context.Context) error {
-			importedBeforeDatastore = imagePinned(t, sock, want[0])
-			return nil
-		},
+		Datastore: func(context.Context) error { return nil },
 	})
 	if err != nil {
 		body, _ := os.ReadFile(logFile.Name())
 		t.Fatalf("start: %v\n%s", err, body)
 	}
 	t.Cleanup(proc.Stop)
-	if !importedBeforeDatastore {
-		t.Fatal("datastore opened before image import")
+	if err := proc.Wait(ctx); err != nil {
+		t.Fatal(err)
 	}
+	waitPinned(t, sock, want[len(want)-1])
+	mu.Lock()
+	defer mu.Unlock()
 	if strings.Join(pulled, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("pulled %v", pulled)
 	}
@@ -104,6 +108,9 @@ func TestEmptyDirectoryPinsListBeforeKubelet(t *testing.T) {
 	if !strings.Contains(cmdline, kubecontainerd.ChildArg) {
 		t.Fatalf("cmdline %q", cmdline)
 	}
+
+	repo := want[0][:strings.LastIndex(want[0][:strings.Index(want[0], "@")], ":")]
+	assertNamed(t, sock, repo+want[0][strings.Index(want[0], "@"):])
 
 	const added = "example.com/edgelet-kube-added:1"
 	if err := os.WriteFile(filepath.Join(imagesDir, "added.tar"), dockerTar(t, added), 0o644); err != nil {
@@ -157,6 +164,9 @@ func TestArchiveWithOnePlatformIsImported(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(proc.Stop)
+	if err := proc.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
 	assertPinned(t, sock, []string{tagged + "@" + index})
 	assertNamed(t, sock, "example.com/platform/app@"+index)
 	assertTarget(t, sock, tagged, index)
@@ -175,6 +185,89 @@ func TestArchiveWithOnePlatformIsImported(t *testing.T) {
 		assertTarget(t, sock, name, newer)
 	}
 	assertTarget(t, sock, tagged+"@"+index, index)
+}
+
+// The tag can point at another image before the pinned one is downloaded: an
+// earlier list used it, or a pod pulled it by tag.
+func TestDownloadReplacesOldImageUnderTag(t *testing.T) {
+	const tag = "docker.io/portainer/pause:latest"
+	const repo = "docker.io/portainer/pause"
+	const registry = "registry.example"
+	want := "sha256:" + strings.Repeat("a", 64)
+	dir := filepath.Join("/tmp", fmt.Sprintf("edgelet-kube-retag-%d", os.Getpid()))
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	sock := filepath.Join(dir, "containerd.sock")
+	proc, err := Start(ctx, Config{
+		Socket:     sock,
+		Root:       filepath.Join(dir, "root"),
+		State:      filepath.Join(dir, "state"),
+		CNIConfDir: filepath.Join(dir, "net.d"),
+		ImagesDir:  filepath.Join(dir, "images"),
+		Images:     []string{tag + "@" + want},
+		Registry:   registry,
+		Log:        io.Discard,
+		// The image service records the digest without the tag.
+		Pull: func(ctx context.Context, _ string) error {
+			return errors.Join(seedImage(ctx, sock, tag), seedImage(ctx, sock, repo+"@"+want))
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(proc.Stop)
+	if err := proc.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	last := registry + "/" + tag
+	waitPinned(t, sock, last)
+	for _, name := range []string{tag, tag + "@" + want, repo + "@" + want, last, last + "@" + want, registry + "/" + repo + "@" + want} {
+		assertTarget(t, sock, name, want)
+	}
+}
+
+func TestArchiveWithoutLayerIsReported(t *testing.T) {
+	dir := filepath.Join("/tmp", fmt.Sprintf("edgelet-kube-layer-%d", os.Getpid()))
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	imagesDir := filepath.Join(dir, "images")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tagged = "example.com/layer/app:1"
+	body, _ := platformTar(t, tagged, "first", ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Digest: digest.FromString("absent layer"), Size: 12})
+	if err := os.WriteFile(filepath.Join(imagesDir, "app.tar"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logFile, err := os.Create(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logFile.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	proc, err := Start(ctx, Config{
+		Socket:     filepath.Join(dir, "containerd.sock"),
+		Root:       filepath.Join(dir, "root"),
+		State:      filepath.Join(dir, "state"),
+		CNIConfDir: filepath.Join(dir, "net.d"),
+		ImagesDir:  imagesDir,
+		Log:        logFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(proc.Stop)
+	if err := proc.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(logFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "app.tar does not contain "+tagged) {
+		t.Fatalf("log %s", out)
+	}
 }
 
 // platformTar is an OCI archive whose image index also lists an absent platform.
@@ -268,6 +361,16 @@ func seedImage(ctx context.Context, socket, ref string) error {
 		return err
 	}
 	return nil
+}
+
+// waitPinned waits for the last download, which ends after Process.Wait.
+func waitPinned(t *testing.T, socket, name string) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); !imagePinned(t, socket, name); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s is not pinned, have %v", name, imageNames(t, socket))
+		}
+	}
 }
 
 func assertPinned(t *testing.T, socket string, names []string) {

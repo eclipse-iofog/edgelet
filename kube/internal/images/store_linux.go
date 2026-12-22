@@ -13,6 +13,8 @@ import (
 	ctdimages "github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/platforms"
+	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	kubecontainerd "github.com/eclipse-iofog/edgelet-kube/internal/containerd"
 	"google.golang.org/grpc"
 	runtimev1 "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -48,6 +50,40 @@ func openStore(socket string) (Store, error) {
 		conn:   conn,
 		images: runtimev1.NewImageServiceClient(conn),
 	}, nil
+}
+
+func (s *criStore) Lookup(ctx context.Context, name string) (string, error) {
+	ctx = namespaces.WithNamespace(ctx, Namespace)
+	image, err := imageByName(ctx, s.client.ImageService(), name)
+	if errdefs.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("look up %s: %w", name, err)
+	}
+	usable, err := s.complete(ctx, image)
+	if err == nil && !usable {
+		// A pull skips a layer another image already unpacked. The image runs
+		// from its snapshot although that layer is not stored.
+		usable, err = containerd.NewImage(s.client, image).IsUnpacked(ctx, config.DefaultSnapshotter)
+		if errdefs.IsNotFound(err) {
+			return "", nil
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("look up %s: %w", name, err)
+	}
+	if !usable {
+		return "", nil
+	}
+	return image.Target.Digest.String(), nil
+}
+
+// complete reports whether every blob for this platform is stored.
+func (s *criStore) complete(ctx context.Context, image ctdimages.Image) (bool, error) {
+	// Check answers true when only the manifest is stored, and lists the rest as missing.
+	ok, _, _, missing, err := ctdimages.Check(ctx, s.client.ContentStore(), image.Target, platforms.Default())
+	return ok && len(missing) == 0, err
 }
 
 func (s *criStore) Pull(ctx context.Context, ref string) error {
@@ -167,6 +203,9 @@ func (s *criStore) Retag(ctx context.Context, from, to string) error {
 	image, err := service.Get(ctx, from)
 	if err != nil {
 		return fmt.Errorf("retag %s: %w", from, err)
+	}
+	if current, err := service.Get(ctx, to); err == nil && current.Target.Digest == image.Target.Digest {
+		return nil
 	}
 	image.Name = to
 	if _, err := service.Create(ctx, image); err != nil {

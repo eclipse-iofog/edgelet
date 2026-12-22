@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -235,11 +236,15 @@ func TestReadyz(t *testing.T) {
 		}
 		return err
 	}
+	runtimeReady := false
 	kubeletStarted := make(chan struct{})
 	proxyStarted := make(chan struct{})
 	var kubeletArgsSeen []string
 	var proxyArgsSeen []string
 	startKubelet = func(ctx context.Context, args []string, beforeVolumes func()) error {
+		if !runtimeReady {
+			t.Error("kubelet started before the images were ready")
+		}
 		beforeVolumes()
 		if body := controllerHealth(ctx, t, filepath.Join(dir, "server", "tls", "ca.crt"), controllerPort(srv.HTTPSListenPort)); !controllersListed(body) {
 			t.Errorf("kubelet sets up volumes before the controllers were created: %s", body)
@@ -264,6 +269,15 @@ func TestReadyz(t *testing.T) {
 		CNIConfDir: cniConf,
 		CNIBinDir:  cniBin,
 		Manifests:  extra,
+		Runtime: func(context.Context) error {
+			time.Sleep(200 * time.Millisecond)
+			if conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(controllerPort(srv.HTTPSListenPort)))); err == nil {
+				_ = conn.Close()
+				t.Error("kube-controller-manager started before the images were ready")
+			}
+			runtimeReady = true
+			return nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -50,6 +50,20 @@ func PrefixedNames(registry, ref string) []string {
 	return out
 }
 
+// ByDigest returns the repository and pinned digest of name, a pin-list tag with
+// or without the registry prefix. A pod can start before the pinned image is
+// downloaded, and the tag alone could then fetch another image. Any other name
+// is returned unchanged.
+func ByDigest(registry, name string) string {
+	for _, image := range Images() {
+		tag, digest, pinned := strings.Cut(image, "@")
+		if pinned && Resolve(registry, tag) == name {
+			return name[:strings.LastIndex(name, ":")] + "@" + digest
+		}
+	}
+	return name
+}
+
 func cleanRegistry(registry string) string {
 	return strings.Trim(strings.TrimSpace(registry), "/")
 }
