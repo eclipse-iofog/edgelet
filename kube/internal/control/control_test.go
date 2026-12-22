@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/charts"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
@@ -264,11 +265,12 @@ func TestReadyz(t *testing.T) {
 		return nil
 	}
 	rt, err := Start(ctx, Config{
-		Server:     srv,
-		Store:      store,
-		CNIConfDir: cniConf,
-		CNIBinDir:  cniBin,
-		Manifests:  extra,
+		CgroupDriver: cgroup.Systemd,
+		Server:       srv,
+		Store:        store,
+		CNIConfDir:   cniConf,
+		CNIBinDir:    cniBin,
+		Manifests:    extra,
 		Runtime: func(context.Context) error {
 			time.Sleep(200 * time.Millisecond)
 			if conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(controllerPort(srv.HTTPSListenPort)))); err == nil {
@@ -453,7 +455,7 @@ func TestKubeletAndProxyUseNodeNetwork(t *testing.T) {
 	}
 	cniConf := filepath.Join(srv.DataDir, "net.d")
 	cniBin := filepath.Join(srv.DataDir, "bin")
-	kubelet, err := kubeletArgs(srv, srv.NodeIP, certs, cniConf, cniBin)
+	kubelet, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, cniConf, cniBin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +512,7 @@ func TestKubeletAndProxyUseNodeNetwork(t *testing.T) {
 	}
 
 	srv.NodeTaint = []string{"dedicated=lab:NoSchedule"}
-	withTaint, err := kubeletArgs(srv, srv.NodeIP, certs, cniConf, cniBin)
+	withTaint, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, cniConf, cniBin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +523,7 @@ func TestKubeletAndProxyUseNodeNetwork(t *testing.T) {
 	if strings.Contains(taintArgs, "control-plane") {
 		t.Fatalf("taint args %s", taintArgs)
 	}
-	if _, err := kubeletArgs(srv, srv.NodeIP, certs, cniConf, "/opt/cni/bin"); err == nil {
+	if _, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, cniConf, "/opt/cni/bin"); err == nil {
 		t.Fatal("accepted the host cni directory")
 	}
 }
@@ -534,7 +536,7 @@ func TestKubeletProtectsKernelDefaults(t *testing.T) {
 	srv.ProtectKernelDefaults = true
 	srv.KubeletArg = []string{"protect-kernel-defaults=false", "v=2"}
 	certs := certPaths{KubeletKubeconfig: filepath.Join(srv.DataDir, "kubelet.kubeconfig")}
-	args, err := kubeletArgs(srv, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin"))
+	args, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +560,7 @@ func TestKubeletProtectsKernelDefaults(t *testing.T) {
 
 	srv.ProtectKernelDefaults = false
 	srv.KubeletArg = []string{"cgroup-driver=cgroupfs"}
-	if _, err := kubeletArgs(srv, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin")); err == nil {
+	if _, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin")); err == nil {
 		t.Fatal("accepted a cgroupfs driver")
 	}
 }

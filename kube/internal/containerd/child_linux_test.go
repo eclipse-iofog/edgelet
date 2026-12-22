@@ -54,6 +54,7 @@ func TestChildServesCRI(t *testing.T) {
 		"--shim", filepath.Join(dir, "containerd-shim-runc-v2"),
 		"--cni-bin-dir", filepath.Join(dir, "bin"),
 		"--cni-conf-dir", filepath.Join(dir, "net.d"),
+		"--cgroup-driver", "systemd",
 	)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -132,7 +133,7 @@ func TestChildUsesRuntimePaths(t *testing.T) {
 		_ = os.Remove(logFile.Name())
 	}()
 
-	cmd := exec.Command(os.Args[0], ChildArg)
+	cmd := exec.Command(os.Args[0], ChildArg, "--cgroup-driver=systemd")
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
