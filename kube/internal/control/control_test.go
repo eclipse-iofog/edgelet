@@ -25,6 +25,7 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
 	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
 	"github.com/sirupsen/logrus"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -35,7 +36,7 @@ import (
 func TestMain(m *testing.M) {
 	logrus.SetOutput(io.Discard)
 	klog.SetOutput(io.Discard)
-	startKubelet = func(ctx context.Context, _ []string) error {
+	startKubelet = func(ctx context.Context, _ []string, _ func()) error {
 		<-ctx.Done()
 		return nil
 	}
@@ -224,8 +225,8 @@ func TestReadyz(t *testing.T) {
 		startKubeProxy = origProxy
 		startHelm = origHelm
 	})
-	startHelm = func(ctx context.Context, kubeconfig string, srv config.Server) error {
-		err := origHelm(ctx, kubeconfig, srv)
+	startHelm = func(ctx context.Context, kubeconfig string, srv config.Server, elect bool) error {
+		err := origHelm(ctx, kubeconfig, srv, elect)
 		if err != nil && ctx.Err() == nil {
 			select {
 			case helmErr <- err:
@@ -238,7 +239,11 @@ func TestReadyz(t *testing.T) {
 	proxyStarted := make(chan struct{})
 	var kubeletArgsSeen []string
 	var proxyArgsSeen []string
-	startKubelet = func(ctx context.Context, args []string) error {
+	startKubelet = func(ctx context.Context, args []string, beforeVolumes func()) error {
+		beforeVolumes()
+		if body := controllerHealth(ctx, t, filepath.Join(dir, "server", "tls", "ca.crt"), controllerPort(srv.HTTPSListenPort)); !controllersListed(body) {
+			t.Errorf("kubelet sets up volumes before the controllers were created: %s", body)
+		}
 		if _, err := os.Stat(filepath.Join(cniConf, network.FileName)); err != nil {
 			t.Errorf("conflist missing when kubelet started: %v", err)
 		}
@@ -377,9 +382,9 @@ func TestReadyz(t *testing.T) {
 	}
 	assertCharts(t, rt.Kubeconfig, chartNames)
 	assertStagedCharts(t, client)
-	waitHelmLease(t, client)
 	waitHelmJob(t, client, "helm-install-traefik")
 	waitHelmJob(t, client, "helm-install-cert-manager")
+	assertNoHelmLease(t, client)
 	select {
 	case err := <-helmErr:
 		t.Fatal(err)
@@ -728,26 +733,13 @@ func waitHelmJob(t *testing.T, client kubernetes.Interface, name string) {
 	}
 }
 
-func waitHelmLease(t *testing.T, client kubernetes.Interface) {
+// assertNoHelmLease runs after the controller created its jobs. SQLite has a
+// single writer, so the controller takes no lease.
+func assertNoHelmLease(t *testing.T, client kubernetes.Interface) {
 	t.Helper()
-	ctx := t.Context()
-	deadline := time.NewTimer(60 * time.Second)
-	defer deadline.Stop()
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-	var last error
-	for {
-		_, last = client.CoordinationV1().Leases("kube-system").Get(ctx, helm.LeaseName, metav1.GetOptions{})
-		if last == nil {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-deadline.C:
-			t.Fatalf("helm controller lease: %v", last)
-		case <-ticker.C:
-		}
+	_, err := client.CoordinationV1().Leases("kube-system").Get(t.Context(), helm.LeaseName, metav1.GetOptions{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("helm controller lease: %v", err)
 	}
 }
 

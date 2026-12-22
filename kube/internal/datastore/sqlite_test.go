@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 )
@@ -133,4 +135,26 @@ func journalMode(t *testing.T, path string) byte {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+func TestStoreOutlivesContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	store, err := Open(ctx, Config{DataDir: t.TempDir()})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	socket := strings.TrimPrefix(store.Endpoint, "unix://")
+	cancel()
+	time.Sleep(200 * time.Millisecond)
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatalf("datastore stopped before Close: %v", err)
+	}
+	_ = conn.Close()
+	store.Close()
+	if conn, err := net.Dial("unix", socket); err == nil {
+		_ = conn.Close()
+		t.Fatal("datastore is still serving after Close")
+	}
 }

@@ -51,7 +51,9 @@ func apiServerArgs(srv config.Server, endpoint, advertise, encryptionFile string
 		"enable-aggregator-routing":          "true",
 		"enable-admission-plugins":           "NodeRestriction," + place.PluginName,
 		"profiling":                          "false",
-		"cert-dir":                           paths.Dir,
+		// Without it, shutdown waits up to a minute for open watches.
+		"shutdown-send-retry-after": "true",
+		"cert-dir":                  paths.Dir,
 	}
 	if paths.APIServerCert != "" && paths.APIServerKey != "" {
 		values["kubelet-client-certificate"] = paths.APIServerCert

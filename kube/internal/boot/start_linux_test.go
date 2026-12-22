@@ -6,10 +6,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,6 +129,120 @@ func TestEmptyDirectoryPinsListBeforeKubelet(t *testing.T) {
 	}
 }
 
+// The archive holds the image for this platform only, as the packaged one does.
+func TestArchiveWithOnePlatformIsImported(t *testing.T) {
+	dir := filepath.Join("/tmp", fmt.Sprintf("edgelet-kube-platform-%d", os.Getpid()))
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	imagesDir := filepath.Join(dir, "images")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tagged = "example.com/platform/app:1"
+	body, index := platformTar(t, tagged, "first")
+	if err := os.WriteFile(filepath.Join(imagesDir, "app.tar"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	sock := filepath.Join(dir, "containerd.sock")
+	proc, err := Start(ctx, Config{
+		Socket:     sock,
+		Root:       filepath.Join(dir, "root"),
+		State:      filepath.Join(dir, "state"),
+		CNIConfDir: filepath.Join(dir, "net.d"),
+		ImagesDir:  imagesDir,
+		Log:        io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(proc.Stop)
+	assertPinned(t, sock, []string{tagged + "@" + index})
+	assertNamed(t, sock, "example.com/platform/app@"+index)
+	assertTarget(t, sock, tagged, index)
+
+	// A newer archive with the same tag moves the tag.
+	body, newer := platformTar(t, tagged, "second")
+	if err := os.WriteFile(filepath.Join(imagesDir, "newer.tar"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(15 * time.Second); !imagePinned(t, sock, tagged+"@"+newer); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("newer image was not imported, have %v", imageNames(t, sock))
+		}
+	}
+	for _, name := range []string{tagged, tagged + "@" + newer, "example.com/platform/app@" + newer} {
+		assertTarget(t, sock, name, newer)
+	}
+	assertTarget(t, sock, tagged+"@"+index, index)
+}
+
+// platformTar is an OCI archive whose image index also lists an absent platform.
+// layers are listed in the manifest and left out of the archive.
+func platformTar(t *testing.T, tagged, author string, layers ...ocispec.Descriptor) ([]byte, string) {
+	t.Helper()
+	blobs := map[string][]byte{}
+	add := func(mediaType string, value any) ocispec.Descriptor {
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := digest.FromBytes(body)
+		blobs["blobs/sha256/"+d.Encoded()] = body
+		return ocispec.Descriptor{MediaType: mediaType, Digest: d, Size: int64(len(body))}
+	}
+	platform := ocispec.Platform{OS: "linux", Architecture: runtime.GOARCH}
+	config := add(ocispec.MediaTypeImageConfig, ocispec.Image{Author: author, Platform: platform, RootFS: ocispec.RootFS{Type: "layers"}})
+	here := add(ocispec.MediaTypeImageManifest, ocispec.Manifest{MediaType: ocispec.MediaTypeImageManifest, Config: config, Layers: append([]ocispec.Descriptor{}, layers...)})
+	here.Platform = &platform
+	absent := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("absent"), Size: 6, Platform: &ocispec.Platform{OS: "linux", Architecture: "s390x"}}
+	index := add(ocispec.MediaTypeImageIndex, ocispec.Index{MediaType: ocispec.MediaTypeImageIndex, Manifests: []ocispec.Descriptor{here, absent}})
+	name := tagged + "@" + index.Digest.String()
+	index.Annotations = map[string]string{images.AnnotationImageName: name}
+	top, err := json.Marshal(ocispec.Index{Manifests: []ocispec.Descriptor{index}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs["index.json"] = top
+	blobs["oci-layout"] = []byte(`{"imageLayoutVersion":"1.0.0"}`)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for file, body := range blobs {
+		if err := tw.WriteHeader(&tar.Header{Name: file, Mode: 0o644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes(), index.Digest.String()
+}
+
+func assertNamed(t *testing.T, socket, name string) {
+	t.Helper()
+	if names := imageNames(t, socket); !slices.Contains(names, name) {
+		t.Fatalf("%s is not recorded, have %v", name, names)
+	}
+}
+
+func assertTarget(t *testing.T, socket, name, want string) {
+	t.Helper()
+	client := imageClient(t, socket)
+	defer func() {
+		_ = client.Close()
+	}()
+	image, err := client.ImageService().Get(namespaces.WithNamespace(t.Context(), kubeimages.Namespace), name)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if got := image.Target.Digest.String(); got != want {
+		t.Fatalf("%s is %s, want %s", name, got, want)
+	}
+}
+
 func seedImage(ctx context.Context, socket, ref string) error {
 	client, err := containerd.New(socket, containerd.WithDefaultNamespace(kubeimages.Namespace))
 	if err != nil {
@@ -135,11 +252,15 @@ func seedImage(ctx context.Context, socket, ref string) error {
 		_ = client.Close()
 	}()
 	ctx = namespaces.WithNamespace(ctx, kubeimages.Namespace)
+	target := digest.FromString(ref)
+	if _, pinned, ok := strings.Cut(ref, "@"); ok {
+		target = digest.Digest(pinned)
+	}
 	_, err = client.ImageService().Create(ctx, images.Image{
 		Name: ref,
 		Target: ocispec.Descriptor{
 			MediaType: ocispec.MediaTypeImageManifest,
-			Digest:    digest.FromString(ref),
+			Digest:    target,
 			Size:      int64(len(ref)),
 		},
 	})

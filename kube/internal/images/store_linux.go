@@ -61,40 +61,72 @@ func (s *criStore) Pull(ctx context.Context, ref string) error {
 	return s.keepNames(ctx, ref)
 }
 
+func (s *criStore) Keep(ctx context.Context, ref string) error {
+	return s.keepNames(ctx, ref)
+}
+
 func (s *criStore) keepNames(ctx context.Context, ref string) error {
 	ctx = namespaces.WithNamespace(ctx, Namespace)
 	service := s.client.ImageService()
 	source, err := imageByName(ctx, service, ref)
+	if errdefs.IsNotFound(err) {
+		if _, named := service.Get(ctx, ref); named == nil {
+			// An archive can name an image with a digest that is not its own.
+			return nil
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("pull %s: %w", ref, err)
 	}
-	tag, _, _ := strings.Cut(ref, "@")
-	for _, name := range []string{ref, tag} {
+	tag, digest, pinned := strings.Cut(ref, "@")
+	names := []string{ref, tag}
+	if i := strings.LastIndex(tag, ":"); pinned && i > strings.LastIndex(tag, "/") {
+		// Kubelet looks up a tag and digest reference without its tag.
+		names = append(names, tag[:i]+"@"+digest)
+	}
+	for _, name := range names {
 		if name == "" || name == source.Name {
 			continue
 		}
 		image := source
 		image.Name = name
-		if _, err := service.Create(ctx, image); err != nil && !errdefs.IsAlreadyExists(err) {
+		_, err := service.Create(ctx, image)
+		if errdefs.IsAlreadyExists(err) {
+			// The tag can still name the image an earlier list pinned.
+			var current ctdimages.Image
+			current, err = service.Get(ctx, name)
+			if err == nil && current.Target.Digest != image.Target.Digest {
+				_, err = service.Update(ctx, image, "target")
+			}
+		}
+		if err != nil {
 			return fmt.Errorf("pull %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
+// imageByName finds ref under the names the image service and this package
+// record. A tag can move, so a ref with a digest matches only that digest.
 func imageByName(ctx context.Context, service ctdimages.Store, ref string) (ctdimages.Image, error) {
-	if image, err := service.Get(ctx, ref); err == nil || !errdefs.IsNotFound(err) {
-		return image, err
+	tag, digest, pinned := strings.Cut(ref, "@")
+	names := []string{ref}
+	if pinned {
+		if i := strings.LastIndex(tag, ":"); i > strings.LastIndex(tag, "/") {
+			names = append(names, tag[:i]+"@"+digest)
+		}
+		names = append(names, tag)
 	}
-	tag, digest, hasDigest := strings.Cut(ref, "@")
-	if image, err := service.Get(ctx, tag); err == nil || !errdefs.IsNotFound(err) {
-		return image, err
-	}
-	if hasDigest {
-		if i := strings.LastIndex(tag, ":"); i > 0 {
-			if image, err := service.Get(ctx, tag[:i]+"@"+digest); err == nil || !errdefs.IsNotFound(err) {
-				return image, err
-			}
+	for _, name := range names {
+		image, err := service.Get(ctx, name)
+		if errdefs.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return ctdimages.Image{}, err
+		}
+		if !pinned || image.Target.Digest.String() == digest {
+			return image, nil
 		}
 	}
 	return ctdimages.Image{}, errdefs.ErrNotFound
@@ -109,7 +141,8 @@ func (s *criStore) Import(ctx context.Context, path string) ([]string, error) {
 		_ = reader.Close()
 	}()
 	ctx = namespaces.WithNamespace(ctx, Namespace)
-	imported, err := s.client.Import(ctx, reader, containerd.WithAllPlatforms(true))
+	// An archive holds one platform. Its image indexes still list the others.
+	imported, err := s.client.Import(ctx, reader, containerd.WithAllPlatforms(true), containerd.WithSkipMissing())
 	if err != nil {
 		return nil, fmt.Errorf("import %s: %w", path, err)
 	}

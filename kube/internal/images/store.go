@@ -17,6 +17,8 @@ const (
 // Store pulls, imports, and pins images in Namespace.
 type Store interface {
 	Pull(ctx context.Context, ref string) error
+	// Keep records the names kubelet can look up a present image by.
+	Keep(ctx context.Context, ref string) error
 	Import(ctx context.Context, path string) ([]string, error)
 	// Retag copies from to another name in Namespace.
 	Retag(ctx context.Context, from, to string) error
