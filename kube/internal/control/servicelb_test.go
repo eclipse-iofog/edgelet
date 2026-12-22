@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -47,9 +48,61 @@ func TestNodeIPForServices(t *testing.T) {
 	if got != "192.0.2.11" {
 		t.Fatalf("address %s", got)
 	}
+	origHost := hostIPs
+	t.Cleanup(func() { hostIPs = origHost })
+	hostIPs = func() ([]net.IP, error) { return []net.IP{net.ParseIP(srv.AdvertiseAddress)}, nil }
+	got, err = nodeIP(srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != srv.AdvertiseAddress {
+		t.Fatalf("address %s with a local advertise-address", got)
+	}
 	srv.NodeIP = "not-an-ip"
 	if _, err := nodeIP(srv); err == nil {
 		t.Fatal("accepted a bad node IP")
+	}
+}
+
+func TestDefaultNodeIPIsOnThisHost(t *testing.T) {
+	origHost, origLookup := hostIPs, lookupIP
+	t.Cleanup(func() { hostIPs, lookupIP = origHost, origLookup })
+	other, v4, v6 := net.ParseIP("198.51.100.7"), net.ParseIP("192.0.2.11"), net.ParseIP("2001:db8::11")
+	hostIPs = func() ([]net.IP, error) { return []net.IP{v6, v4}, nil }
+	route, routeErr := utilnet.ChooseHostInterface()
+	for _, test := range []struct {
+		name     string
+		node     string
+		resolved []net.IP
+		want     net.IP
+	}{
+		{"on this host", "node-a", []net.IP{v4}, v4},
+		{"another machine first", "node-a", []net.IP{other, v4}, v4},
+		{"IPv4 before IPv6", "node-a", []net.IP{v6, v4}, v4},
+		{"IPv6 only", "node-a", []net.IP{other, v6}, v6},
+		{"another machine", "node-a", []net.IP{other}, nil},
+		{"loopback", "node-a", []net.IP{net.ParseIP("127.0.1.1")}, nil},
+		{"not resolved", "node-a", nil, nil},
+		{"address as name", v4.String(), nil, v4},
+		{"other address as name", other.String(), nil, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lookupIP = func(string) ([]net.IP, error) { return test.resolved, nil }
+			want := test.want
+			if want == nil {
+				if routeErr != nil {
+					t.Skip(routeErr)
+				}
+				want = route
+			}
+			got, err := kubeletNodeIP(test.node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Equal(want) {
+				t.Fatalf("address %s, want %s", got, want)
+			}
+		})
 	}
 }
 
