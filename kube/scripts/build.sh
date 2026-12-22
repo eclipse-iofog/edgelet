@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the thin edgelet-kube binary and the fat runtime it extracts.
-# Thin is CGO_ENABLED=0. Fat is CGO_ENABLED=1.
+# Thin is CGO_ENABLED=0. Fat is CGO_ENABLED=1 and linked statically, so it
+# runs on hosts without glibc.
 # The zstd bundle holds the fat runtime and the aux binaries. It holds no OCI image.
 # The airgap image archive is published beside this binary. It is not embedded here.
 # On macOS the Linux binaries are built inside the embed image, which has the C toolchain.
@@ -87,6 +88,28 @@ cc_for_arch() {
 	esac
 }
 
+# require_static fails when an ELF file under the given paths asks for a
+# dynamic loader or a shared library.
+require_static() {
+	local file headers dynamic=0 checked=0
+	while IFS= read -r -d '' file; do
+		[ "$(head -c 4 "$file" | od -An -t x1 | tr -d ' \n')" = 7f454c46 ] || continue
+		checked=$((checked + 1))
+		headers=$(LC_ALL=C readelf -W -l -d "$file")
+		if grep -Eq 'INTERP|\(NEEDED\)' <<<"$headers"; then
+			echo "dynamic binary: $file" >&2
+			grep -E 'interpreter|\(NEEDED\)' <<<"$headers" >&2 || true
+			dynamic=1
+		fi
+	done < <(find "$@" -type f -print0)
+	if [ "$checked" -eq 0 ]; then
+		echo "no ELF binary in $*" >&2
+		return 1
+	fi
+	[ "$dynamic" -eq 0 ] || return 1
+	echo "static check: ${checked} binaries"
+}
+
 arch="${ARCH:-amd64}"
 case "$arch" in
 amd64|arm64|arm|riscv64) ;;
@@ -108,9 +131,10 @@ k8s_minor=${k8s_minor%%.*}
 # -s -w omit the symbol table and DWARF info. The fat runtime is stripped
 # before it is packed, so the thin binary does not carry them either.
 version_ldflags="-X k8s.io/component-base/version.gitVersion=${k8s_version} -X k8s.io/component-base/version.gitMajor=${k8s_major} -X k8s.io/component-base/version.gitMinor=${k8s_minor} -X k8s.io/client-go/pkg/version.gitVersion=${k8s_version} -X k8s.io/client-go/pkg/version.gitMajor=${k8s_major} -X k8s.io/client-go/pkg/version.gitMinor=${k8s_minor}"
-ldflags="-s -w ${version_ldflags}"
+ldflags="-s -w ${version_ldflags} -extldflags \"-static -lm -ldl -lpthread\""
 # Fat tags match the embed runtime. The thin launcher only drops CLI docs.
-fat_tags="netcgo osusergo urfave_cli_no_docs sqlite_omit_load_extension apparmor seccomp"
+# netgo keeps name lookup in Go. Static glibc getaddrinfo loads the host NSS modules and can crash.
+fat_tags="netgo osusergo static_build urfave_cli_no_docs sqlite_omit_load_extension apparmor seccomp"
 thin_tags="urfave_cli_no_docs"
 goarm=""
 if [ "$arch" = arm ]; then
@@ -129,6 +153,8 @@ env CGO_ENABLED=1 GOOS=linux GOARCH="$arch" CC="$cc" "${goarm_env[@]}" \
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 bash scripts/bundle-stage.sh assemble "$stage" "$root" build/edgelet-kube-server
+require_static "$stage"
 env -u GOOS -u GOARCH go run ./scripts/pack -stage "$stage" -out cmd/edgelet-kube/embed
 env CGO_ENABLED=0 GOOS=linux GOARCH="$arch" "${goarm_env[@]}" \
 	go build -trimpath -tags "${thin_tags}" -ldflags "-s -w" -o build/edgelet-kube ./cmd/edgelet-kube
+require_static build/edgelet-kube
