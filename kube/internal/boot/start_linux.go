@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
@@ -56,8 +55,8 @@ type Config struct {
 
 // Process is the containerd child started before image import.
 type Process struct {
-	cmd  *exec.Cmd
-	stop sync.Once
+	child *containerd.Child
+	stop  sync.Once
 
 	imported  chan struct{}
 	importErr error
@@ -77,10 +76,10 @@ func (p *Process) Wait(ctx context.Context) error {
 
 // Pid is the containerd child process id.
 func (p *Process) Pid() int {
-	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+	if p == nil {
 		return 0
 	}
-	return p.cmd.Process.Pid
+	return p.child.Pid()
 }
 
 // Stop ends the containerd child.
@@ -89,7 +88,7 @@ func (p *Process) Stop() {
 		return
 	}
 	p.stop.Do(func() {
-		containerd.StopChild(p.cmd)
+		p.child.Stop()
 	})
 }
 
@@ -108,11 +107,11 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	if cfg.Log != nil {
 		stdout, stderr = cfg.Log, cfg.Log
 	}
-	cmd, err := containerd.StartChild(childArgs(cfg), stdout, stderr)
+	child, err := containerd.StartChild(childArgs(cfg), stdout, stderr)
 	if err != nil {
 		return nil, err
 	}
-	proc := &Process{cmd: cmd, imported: make(chan struct{})}
+	proc := &Process{child: child, imported: make(chan struct{})}
 	go func() {
 		defer close(proc.imported)
 		if proc.importErr = waitReady(ctx, socket); proc.importErr != nil {
