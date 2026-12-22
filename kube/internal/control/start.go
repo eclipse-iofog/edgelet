@@ -122,15 +122,19 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	address, err := nodeIP(cfg.Server)
+	if err != nil {
+		return nil, err
+	}
 	paths, err := ensureCerts(cfg.Server)
 	if err != nil {
 		return nil, err
 	}
-	kArgs, err := kubeletArgs(cfg.Server, cfg.CgroupDriver, advertise, paths, cfg.CNIConfDir, cfg.CNIBinDir)
+	kArgs, err := kubeletArgs(cfg.Server, cfg.CgroupDriver, address, paths, cfg.CNIConfDir, cfg.CNIBinDir)
 	if err != nil {
 		return nil, err
 	}
-	pArgs, err := kubeProxyArgs(cfg.Server, advertise, paths)
+	pArgs, err := kubeProxyArgs(cfg.Server, address, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -200,10 +204,6 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 		})
 	}
 	if !addonDisabled(cfg.Server.Disable, "servicelb") {
-		address, err := nodeIP(cfg.Server)
-		if err != nil {
-			return stop(err)
-		}
 		rt.launch(ctx, "servicelb", errCh, func(ctx context.Context) error {
 			return startLoadBalancer(ctx, paths.AdminKubeconfig, address)
 		})

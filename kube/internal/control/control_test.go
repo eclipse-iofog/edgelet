@@ -205,6 +205,7 @@ func TestReadyz(t *testing.T) {
 	srv.BindAddress = "127.0.0.1"
 	srv.HTTPSListenPort = freePort(t)
 	srv.NodeIP = "192.0.2.10"
+	srv.AdvertiseAddress = "198.51.100.8"
 	srv.ClusterCIDR = "10.20.0.0/16"
 	srv.ServiceCIDR = "10.50.0.0/16"
 	srv.ClusterDNS = "10.50.0.25"
@@ -322,6 +323,8 @@ func TestReadyz(t *testing.T) {
 		"--cni-bin-dir=" + cniBin,
 		"--pod-infra-container-image=" + config.DefaultPauseImage,
 		"--proxy-mode=iptables",
+		"--node-ip=" + srv.NodeIP,
+		"--bind-address=" + srv.NodeIP,
 		"--cluster-cidr=" + srv.ClusterCIDR,
 		"--cgroup-driver=systemd",
 	} {
