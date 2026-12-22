@@ -130,7 +130,12 @@ func listen(ctx context.Context, dataDir, dsn, dbPath string, tlsCfg kinetls.Con
 		}
 	}
 	sock := filepath.Join(dbDir, socketName)
-	ctx, cancel := context.WithCancel(ctx)
+	// kine outlives ctx. The apiserver still writes while it shuts down, so
+	// only Close stops kine. ctx cancels kine only until it is listening.
+	parent := ctx
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	opened := context.AfterFunc(parent, cancel)
+	defer opened()
 	wg := &sync.WaitGroup{}
 	// Intervals match kine's built-in server defaults.
 	serving, err := endpoint.Listen(ctx, endpoint.Config{

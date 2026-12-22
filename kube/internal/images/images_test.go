@@ -406,6 +406,8 @@ func newMemStore() *memStore {
 	}
 }
 
+func (m *memStore) Keep(context.Context, string) error { return nil }
+
 func (m *memStore) Pull(_ context.Context, ref string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

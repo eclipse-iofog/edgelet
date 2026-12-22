@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Signed images with SBOM and provenance:** the edgelet and debugger images get a BuildKit SBOM and SLSA provenance attestation and a keyless cosign signature. Verify with `cosign verify <image>@<digest> --certificate-identity-regexp '^https://github.com/<owner>/edgelet/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
 
+### Fixed
+
+- **edgelet-kube image archives:** a node starts from an airgap image archive that holds one platform. Before, the import stopped with `content digest ... not found`. Images are also recorded under the name kubelet looks up for a reference with a digest, so kubelet does not pull an image that was imported. When a newer archive has the same tag with a new digest, the tag moves to the new image.
+- **edgelet-kube stop:** a stop no longer runs into the 20-second limit. The datastore stays open until the API server has shut down, kube-proxy returns when it is told to stop, and the API server no longer waits up to a minute for open watches. Set `shutdown-send-retry-after=false` in `kube-apiserver-arg` for the old behaviour. If the limit is still reached, the log names what was running.
+- **edgelet-kube start:** a node no longer stays NotReady for minutes after some starts. Kubelet sets up its volume plugins after kube-controller-manager has created its controllers, and waits at most 30 seconds for that.
+- **edgelet-kube Helm controller:** no leader election lease is taken or renewed on SQLite, which has one writer. An external datastore still uses the lease.
+
 ### Changed
 
 - **SBOM tooling:** `licensegen` uses license-gen v1.0.1, which recognises the Unlicense text. `github.com/mndrix/tap-go` is now listed as Unlicense.

@@ -20,6 +20,7 @@ import (
 	proxyapp "k8s.io/kubernetes/cmd/kube-proxy/app"
 	kubeletapp "k8s.io/kubernetes/cmd/kubelet/app"
 	kubeletoptions "k8s.io/kubernetes/cmd/kubelet/app/options"
+	"k8s.io/kubernetes/pkg/volume"
 )
 
 var (
@@ -93,7 +94,9 @@ func runControllerManager(ctx context.Context, args []string) error {
 	return cmapp.Run(ctx, cfg.Complete())
 }
 
-func launchKubelet(ctx context.Context, args []string) error {
+// launchKubelet runs kubelet. beforeVolumes returns before kubelet sets up its
+// volume plugins.
+func launchKubelet(ctx context.Context, args []string, beforeVolumes func()) error {
 	server, err := loadKubelet(args)
 	if err != nil {
 		return err
@@ -103,7 +106,20 @@ func launchKubelet(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	deps.DynamicPluginProber = heldProber{DynamicPluginProber: deps.DynamicPluginProber, wait: beforeVolumes}
 	return kubeletapp.Run(ctx, server, deps, utilfeature.DefaultFeatureGate)
+}
+
+// heldProber waits in Init, which kubelet calls before it sets up the first
+// volume plugin.
+type heldProber struct {
+	volume.DynamicPluginProber
+	wait func()
+}
+
+func (p heldProber) Init() error {
+	p.wait()
+	return p.DynamicPluginProber.Init()
 }
 
 func launchKubeProxy(ctx context.Context, args []string) error {
@@ -111,7 +127,22 @@ func launchKubeProxy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return opts.Run(ctx)
+	// Options.Run waits on an error channel and does not return when ctx ends.
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				done <- fmt.Errorf("%v", rec)
+			}
+		}()
+		done <- opts.Run(ctx)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 func loadKubelet(args []string) (*kubeletoptions.KubeletServer, error) {

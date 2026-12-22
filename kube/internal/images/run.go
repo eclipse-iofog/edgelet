@@ -198,6 +198,11 @@ func (r *runner) importFile(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
+	for _, name := range names {
+		if err := r.store.Keep(ctx, name); err != nil {
+			return err
+		}
+	}
 	if err := r.store.Pin(ctx, names); err != nil {
 		return err
 	}

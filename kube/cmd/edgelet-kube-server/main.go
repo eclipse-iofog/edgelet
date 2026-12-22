@@ -141,6 +141,9 @@ func serve() error {
 	defer store.Close()
 	api, err := control.Start(ctx, control.Config{Server: loaded, Store: store})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 	defer api.Stop()

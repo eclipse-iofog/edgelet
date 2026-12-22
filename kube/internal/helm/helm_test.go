@@ -57,7 +57,7 @@ func TestJobImageUsesPin(t *testing.T) {
 func TestControllerStaysDownWithoutChartAPI(t *testing.T) {
 	called := false
 	orig := startLeading
-	startLeading = func(context.Context, string, config.Server) error {
+	startLeading = func(context.Context, string, config.Server, bool) error {
 		called = true
 		return nil
 	}
@@ -69,7 +69,7 @@ func TestControllerStaysDownWithoutChartAPI(t *testing.T) {
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err := Run(ctx, writeKubeconfig(t, server.URL), config.Defaults())
+	err := Run(ctx, writeKubeconfig(t, server.URL), config.Defaults(), false)
 	if err == nil {
 		t.Fatal("expected the chart API to be absent")
 	}
@@ -81,7 +81,7 @@ func TestControllerStaysDownWithoutChartAPI(t *testing.T) {
 func TestControllerStartsAfterChartAPI(t *testing.T) {
 	called := false
 	orig := startLeading
-	startLeading = func(context.Context, string, config.Server) error {
+	startLeading = func(context.Context, string, config.Server, bool) error {
 		called = true
 		return nil
 	}
@@ -98,7 +98,7 @@ func TestControllerStartsAfterChartAPI(t *testing.T) {
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := Run(ctx, writeKubeconfig(t, server.URL), config.Defaults()); err != nil {
+	if err := Run(ctx, writeKubeconfig(t, server.URL), config.Defaults(), false); err != nil {
 		t.Fatal(err)
 	}
 	if !called {
