@@ -197,6 +197,61 @@ func TestKubeletServingCert(t *testing.T) {
 	}
 }
 
+func TestKubeletServingCertFollowsNode(t *testing.T) {
+	srv := testServer(t)
+	paths, err := ensureCerts(srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := mustRead(t, paths.KubeletServingCert)
+	key := mustRead(t, paths.KubeletServingKey)
+	serving := mustRead(t, paths.ServingCert)
+
+	for _, step := range []struct {
+		name   string
+		change func()
+		ips    []string
+	}{
+		{"address", func() { srv.NodeIP = "10.1.0.77" }, []string{"10.1.0.77"}},
+		{"name", func() { srv.NodeName = "node-b" }, []string{"10.1.0.77"}},
+		{"kubelet-arg", func() { srv.KubeletArg = []string{"node-ip=10.1.0.78,2001:db8::8"} }, []string{"10.1.0.77", "10.1.0.78", "2001:db8::8"}},
+	} {
+		step.change()
+		if _, err := ensureCerts(srv); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		after := mustRead(t, paths.KubeletServingCert)
+		if bytes.Equal(after, before) {
+			t.Fatalf("%s: certificate was kept", step.name)
+		}
+		cert := mustCert(t, paths.KubeletServingCert)
+		if err := cert.CheckSignatureFrom(mustCert(t, paths.CACert)); err != nil {
+			t.Fatal(err)
+		}
+		if !hasDNS(cert, srv.NodeName) || cert.Subject.CommonName != srv.NodeName {
+			t.Fatalf("%s: names %v", step.name, cert.DNSNames)
+		}
+		for _, ip := range step.ips {
+			if !hasIP(cert, net.ParseIP(ip)) {
+				t.Fatalf("%s: %s missing in %v", step.name, ip, cert.IPAddresses)
+			}
+		}
+		if _, err := ensureCerts(srv); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(mustRead(t, paths.KubeletServingCert), after) {
+			t.Fatalf("%s: certificate changed again", step.name)
+		}
+		before = after
+	}
+	if !bytes.Equal(mustRead(t, paths.KubeletServingKey), key) {
+		t.Fatal("key changed")
+	}
+	if !bytes.Equal(mustRead(t, paths.ServingCert), serving) {
+		t.Fatal("API serving certificate changed")
+	}
+}
+
 func TestAdvertiseAddressUnset(t *testing.T) {
 	srv := config.Defaults()
 	srv.AdvertiseAddress = "192.0.2.9"

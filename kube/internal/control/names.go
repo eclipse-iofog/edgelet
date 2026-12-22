@@ -134,8 +134,9 @@ func servingCertificate(srv config.Server) (*x509.Certificate, error) {
 }
 
 // kubeletServingCertificate is the certificate kubelet presents on its port.
-// The API verifies it with the cluster CA, so the node name and node address
-// are the names the API dials.
+// The API verifies it with the cluster CA. It dials the node address, or the
+// node name when the node reports no address, so both are in the certificate.
+// A node-ip in kubelet-arg is what kubelet reports, so it is included too.
 func kubeletServingCertificate(srv config.Server) (*x509.Certificate, error) {
 	names := newNameSet()
 	name, err := nodeName(srv)
@@ -152,6 +153,13 @@ func kubeletServingCertificate(srv config.Server) (*x509.Certificate, error) {
 		return nil, err
 	}
 	names.addIP(net.ParseIP(node))
+	for _, raw := range srv.KubeletArg {
+		if key, value := splitArg(raw); key == "node-ip" {
+			for _, ip := range strings.Split(value, ",") {
+				names.addIP(net.ParseIP(strings.TrimSpace(ip)))
+			}
+		}
+	}
 	cert := names.certificate()
 	cert.Subject.CommonName = name
 	return cert, nil
