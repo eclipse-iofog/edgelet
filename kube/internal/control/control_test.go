@@ -388,6 +388,8 @@ func TestReadyz(t *testing.T) {
 		t.Fatal("kubelet is running")
 	}
 
+	assertNodeProxy(ctx, t, client, srv)
+
 	addons := kubeClient(t, rt.Kubeconfig)
 	if _, err := addons.kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "caller-addon", metav1.GetOptions{}); err != nil {
 		t.Fatal(err)

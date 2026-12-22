@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **edgelet-kube start:** a node no longer stays NotReady for minutes after some starts. Kubelet sets up its volume plugins after kube-controller-manager has created its controllers, and waits at most 30 seconds for that.
 - **edgelet-kube node address:** without `node-ip`, the node name is looked up, and an address that is not on this host is now skipped in favour of the address of the default route. Before, the node had no internal IP when DNS gave the name another machine's address. Kubelet and kube-proxy now use `node-ip` when `advertise-address` is also set. Before, they got the `advertise-address`. Without `node-ip`, an `advertise-address` that is on this host is still the node address, and LoadBalancer Services now use it too.
 - **edgelet-kube Helm controller:** no leader election lease is taken or renewed on SQLite, which has one writer. An external datastore still uses the lease.
+- **edgelet-kube node proxy:** the API server reaches kubelet by the node's internal IP instead of its hostname. Requests through `/api/v1/nodes/<node>/proxy` now work when the hostname resolves to a loopback address. The kubelet serving certificate is issued again when the node name or address changes. Set `kubelet-preferred-address-types` in `kube-apiserver-arg` for another order.
 
 ### Changed
 

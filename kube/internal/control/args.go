@@ -51,6 +51,8 @@ func apiServerArgs(srv config.Server, endpoint, advertise, encryptionFile string
 		"enable-aggregator-routing":          "true",
 		"enable-admission-plugins":           "NodeRestriction," + place.PluginName,
 		"profiling":                          "false",
+		// The hostname can resolve to loopback, which the node proxy refuses.
+		"kubelet-preferred-address-types": "InternalIP,ExternalIP,Hostname",
 		// Without it, shutdown waits up to a minute for open watches.
 		"shutdown-send-retry-after": "true",
 		"cert-dir":                  paths.Dir,
