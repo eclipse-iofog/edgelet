@@ -112,7 +112,7 @@ func newLogSessionWebSocketHandler(sessionID, microserviceUUID, iofogUUID string
 	}
 
 	// Convert HTTP/HTTPS URL to WebSocket URL
-	wsURL := convertToWebSocketURL(controllerURL)
+	wsURL := controllerWebSocketBaseURL(controllerURL)
 	var controllerWsURL string
 	if isMicroserviceLog {
 		controllerWsURL = wsURL + "/agent/logs/microservice/" + microserviceUUID + "/" + sessionID
