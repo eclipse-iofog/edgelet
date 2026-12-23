@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/eclipse-iofog/edgelet/internal/constants"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/pkg/datadir"
 	"github.com/eclipse-iofog/edgelet/pkg/dataverify"
@@ -251,6 +252,11 @@ func extract(dataDir string) (string, error) {
 	if err := dataverify.Verify(filepath.Join(tempDest, "bin")); err != nil {
 		return "", fmt.Errorf("verify extracted bin: %w", err)
 	}
+	// The next start only checks that the files exist, so they must be on disk
+	// before the directory gets its final name.
+	if err := fsutil.SyncTree(tempDest); err != nil {
+		return "", fmt.Errorf("sync extracted bundle: %w", err)
+	}
 
 	if st, err := os.Stat(dir); err == nil && st.IsDir() {
 		if isBundleReady(dir) {
@@ -269,6 +275,9 @@ func extract(dataDir string) (string, error) {
 
 	if err := os.Rename(tempDest, dir); err != nil {
 		return "", fmt.Errorf("rename extracted bundle: %w", err)
+	}
+	if err := fsutil.SyncDir(root); err != nil {
+		return "", fmt.Errorf("sync data root: %w", err)
 	}
 
 	if err := promoteCurrentBundle(dataDir, dir); err != nil {

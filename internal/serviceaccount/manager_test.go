@@ -370,3 +370,101 @@ func createEd25519JWKBase64(t *testing.T) string {
 	}
 	return base64.StdEncoding.EncodeToString(raw)
 }
+
+// After a reboot without a Controller connection the microservices come from the
+// store. Their tokens must carry the rules the Controller sent last, no more and no less.
+func TestReconcileManagedMicroservices_KeepsRulesFromStore(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.GetInstance()
+	cfg.DiskDirectory = tmp
+	utils.SNAPCommon = tmp
+	cfg.Namespace = "default"
+	cfg.IOFogUUID = "agent-uuid"
+
+	db := store.GetInstance()
+	if err := db.Open(tmp); err != nil {
+		t.Fatalf("failed to open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	key := createEd25519JWKBase64(t)
+	if err := db.UpsertAgentPrivateKey(key); err != nil {
+		t.Fatalf("failed to seed private key: %v", err)
+	}
+	cfg.PrivateKey = key
+	auth.GetJWTManager().Reset()
+
+	router := models.NewMicroservice("ms-router", "router:latest")
+	router.ServiceAccount = &models.ServiceAccount{
+		Name: "router",
+		Rules: []models.ServiceAccountRule{{
+			APIGroups:     []string{"edgelet.iofog.org/v1"},
+			Resources:     []string{"microservices/config/self"},
+			Verbs:         []string{"get"},
+			ResourceNames: []string{"router"},
+		}},
+	}
+	plain := models.NewMicroservice("ms-plain", "app:latest")
+
+	m := NewManager()
+	rulesAfterReload := func() map[string]string {
+		t.Helper()
+		if err := db.SaveControllerMicroservices([]*models.Microservice{router, plain}); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		stored, err := db.LoadControllerMicroservices()
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if err := m.ReconcileManagedMicroservices(stored); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		return map[string]string{
+			"ms-router": projectedRules(t, m, "ms-router"),
+			"ms-plain":  projectedRules(t, m, "ms-plain"),
+		}
+	}
+
+	const none = `{"edgelet.iofog.org/v1":[]}`
+	got := rulesAfterReload()
+	want := `{"edgelet.iofog.org/v1":[{"resourceNames":["router"],"resources":["microservices/config/self"],"verbs":["get"]}]}`
+	if got["ms-router"] != want {
+		t.Fatalf("router rules = %s, want %s", got["ms-router"], want)
+	}
+	if got["ms-plain"] != none {
+		t.Fatalf("microservice without service account got rules: %s", got["ms-plain"])
+	}
+
+	router.ServiceAccount.Rules = nil
+	if got := rulesAfterReload(); got["ms-router"] != none {
+		t.Fatalf("rules that the Controller removed came back: %s", got["ms-router"])
+	}
+}
+
+func projectedRules(t *testing.T, m *Manager, uuid string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(m.ProjectionDir(uuid), "token"))
+	if err != nil {
+		t.Fatalf("read token: %v", err)
+	}
+	token, _, err := jwt.NewParser().ParseUnverified(string(raw), jwt.MapClaims{})
+	if err != nil {
+		t.Fatalf("parse token: %v", err)
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		t.Fatal("unexpected claims type")
+	}
+	agent, ok := claims["edgelet.iofog.org"].(map[string]any)
+	if !ok {
+		t.Fatal("missing agent claims")
+	}
+	rbac, ok := agent["rbac"].(map[string]any)
+	if !ok {
+		t.Fatal("missing rbac claims")
+	}
+	rules, err := json.Marshal(rbac["rulesByGroup"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(rules)
+}

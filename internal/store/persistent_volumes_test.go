@@ -98,8 +98,8 @@ func TestPersistentVolumeSchemaV2FixtureUpgradesToV3(t *testing.T) {
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected schema version 5, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected schema version 6, got %d", maxVersion)
 	}
 	msCols := tableColumns(t, db, "controller_microservices")
 	assertHasColumns(t, "controller_microservices", msCols, []string{"supplemental_groups"})

@@ -11,6 +11,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
 	"github.com/eclipse-iofog/edgelet/internal/serviceaccount"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 )
 
@@ -48,12 +49,7 @@ func (fa *FieldAgent) writePendingDeprovision(pending pendingDeprovision) error 
 	if err != nil {
 		return err
 	}
-	path := fa.pendingDeprovisionPath()
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsutil.WriteFileAtomic(fa.pendingDeprovisionPath(), data, 0o600)
 }
 
 func (fa *FieldAgent) readPendingDeprovision() (*pendingDeprovision, error) {

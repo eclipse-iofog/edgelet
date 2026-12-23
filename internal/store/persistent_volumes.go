@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 )
 
 const volumeCleanupFileName = "volume-cleanup.json"
@@ -752,7 +753,7 @@ func (d *DB) writePersistentVolumeCleanupUUIDs(uuids []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to encode volume cleanup list: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(path, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write volume cleanup list: %w", err)
 	}
 	return nil

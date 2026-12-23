@@ -3,6 +3,7 @@ package auth
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/utils"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 )
 
 const (
@@ -33,7 +35,7 @@ func EnsureEdgeletAPIPKI() (string, string, string, error) {
 	if err := os.MkdirAll(filepath.Dir(caPath), 0700); err != nil {
 		return "", "", "", fmt.Errorf("failed to ensure edgeletapi pki directory: %w", err)
 	}
-	if fileReadable(caPath) && fileReadable(certPath) && fileReadable(keyPath) {
+	if edgeletAPIPKIUsable(caPath, certPath, keyPath) {
 		return caPath, certPath, keyPath, nil
 	}
 	if err := generateEdgeletAPIPKI(caPath, certPath, keyPath); err != nil {
@@ -50,12 +52,28 @@ func ReadEdgeletAPICACertPEM() ([]byte, error) {
 	return os.ReadFile(caPath) // #nosec G304
 }
 
-func fileReadable(path string) bool {
-	if path == "" {
+// edgeletAPIPKIUsable reports whether the CA certificate and the server key pair
+// can be loaded and belong together. If not, they are generated again. Validity
+// dates are not checked, because the clock can be wrong right after a boot.
+func edgeletAPIPKIUsable(caPath, certPath, keyPath string) bool {
+	caPEM, err := os.ReadFile(caPath) // #nosec G304 -- fixed name in the config directory
+	if err != nil {
 		return false
 	}
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	block, _ := pem.Decode(caPEM)
+	if block == nil {
+		return false
+	}
+	ca, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	return err == nil && leaf.CheckSignatureFrom(ca) == nil
 }
 
 func generateEdgeletAPIPKI(caPath, certPath, keyPath string) error {
@@ -115,25 +133,19 @@ func generateEdgeletAPIPKI(caPath, certPath, keyPath string) error {
 	}
 	srvKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyPEM})
 
-	if err := writeFileAtomically(caPath, caPEM, 0644); err != nil {
-		return err
-	}
+	// If this stops halfway, the files don't belong together and are generated again.
 	if err := writeFileAtomically(certPath, srvPEM, 0644); err != nil {
 		return err
 	}
-	return writeFileAtomically(keyPath, srvKeyPEM, 0600)
+	if err := writeFileAtomically(keyPath, srvKeyPEM, 0600); err != nil {
+		return err
+	}
+	return writeFileAtomically(caPath, caPEM, 0644)
 }
 
 func writeFileAtomically(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return fmt.Errorf("failed to write temp pki file %s: %w", path, err)
-	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		return fmt.Errorf("failed to chmod temp pki file %s: %w", path, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("failed to activate pki file %s: %w", path, err)
+	if err := fsutil.WriteFileAtomic(path, data, mode); err != nil {
+		return fmt.Errorf("failed to write pki file %s: %w", path, err)
 	}
 	return nil
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/runtimestate"
 	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/pkg/engine"
 	"github.com/google/uuid"
@@ -946,7 +947,7 @@ func (h *EdgeletAPIHandler) HandleSystemControllerCert(w http.ResponseWriter, r 
 			return
 		}
 	}
-	if err := os.WriteFile(certPath, decoded, 0o600); err != nil {
+	if err := fsutil.WriteFile(certPath, decoded, 0o600); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternal, fmt.Sprintf("failed to write certificate file: %v", err), nil)
 		return
 	}

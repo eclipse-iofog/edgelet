@@ -106,6 +106,8 @@ Internal scope constants (`internal/dnsresolver/resolver.go`):
 
 Reconcile loop pulls live container state from containerd (`runtimeDNSSnapshot`) and upserts `WorkloadRecord` entries. Control plane rows are also upserted via `internal/processmanager/controlplane_dns.go`.
 
+The listener starts when the first bridge workload is created, before its container starts. The reconcile loop turns it off when no bridge workload is left.
+
 ### Record publication (`aliasesForWorkload`)
 
 For each active workload IP, the resolver answers A/AAAA for:

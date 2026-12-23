@@ -110,6 +110,7 @@ type Resolver struct {
 
 	started                bool
 	stopCh                 chan struct{}
+	bindWakeCh             chan struct{}
 	wg                     sync.WaitGroup
 	compatOn               bool
 	reconcileProvider      RuntimeSnapshotProvider
@@ -202,6 +203,7 @@ func (r *Resolver) Start() error {
 		r.snapshotEvery = snapshotDefaultEvery
 	}
 	r.stopCh = make(chan struct{})
+	r.bindWakeCh = make(chan struct{}, 1)
 	r.snapshotTriggerCh = make(chan struct{}, 1)
 	r.started = true
 	r.mu.Unlock()
@@ -327,7 +329,32 @@ func (r *Resolver) bindLoop() {
 			return
 		case <-ticker.C:
 			r.tryBindMissingServers()
+		case <-r.bindWakeCh:
+			r.tryBindMissingServers()
 		}
+	}
+}
+
+// requestBridgeListener enables the bridge listener for a workload that was just
+// attached to the bridge and binds it now, not at the next reconcile. A container
+// is registered after its network is set up and before it starts, so its first
+// lookup finds the resolver.
+func (r *Resolver) requestBridgeListener() {
+	r.mu.Lock()
+	if !r.started {
+		r.mu.Unlock()
+		return
+	}
+	r.scopeEnabled[ScopeManaged] = true
+	_, listening := r.servers[ScopeManaged]
+	wake := r.bindWakeCh
+	r.mu.Unlock()
+	if listening {
+		return
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -380,7 +407,7 @@ func (r *Resolver) stopScopeServer(scope Scope) {
 	logging.LogInfo(moduleName, fmt.Sprintf("DNS scope %s listener disabled", scope))
 }
 
-func (r *Resolver) updateScopePolicy(records []WorkloadRecord) {
+func (r *Resolver) updateScopePolicyLocked(records []WorkloadRecord) {
 	managedCount := 0
 	localCount := 0
 	for _, rec := range records {
@@ -400,7 +427,6 @@ func (r *Resolver) updateScopePolicy(records []WorkloadRecord) {
 	localEnabled := false
 	managedEnabled := (managedCount + localCount) > 0
 
-	r.mu.Lock()
 	if r.scopeEnabled == nil {
 		r.scopeEnabled = map[Scope]bool{
 			ScopeManaged: false,
@@ -409,7 +435,6 @@ func (r *Resolver) updateScopePolicy(records []WorkloadRecord) {
 	}
 	r.scopeEnabled[ScopeManaged] = managedEnabled
 	r.scopeEnabled[ScopeLocal] = localEnabled
-	r.mu.Unlock()
 }
 
 func (r *Resolver) isScopeEnabled(scope Scope) bool {
@@ -420,10 +445,10 @@ func (r *Resolver) isScopeEnabled(scope Scope) bool {
 	return enabled
 }
 
-func (r *Resolver) filterRecordsByEnabledScopes(records []WorkloadRecord) []WorkloadRecord {
+func (r *Resolver) filterRecordsByEnabledScopesLocked(records []WorkloadRecord) []WorkloadRecord {
 	filtered := make([]WorkloadRecord, 0, len(records))
 	for _, rec := range records {
-		if r.isScopeEnabled(rec.Scope) {
+		if r.scopeEnabled[normalizeScope(rec.Scope)] {
 			filtered = append(filtered, rec)
 		}
 	}
@@ -672,6 +697,9 @@ func (r *Resolver) UpsertWorkload(rec WorkloadRecord) {
 	}
 
 	newRec := rec
+	if !newRec.HostNetwork {
+		defer r.requestBridgeListener()
+	}
 
 	r.mu.Lock()
 	changed := false

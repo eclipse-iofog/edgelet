@@ -26,9 +26,9 @@ grep diskDirectory /etc/edgelet/config.yaml
 edgelet system info -o json | jq -r '.diskDirectory'
 ```
 
-On open, Edgelet creates `diskDirectory` with mode 0700 if missing. SQLite runs with WAL journal mode (`_journal_mode=WAL`).
+On open, Edgelet creates `diskDirectory` with mode 0700 if missing. SQLite runs with WAL journal mode (`_journal_mode=WAL`) and `_synchronous=FULL`, so every commit is on disk before Edgelet continues. A node that loses power right after `edgelet provision` stays provisioned.
 
-The schema version in this release is 5. A fresh install applies the embedded migrations `001_edgelet_schema_v1.sql` to `005_edgelet_schema_v5.sql` in order and records version 5 in `schema_versions`. A node on schema v1 to v4 upgrades in place the first time a schema-v5 binary starts; no wipe is needed. Back up `edgelet.db` (with its WAL files), `volumes/data/`, `volumes/shared/`, `models/` and `knowledge/` before that first start. See [Back up a node](#back-up-a-node) and [Schema v5](#schema-v5-in-place-from-v4). A database from before schema v1 can't be upgraded in place; see [Wipe-only upgrade](#wipe-only-upgrade).
+The schema version in this release is 6. A fresh install applies the embedded migrations `001_edgelet_schema_v1.sql` to `006_edgelet_schema_v6.sql` in order and records version 6 in `schema_versions`. A node on schema v1 to v5 upgrades in place the first time a schema-v6 binary starts; no wipe is needed. Back up `edgelet.db` (with its WAL files), `volumes/data/`, `volumes/shared/`, `models/` and `knowledge/` before that first start. See [Back up a node](#back-up-a-node) and [Schema v6](#schema-v6-in-place-from-v5). A database from before schema v1 can't be upgraded in place; see [Wipe-only upgrade](#wipe-only-upgrade).
 
 ## What the database holds
 
@@ -51,7 +51,7 @@ Stateful `VOLUME` mappings persist files under `{diskDirectory}/volumes/data/` (
 
 ## Back up a node
 
-Back up when you need to preserve controller/local desired state across reinstall, disk migration, or disaster recovery on the same Edgelet schema family (v1 to v5). A v1 to v4 database is upgraded in place to v5 the next time a schema-v5 binary opens it.
+Back up when you need to preserve controller/local desired state across reinstall, disk migration, or disaster recovery on the same Edgelet schema family (v1 to v6). A v1 to v5 database is upgraded in place to v6 the next time a schema-v6 binary opens it.
 
 ### Prerequisites
 
@@ -148,7 +148,7 @@ sudo journalctl -u edgelet -n 30 --no-pager
 
 ## Restore a node
 
-Restore onto a node that runs a schema-v5 binary. An older v1 to v4 database migrates to v5 when the daemon starts. Restoring a pre–v1 backup onto a current binary is unsupported: use [wipe-only upgrade](#wipe-only-upgrade) and let the controller/EdgeletAPI repopulate state instead.
+Restore onto a node that runs a schema-v6 binary. An older v1 to v5 database migrates to v6 when the daemon starts. Restoring a pre–v1 backup onto a current binary is unsupported: use [wipe-only upgrade](#wipe-only-upgrade) and let the controller/EdgeletAPI repopulate state instead.
 
 ### Steps
 
@@ -260,14 +260,27 @@ Confirm the schema version after start (optional, on a node with `sqlite3`):
 
 ```bash
 sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
-# expect: 5
+# expect: 5 on a schema-v5 binary, 6 on a schema-v6 binary
+```
+
+## Schema v6 (in-place from v5)
+
+Schema v6 adds one column, `controller_microservices.service_account`: the service account of a Controller-managed microservice as the Controller last sent it, stored as JSON, or `NULL` when it has none. Edgelet uses it when it starts while the Controller is unreachable. A schema-v6 binary applies `006_edgelet_schema_v6.sql` automatically. No wipe is needed for v5 to v6, or from any earlier version from v1.
+
+Back up as for earlier schema upgrades before the first start of a schema-v6 binary. After the upgrade the column is `NULL` until the next sync with the Controller fills it.
+
+Confirm the schema version after start (optional, on a node with `sqlite3`):
+
+```bash
+sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
+# expect: 6
 ```
 
 ## Wipe-only upgrade
 
 Pre–schema-v1 databases only: Edgelet does not migrate in-place from the old incremental schema (migrations 001–011 era) to v1. Operators on dev or lab nodes that already had an `edgelet.db` from pre–v1 builds must delete the database before the first schema-v1 (or later) binary run.
 
-Every upgrade from v1 to v5 is in place; see [Schema v2](#schema-v2-in-place-from-v1), [Schema v3](#schema-v3-in-place-from-v2), [Schema v4](#schema-v4-in-place-from-v3) and [Schema v5](#schema-v5-in-place-from-v4). Don't wipe a database just to pick up new columns or tables.
+Every upgrade from v1 to v6 is in place; see [Schema v2](#schema-v2-in-place-from-v1), [Schema v3](#schema-v3-in-place-from-v2), [Schema v4](#schema-v4-in-place-from-v3), [Schema v5](#schema-v5-in-place-from-v4) and [Schema v6](#schema-v6-in-place-from-v5). Don't wipe a database just to pick up new columns or tables.
 
 ### Procedure
 
@@ -291,7 +304,7 @@ Confirm schema version after start (optional, on node with `sqlite3`):
 
 ```bash
 sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
-# expect: 5  (after a wipe, a schema-v5 binary applies 001 to 005)
+# expect: 6  (after a wipe, a schema-v6 binary applies 001 to 006)
 ```
 
 ## Runtime checks
@@ -347,7 +360,7 @@ This keeps queries and migrations simple. To query one of these fields, read the
 
 ## Regression tests on Lima
 
-Integration tests assume a fresh database. Wipe the VM disk or delete `edgelet.db` (+ WAL/SHM) on the Lima guest before running the gates below. A current binary applies the migrations up to schema v5.
+Integration tests assume a fresh database. Wipe the VM disk or delete `edgelet.db` (+ WAL/SHM) on the Lima guest before running the gates below. A current binary applies the migrations up to schema v6.
 
 ### Prerequisites
 

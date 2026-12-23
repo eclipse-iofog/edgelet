@@ -14,6 +14,9 @@ import (
 // RuntimeSnapshotProvider returns runtime-truth workload records for reconcile.
 type RuntimeSnapshotProvider func(ctx context.Context) ([]WorkloadRecord, error)
 
+// reconcileReadAttempts limits how often one reconcile reads the runtime state.
+const reconcileReadAttempts = 3
+
 type reconcileReport struct {
 	added   int
 	updated int
@@ -66,21 +69,16 @@ func (r *Resolver) runReconcileOnce(ctx context.Context) {
 		return
 	}
 
-	records, err := provider(ctx)
+	report, applied, err := r.readAndApplyRuntimeState(ctx, provider)
 	if err != nil {
 		r.reconcileErrors.Add(1)
 		logging.LogWarn(moduleName, fmt.Sprintf("dns reconcile snapshot read failed: %v", err))
 		return
 	}
-	r.updateScopePolicy(records)
-	filteredRecords := r.filterRecordsByEnabledScopes(records)
-	if len(filteredRecords) == 0 {
-		r.reconcileRuns.Add(1)
-		logging.LogDebug(moduleName, "dns reconcile skipped: no eligible scope records")
+	if !applied {
+		logging.LogDebug(moduleName, "dns reconcile postponed: workloads are changing")
 		return
 	}
-
-	report := r.reconcileAgainstRecords(filteredRecords)
 	r.reconcileRuns.Add(1)
 	if report.added > 0 || report.updated > 0 || report.removed > 0 {
 		logging.LogInfo(
@@ -92,18 +90,52 @@ func (r *Resolver) runReconcileOnce(ctx context.Context) {
 	logging.LogDebug(moduleName, "dns reconcile run completed with no corrections")
 }
 
-func (r *Resolver) reconcileAgainstRecords(records []WorkloadRecord) reconcileReport {
+// readAndApplyRuntimeState reads the runtime state and applies it. A workload that is
+// registered or removed after the read started may be missing from the result, and
+// applying it would undo that change, so the read is repeated. applied is false if
+// workloads changed every time.
+func (r *Resolver) readAndApplyRuntimeState(ctx context.Context, provider RuntimeSnapshotProvider) (report reconcileReport, applied bool, err error) {
+	for range reconcileReadAttempts {
+		revision := r.snapshotRevision.Load()
+		records, err := provider(ctx)
+		if err != nil {
+			return reconcileReport{}, false, err
+		}
+		// Finding a host-network address asks the network, so it is done without the lock.
+		normalized := make([]WorkloadRecord, 0, len(records))
+		for _, rec := range records {
+			if rec, ok := r.normalizeReconcileRecord(rec); ok {
+				normalized = append(normalized, rec)
+			}
+		}
+
+		r.mu.Lock()
+		if r.snapshotRevision.Load() != revision {
+			r.mu.Unlock()
+			continue
+		}
+		r.updateScopePolicyLocked(records)
+		enabled := r.filterRecordsByEnabledScopesLocked(normalized)
+		// Without any container, restored records are out of date, for example after a
+		// reboot. With host-network containers only, the records are left as they are.
+		if len(enabled) > 0 || len(records) == 0 {
+			report = r.reconcileAgainstRecordsLocked(enabled)
+		}
+		r.mu.Unlock()
+		return report, true, nil
+	}
+	return reconcileReport{}, false, nil
+}
+
+// reconcileAgainstRecordsLocked replaces the known workloads with records, which must
+// be normalized. The caller holds r.mu.
+func (r *Resolver) reconcileAgainstRecordsLocked(records []WorkloadRecord) reconcileReport {
 	desired := make(map[string]WorkloadRecord, len(records))
 	for _, rec := range records {
-		if normalized, ok := r.normalizeReconcileRecord(rec); ok {
-			desired[normalized.UUID] = normalized
-		}
+		desired[rec.UUID] = rec
 	}
 
 	report := reconcileReport{}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	for uuid, existing := range r.workloads {
 		if _, ok := desired[uuid]; ok {
