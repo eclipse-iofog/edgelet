@@ -35,6 +35,10 @@ import (
 
 const (
 	apiHandlerModuleName = "Edgelet API Handler"
+
+	// provisionResponseTimeout covers the wait for a deprovision cleanup plus the
+	// controller requests of the provisioning itself.
+	provisionResponseTimeout = 2 * time.Minute
 )
 
 // EdgeletAPIHandler handles Edgelet API v1 endpoint groups.
@@ -241,7 +245,15 @@ func (h *EdgeletAPIHandler) HandleSystemProvision(w http.ResponseWriter, r *http
 			writeAPIError(w, http.StatusBadRequest, ErrCodeInvalidArgument, "provisioningKey is required", nil)
 			return
 		}
+		// Provision can wait for a deprovision cleanup, longer than the server's write timeout.
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(provisionResponseTimeout)); err != nil {
+			logging.LogDebug(apiHandlerModuleName, fmt.Sprintf("provision: write deadline not extended: %v", err))
+		}
 		if err := h.facade.Provision(req.ProvisioningKey); err != nil {
+			if errors.Is(err, fieldagent.ErrProvisioningBusy) {
+				writeAPIError(w, http.StatusConflict, ErrCodeConflict, err.Error(), nil)
+				return
+			}
 			writeAPIError(w, http.StatusInternalServerError, ErrCodeInternal, err.Error(), nil)
 			return
 		}

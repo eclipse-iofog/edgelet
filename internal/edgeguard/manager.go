@@ -362,6 +362,10 @@ func (m *Manager) handleHardwareChange() {
 	// 3. Deprovision the agent (false = don't clear credentials)
 	if err := fieldagent.GetInstance().Deprovision(false); err != nil {
 		logging.LogError(moduleName, "Failed to deprovision agent", err)
+		if config.GetInstance().IOFogUUID != "" {
+			// Still provisioned: keep the baseline, so that the next check finds the change again.
+			return
+		}
 	}
 
 	// 4. Delete stored baseline signature.

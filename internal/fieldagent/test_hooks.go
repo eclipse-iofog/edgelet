@@ -3,6 +3,7 @@ package fieldagent
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/auth"
 	"github.com/eclipse-iofog/edgelet/internal/models"
@@ -20,6 +21,20 @@ func MarkControllerRegisterSucceededForTest(uuid string) {
 		fa.controllerRegister = newControllerRegisterState()
 	}
 	fa.controllerRegister.markSucceeded(uuid)
+}
+
+// HoldProvisioningForTest keeps the provisioning lock, as a running deprovision cleanup
+// does, and shortens the time Provision waits for it.
+func HoldProvisioningForTest(wait time.Duration) (release func()) {
+	fa := GetInstance()
+	previous := provisioningLockTimeout
+	provisioningLockTimeout = wait
+	fa.provisioningMu.Lock()
+	fa.deprovisionCleanupActive.Store(true)
+	return func() {
+		fa.endDeprovisionCleanup()
+		provisioningLockTimeout = previous
+	}
 }
 
 // ConfigureRegisterTestClient wires a test HTTP client for controller/register calls.

@@ -39,6 +39,11 @@ type responseCaptureWriter struct {
 	written int
 }
 
+// Unwrap lets http.ResponseController reach the connection's deadlines.
+func (w *responseCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (w *responseCaptureWriter) WriteHeader(status int) {
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
