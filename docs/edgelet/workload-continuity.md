@@ -100,6 +100,12 @@ flowchart LR
 | `edgelet.service` | `edgelet-containerd.service` | attach-only (no subtree mutation) |
 | openrc `edgelet-containerd` | `before edgelet` | light `cgroup-preflight` in `start_pre` |
 
+### After a crash
+
+When embedded containerd ends without a drain, for example after a crash or `kill -9`, its containers keep running for a moment without containerd. Before Edgelet starts containerd again, it stops them: SIGTERM, up to 10 seconds to end, then SIGKILL. It does not use the stop signal set in the image. The control plane then starts each microservice once. Expect a short outage of all microservices on the node.
+
+The same happens to every container that an earlier Edgelet version left running without containerd, so a node that runs microservices twice is repaired when the data plane restarts.
+
 ### Wrong-order manual restart (embedded split)
 
 Restart the data plane before the control plane when both units need a restart:
@@ -123,6 +129,8 @@ Repeated `edgelet-containerd` restarts can fail with `rename extracted bundle: f
 ## Before runtime split (monolithic embedded)
 
 Until `edgelet-containerd.service` is active with runtime split, a monolithic `systemctl restart edgelet` still drains MS (`shutdownPolicy=drain-all` default). Expect brief MS outage.
+
+With `shutdownPolicy: leave-running`, a monolithic Edgelet skips the drain, but containerd stops with the daemon. Microservices get SIGTERM, up to 10 seconds, then SIGKILL, and start again with the daemon. Use the default `drain-all` for workloads that need more time or another stop signal, such as databases.
 
 Migration: enable `edgelet-containerd`, install `edgelet.service.d/edgelet.conf` drop-in, restart data plane then control.
 
