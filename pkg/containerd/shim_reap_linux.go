@@ -61,8 +61,9 @@ func shimReapBudget(remaining time.Duration) (grace, force time.Duration) {
 	return grace, force
 }
 
-// ReapManagedShimsForSocket terminates containerd-shim processes bound to socketPath
-// and stops orphaned --edgelet-containerd-child processes for the edgelet socket scope.
+// ReapManagedShimsForSocket stops the containers left from the previous containerd,
+// terminates containerd-shim processes bound to socketPath and stops orphaned
+// --edgelet-containerd-child processes for the edgelet socket scope.
 func ReapManagedShimsForSocket(socketPath string, remainingBudget time.Duration) error {
 	return reapManagedShimsForSocket(socketPath, remainingBudget)
 }
@@ -117,7 +118,13 @@ func reapManagedShimsForSocket(socketPath string, remainingBudget time.Duration)
 	if pid := currentLiveContainerdChildPID(); pid > 0 {
 		return fmt.Errorf("containerd child %d is still running; shim reap runs after it stops", pid)
 	}
-	graceTimeout, forceTimeout := shimReapBudgetFn(remainingBudget)
+	// Containers first: they outlive their shim and would run beside their
+	// replacement. Go on after an error, the check at the end reports it.
+	reapStarted := time.Now()
+	if err := stopContainers("", remainingBudget); err != nil {
+		shimReapLogger.Warnf("Containers did not stop before shim reap: %v", err)
+	}
+	graceTimeout, forceTimeout := shimReapBudgetFn(remainingBudget - time.Since(reapStarted))
 
 	remaining, err := findManagedShimPIDs(socketPath)
 	if err != nil {
@@ -221,6 +228,7 @@ func signalManagedShims(pids []int, sig syscall.Signal) error {
 func verifyRuntimeProcessesCleared(socketPath string) error {
 	shims, shimErr := findManagedShimPIDs(socketPath)
 	children, childErr := findContainerdChildPIDsForReap()
+	containers, containerErr := findContainerProcesses("")
 	if shimErr != nil {
 		return fmt.Errorf("verify managed shims cleared: %w", shimErr)
 	}
@@ -229,6 +237,12 @@ func verifyRuntimeProcessesCleared(socketPath string) error {
 	}
 	if len(shims) > 0 || len(children) > 0 {
 		return reportShimReapIncompleteWithPIDs(shims, children)
+	}
+	if containerErr != nil {
+		return fmt.Errorf("verify containers cleared: %w", containerErr)
+	}
+	if len(containers) > 0 {
+		return containersRunningError(containers)
 	}
 	shimReapLogger.Infof("shim_reap_complete")
 	return nil

@@ -883,3 +883,38 @@ func TestCRIRuntimeUsable_NoSocket(t *testing.T) {
 		t.Fatal("expected CRI probe to fail without containerd socket")
 	}
 }
+
+func TestCleanupStaleRuntimeTasks_KeepsDirectoryOfRunningContainer(t *testing.T) {
+	stateDir, _ := withTempCleanupDirs(t)
+	base := filepath.Join(stateDir, runtimeV2TaskDirName, "k8s.io")
+	for _, id := range []string{"running", "ended"} {
+		if err := os.MkdirAll(filepath.Join(base, id), 0o755); err != nil {
+			t.Fatalf("mkdir task: %v", err)
+		}
+	}
+	prevFinder, prevSignal, prevPoll := findContainerProcesses, signalPID, containerStopPollInterval
+	prevGrace, prevForce := containerStopGraceCap, containerStopForceCap
+	t.Cleanup(func() {
+		findContainerProcesses, signalPID, containerStopPollInterval = prevFinder, prevSignal, prevPoll
+		containerStopGraceCap, containerStopForceCap = prevGrace, prevForce
+	})
+	containerStopPollInterval = time.Millisecond
+	containerStopGraceCap, containerStopForceCap = time.Millisecond, time.Millisecond
+	findContainerProcesses = func(id string) ([]containerProcess, error) {
+		if id == "running" {
+			return []containerProcess{{pid: 4242, parent: 1, containerID: id}}, nil
+		}
+		return nil, nil
+	}
+	signalPID = func(int, syscall.Signal) error { return nil }
+
+	if err := CleanupStaleRuntimeTasks(); err != nil {
+		t.Fatalf("cleanup failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "running")); err != nil {
+		t.Fatalf("expected the directory of a running container to stay, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "ended")); !os.IsNotExist(err) {
+		t.Fatalf("expected the directory of an ended container removed, stat err=%v", err)
+	}
+}

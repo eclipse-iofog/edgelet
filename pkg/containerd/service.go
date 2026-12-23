@@ -49,8 +49,6 @@ var containerdReconfigureStabilityWindow = 3 * time.Second
 var containerdReconfigureRetryDelay = 500 * time.Millisecond
 var containerdReconfigureMaxAttempts = 2
 
-const runtimeV2TaskDirName = "io.containerd.runtime.v2.task"
-
 const (
 	staleTaskCleanupMaxPasses  = 6
 	staleTaskCleanupRetryDelay = 2 * time.Second
@@ -813,9 +811,15 @@ func cleanupStaleRuntimeTasksInDir(base string) staleTaskCleanupResult {
 				ebusyDirs = append(ebusyDirs, nested.ebusyDirs...)
 				continue
 			}
-			logger.Warnf("Removing stale runtime task directory without address file: %s", taskDir)
+			logger.Infof("Removing runtime task directory of a stopped containerd: %s", taskDir)
 		} else {
 			logger.Warnf("Removing stale runtime task directory with unreadable address file %s: %v", addressPath, statErr)
+		}
+		// Keep the directory while its container runs: without it, containerd
+		// cannot find and end that container.
+		if stopErr := stopContainers(entry.Name(), DefaultShimReapBudgetCap); stopErr != nil {
+			logger.Warnf("Keeping runtime task directory %s: %v", taskDir, stopErr)
+			continue
 		}
 		if prepErr := prepareStaleRuntimeTaskDirRemoval(taskDir); prepErr != nil {
 			logger.Warnf("Stale runtime task pre-removal failed for %s: %v", taskDir, prepErr)
@@ -961,8 +965,9 @@ func CleanupStaleRuntimeTasksWithRetry() error {
 	return nil
 }
 
-// PrepareEmbeddedContainerdBootstrap stops orphans, reaps shims, and cleans stale tasks
-// before embedded containerd start or retry.
+// PrepareEmbeddedContainerdBootstrap stops orphans, stops containers left from the
+// previous containerd, reaps shims, and cleans stale tasks before embedded
+// containerd start or retry.
 func PrepareEmbeddedContainerdBootstrap() {
 	if err := stopOrphanedEmbeddedContainerdFromProc(); err != nil {
 		logger.Warnf("orphan embedded containerd stop before bootstrap failed: %v", err)
