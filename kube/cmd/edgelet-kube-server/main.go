@@ -96,6 +96,8 @@ func main() {
 func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
 	loaded, err := config.Load(os.Args, os.LookupEnv)
 	if err != nil {
 		return err
@@ -123,6 +125,7 @@ func serve() error {
 		Registry:               loaded.SystemDefaultRegistry,
 		Images:                 stage.Images(loaded),
 		CgroupDriver:           driver,
+		Fail:                   fail,
 		Datastore: func(ctx context.Context) error {
 			opened, err := datastore.Open(ctx, datastore.Config{
 				DataDir:           loaded.DataDir,
@@ -144,6 +147,9 @@ func serve() error {
 		if store != nil {
 			store.Close()
 		}
+		if failure := containerdFailure(ctx); failure != nil {
+			return failure
+		}
 		if ctx.Err() != nil || errors.Is(err, os.ErrPermission) {
 			_, _ = fmt.Printf("%s %s\n", readyLine, bundle.ServerCommand)
 			return nil
@@ -155,13 +161,23 @@ func serve() error {
 	api, err := control.Start(ctx, control.Config{Server: loaded, CgroupDriver: driver, Store: store, Runtime: proc.Wait})
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil
+			return containerdFailure(ctx)
 		}
 		return err
 	}
 	defer api.Stop()
 	_, _ = fmt.Printf("%s %s\n", readyLine, bundle.ServerCommand)
 	<-ctx.Done()
+	return containerdFailure(ctx)
+}
+
+// containerdFailure is the reason ctx ended when containerd could not be kept
+// running, and nil after a signal. The init system starts the server again
+// after an error.
+func containerdFailure(ctx context.Context) error {
+	if cause := context.Cause(ctx); errors.Is(cause, boot.ErrContainerd) {
+		return cause
+	}
 	return nil
 }
 

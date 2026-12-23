@@ -25,6 +25,9 @@ type Child struct {
 	// alive is the write end of a pipe the child reads. The kernel closes it
 	// when this process ends in any way, and the child then stops.
 	alive *os.File
+	// exited is closed when the child has ended. status is set before that.
+	exited chan struct{}
+	status string
 }
 
 // StartChild re-execs this process as the containerd child.
@@ -56,7 +59,49 @@ func StartChild(args []string, stdout, stderr io.Writer) (*Child, error) {
 		_ = alive.Close()
 		return nil, fmt.Errorf("start containerd: %w", err)
 	}
-	return &Child{cmd: cmd, alive: alive}, nil
+	child := &Child{cmd: cmd, alive: alive, exited: make(chan struct{})}
+	go func() {
+		defer close(child.exited)
+		state, err := cmd.Process.Wait()
+		if err != nil {
+			child.status = err.Error()
+			return
+		}
+		child.status = state.String()
+	}()
+	return child, nil
+}
+
+// Exited is closed when the child has ended for any reason.
+func (c *Child) Exited() <-chan struct{} {
+	return c.exited
+}
+
+// Status is how the child ended, such as "signal: killed". It is empty until
+// Exited is closed.
+func (c *Child) Status() string {
+	select {
+	case <-c.exited:
+		return c.status
+	default:
+		return ""
+	}
+}
+
+// Kill ends the child at once. Shims and containers keep running.
+func (c *Child) Kill() {
+	c.signal(syscall.SIGKILL)
+	<-c.exited
+}
+
+// signal sends sig to the process group of a child that has not ended. The
+// process id of an ended child can belong to another process.
+func (c *Child) signal(sig syscall.Signal) {
+	select {
+	case <-c.exited:
+	default:
+		_ = syscall.Kill(-c.cmd.Process.Pid, sig)
+	}
 }
 
 // Pid is the process id of the child.
@@ -73,18 +118,11 @@ func (c *Child) Stop() {
 		return
 	}
 	defer func() { _ = c.alive.Close() }()
-	pid := c.cmd.Process.Pid
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() {
-		_, _ = c.cmd.Process.Wait()
-		close(done)
-	}()
+	c.signal(syscall.SIGTERM)
 	select {
-	case <-done:
+	case <-c.exited:
 	case <-time.After(stopTimeout):
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		<-done
+		c.Kill()
 	}
 }
 
