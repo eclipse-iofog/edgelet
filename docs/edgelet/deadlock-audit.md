@@ -9,7 +9,7 @@ Two production deadlock/contention paths were fixed in recent releases:
 1. **LC-1 (19-A):** Re-entrant `VolumeMountManager.indexLock` when `ProcessVolumeMountChanges` → `updateVolumeMount` → `syncMicroserviceSymlinks` re-acquired the same lock (CONFIGMAP/SECRET version bump froze the changes worker).
 2. **LC-3 (19-C):** `Clear()` held `indexLock` across slow filesystem walks, blocking PM `CleanupMicroserviceVolumes()` during background deprovision.
 
-No additional re-entrant mutex deadlocks were found in the audit packages. Lock ordering for `indexLock` → `typeCacheLock` is consistent (never reversed). `provisioningMu` is released before background deprovision cleanup runs; PM monitor and volumemount cleanup operate on separate locks.
+No additional re-entrant mutex deadlocks were found in the audit packages. Lock ordering for `indexLock` → `typeCacheLock` is consistent (never reversed). `provisioningMu` is held until the background deprovision cleanup ends; PM monitor and volumemount cleanup operate on separate locks and never take it.
 
 **19-D (LC-4):** `runChangesWorker` has top-level and per-tick `recover()` plus a 5-minute `processChanges` timeout so the worker resumes polling after panic or slow work.
 
@@ -41,7 +41,7 @@ No additional re-entrant mutex deadlocks were found in the audit packages. Lock 
 | Mutex | File | Acquired by | Re-entrancy risk |
 |-------|------|-------------|------------------|
 | `fa.mu` | `agent.go` | `Update`, API client lifecycle, state helpers | No nested self-lock |
-| `provisioningMu` | `agent.go` | `Provision`, `DeprovisionWithScope` (`TryLock` on deprovision) | Released when `Deprovision` returns; background cleanup does **not** hold it |
+| `provisioningMu` | `agent.go` | `Provision` (waits up to 45 s), `DeprovisionWithOptions` (`TryLock`), `resumeDeprovisionCleanup` | After `Deprovision` returns, the background cleanup keeps it and releases it at its end; the cleanup calls no code that takes it |
 | `microservicesMu` | `agent.go`, `microservice_manager.go` | MS list CRUD / reads | PM reconcile reads via `GetLatestMicroservices`; no FA lock during PM `microserviceManager` internal locks |
 | `containerConfigMu` | `agent.go`, `sync.go` | Config push paths | Independent of volumemount locks |
 | `execSessionsMu` | `agent.go`, exec paths | Exec session map | Independent |
@@ -119,7 +119,7 @@ Run on 2026-06-16 (darwin, Go toolchain from CI).
 | `postStatusWorker` / other FA workers without `recover()` | Low | Panic kills one worker goroutine; daemon continues (see worker table) |
 | `pruning` workers (`internal/pruning/`) | Low | Out of DL-1 scope; no `recover()` on threshold/frequency workers |
 | `healthcheck.Runner.run` | Low | Out of DL-1 scope; no `recover()` |
-| Provision during background deprovision | Operational | `provisioningMu` unlocked after `Deprovision` returns while cleanup runs; by design for fast HTTP response |
+| Provision during background deprovision | **Fixed** | `Provision` waits for the cleanup, up to 45 s, then returns `ErrProvisioningBusy` |
 
 ## Worker recover status
 
@@ -133,7 +133,7 @@ Run on 2026-06-16 (darwin, Go toolchain from CI).
 | `serviceAccountTokenRotationWorker` | `workers.go` | No |
 | `controllerRegisterWorker` | `controller_register.go` | No |
 | `containersMonitor` | `manager.go` | Yes — top-level defer |
-| Deprovision background goroutine | `agent.go` | Yes — partial (stop MS, module notify, SQLite clear) |
+| Deprovision background goroutine | `deprovision_cleanup.go` | Yes — partial (stop MS, module notify, SQLite clear) |
 | `thresholdPruningWorker` / `frequencyPruningWorker` | `pruning/manager.go` | No (out of scope) |
 | `healthcheck.Runner.run` | `healthcheck/runner.go` | No (optional, out of scope) |
 

@@ -86,6 +86,9 @@ paths:
     post:
       tags: [System]
       summary: Provision agent with controller key
+      description: >
+        Waits up to 45 seconds while the cleanup of an earlier deprovision is running. If
+        the cleanup takes longer, the request fails with 409 and the key is not used.
       requestBody:
         required: true
         content:
@@ -108,12 +111,17 @@ paths:
           $ref: "#/components/responses/InvalidArgument"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
     delete:
       tags: [System]
       summary: Deprovision agent
       description: >
+        Returns when the agent is deprovisioned. Containers, volume mounts and tokens are
+        removed in the background. A daemon stop during that cleanup does not cancel it: the
+        next start finishes it.
         Optional scope controls cleanup behavior. Default scope is all.
         scope=local preserves local microservices while deprovisioning from controller.
         purgeVolumes destroys workload persistent VOLUME data after deprovision. Control-plane

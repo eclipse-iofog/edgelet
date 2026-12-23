@@ -496,6 +496,12 @@ func (s *Supervisor) Stop() error {
 		s.cancel()
 	}
 
+	// Before the API server and the runtime: a waiting provision must return, and a
+	// deprovision cleanup must not count containers stopped from here on as done.
+	if s.fieldAgent != nil {
+		s.fieldAgent.PrepareStop()
+	}
+
 	// Stop Edgelet API monitor
 	if s.localAPIMonitorTicker != nil {
 		s.localAPIMonitorTicker.Stop()

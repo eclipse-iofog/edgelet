@@ -106,6 +106,10 @@ Operator-facing ControlPlane deploy is documented in [Run a Controller on an Edg
 
 Provision/deprovision via EdgeletAPI mutates config and clears or sets credentials; see [EdgeletAPI v1 guide](../edgelet-api-v1.md).
 
+Deprovision returns after the credentials are removed. Containers, volume mounts and tokens are removed in the background. A provision during that cleanup waits up to 45 seconds for it, then fails with `cleanup of the previous deprovision is still running`; the key is not used. Containers are stopped one after the other, so the cleanup takes longer with more microservices.
+
+While a deprovision runs, `deprovision-pending.json` in `diskDirectory` records it. If the daemon stops first, the next start finishes the cleanup, once the container engine is ready, and removes the file.
+
 ## Data and persistence
 
 Controller client is the primary writer for Controller-sourced rows:
@@ -144,6 +148,7 @@ Local deploy tables (`local_workloads`, etc.) are written by EdgeletAPI/runtimea
 | No workloads start | Not provisioned; Controller unreachable |
 | Repeated deprovision | Edge Guard hash mismatch (see [Edge Guard hardware attestation](../edgeguard.md)) |
 | Deprovision during OTA/restart | Pre-v1.0.2 first-hit 401; upgrade Edgelet. v1.0.2+ defers until 5×401 over ≥60s (see [Troubleshoot Edgelet](../troubleshooting.md#controller-status-401--unexpected-deprovision)) |
+| Provision fails with `cleanup of the previous deprovision is still running` | Deprovision still stops containers; try again when the log shows `Finished Deprovisioning`. If the container engine hangs, restore it and restart Edgelet; the start finishes the cleanup |
 | Status not updating | `postStatusWorker` blocked; certificate errors; controller `/status` 503 (not ready: pair with Controller ≥ v3.8.2) |
 | Exec/log failures | Active session map; WebSocket handler not registered |
 
