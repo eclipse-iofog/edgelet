@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
@@ -51,12 +50,17 @@ type Config struct {
 	// Datastore opens the database while images are imported. Nil leaves it unopened.
 	// Kube-apiserver is not started.
 	Datastore func(ctx context.Context) error
+	// Fail receives an ErrContainerd error when containerd exits again and
+	// again or does not come back. Containerd is not started again after it.
+	Fail func(error)
 }
 
-// Process is the containerd child started before image import.
+// Process is the containerd child started before image import. When it exits
+// or stops answering, it is started again. Pods keep running.
 type Process struct {
-	child *containerd.Child
-	stop  sync.Once
+	supervisor *supervisor
+	stop       context.CancelFunc
+	stopped    chan struct{}
 
 	imported  chan struct{}
 	importErr error
@@ -74,25 +78,25 @@ func (p *Process) Wait(ctx context.Context) error {
 	}
 }
 
-// Pid is the containerd child process id.
+// Pid is the process id of the containerd child that runs now.
 func (p *Process) Pid() int {
 	if p == nil {
 		return 0
 	}
-	return p.child.Pid()
+	return p.supervisor.current().Pid()
 }
 
-// Stop ends the containerd child.
+// Stop ends the containerd child. It is not started again.
 func (p *Process) Stop() {
 	if p == nil {
 		return
 	}
-	p.stop.Do(func() {
-		p.child.Stop()
-	})
+	p.stop()
+	<-p.stopped
 }
 
-// Start starts the containerd child and opens the datastore when
+// Start starts the containerd child, keeps it running until ctx is canceled,
+// and opens the datastore when
 // Config.Datastore is set. Images are imported and pinned at the same time,
 // and Process.Wait returns when that is done. The images directory stays
 // watched until ctx is canceled. Kubelet is not started.
@@ -107,11 +111,43 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	if cfg.Log != nil {
 		stdout, stderr = cfg.Log, cfg.Log
 	}
-	child, err := containerd.StartChild(childArgs(cfg), stdout, stderr)
+	start := func(ctx context.Context) (child, error) {
+		containerd.PrepareShims(ctx, state, stderr)
+		return containerd.StartChild(childArgs(cfg), stdout, stderr)
+	}
+	first, err := start(ctx)
 	if err != nil {
 		return nil, err
 	}
-	proc := &Process{child: child, imported: make(chan struct{})}
+	fail := cfg.Fail
+	if fail == nil {
+		fail = func(error) {}
+	}
+	run, stop := context.WithCancel(ctx)
+	proc := &Process{
+		supervisor: &supervisor{
+			child: first,
+			start: start,
+			probe: func(ctx context.Context) error {
+				_, err := containerd.RuntimeVersion(ctx, socket)
+				return err
+			},
+			fail:          fail,
+			log:           stderr,
+			restartDelay:  restartDelay,
+			exitWindow:    exitWindow,
+			readyTimeout:  readyTimeout,
+			probeInterval: probeInterval,
+			hangTimeout:   hangTimeout,
+		},
+		stop:     stop,
+		stopped:  make(chan struct{}),
+		imported: make(chan struct{}),
+	}
+	go func() {
+		defer close(proc.stopped)
+		proc.supervisor.run(run)
+	}()
 	go func() {
 		defer close(proc.imported)
 		if proc.importErr = waitReady(ctx, socket); proc.importErr != nil {
@@ -133,10 +169,6 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 			return nil, err
 		}
 	}
-	go func() {
-		<-ctx.Done()
-		proc.Stop()
-	}()
 	return proc, nil
 }
 
@@ -185,7 +217,7 @@ func childArgs(cfg Config) []string {
 }
 
 func waitReady(ctx context.Context, socket string) error {
-	deadline := time.NewTimer(45 * time.Second)
+	deadline := time.NewTimer(readyTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
