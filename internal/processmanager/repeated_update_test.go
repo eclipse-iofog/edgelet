@@ -1,0 +1,317 @@
+package processmanager
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
+	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
+	"github.com/eclipse-iofog/edgelet/pkg/engine"
+)
+
+// replacedListMSM returns a new microservice object after every list from the Controller.
+type replacedListMSM struct {
+	mu sync.Mutex
+	ms *models.Microservice
+}
+
+func (m *replacedListMSM) receive(image string, rebuild bool) {
+	ms := models.NewMicroservice("ms-1", image)
+	ms.RegistryID = 1
+	ms.Rebuild = rebuild
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ms = ms
+}
+
+func (m *replacedListMSM) FindLatestMicroserviceByUUID(string) *models.Microservice {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ms
+}
+
+func (m *replacedListMSM) GetLatestMicroservices() []*models.Microservice {
+	return []*models.Microservice{m.FindLatestMicroserviceByUUID("")}
+}
+
+func (m *replacedListMSM) GetCurrentMicroservices() []*models.Microservice { return nil }
+func (m *replacedListMSM) GetRegistry(int) *models.Registry {
+	return &models.Registry{ID: 1, URL: "registry.example"}
+}
+func (m *replacedListMSM) SetCurrentMicroservices([]*models.Microservice) {}
+
+// slowPullEngine runs one container. A pull waits for the test.
+type slowPullEngine struct {
+	lifecycleTestEngine
+	mu      sync.Mutex
+	image   string
+	created []string
+	pulling chan string
+	release chan struct{}
+}
+
+func (e *slowPullEngine) GetContainer(string) (*engine.Container, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.image == "" {
+		return nil, nil
+	}
+	c := labeledWorkload("cid", "ms-1")
+	c.Image = e.image
+	return c, nil
+}
+
+func (e *slowPullEngine) PullImage(ref string, _ *models.Registry, opts *engine.PullImageOptions) error {
+	select {
+	case e.pulling <- ref:
+	case <-opts.Ctx.Done():
+		return opts.Ctx.Err()
+	}
+	<-e.release
+	return nil
+}
+
+func (e *slowPullEngine) running() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.image != ""
+}
+
+func (e *slowPullEngine) RemoveContainer(string, bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.image = ""
+	return nil
+}
+
+func (e *slowPullEngine) CreateContainer(ms *models.Microservice, _ string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.image = ms.ImageName
+	e.created = append(e.created, ms.ImageName)
+	return "cid", nil
+}
+
+func (e *slowPullEngine) StartContainer(string) error { return nil }
+
+func (e *slowPullEngine) AreMicroserviceAndContainerEqual(_ string, ms *models.Microservice, _ *models.Registry) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.image == ms.ImageName
+}
+
+func TestOneChangeUpdatesOnce(t *testing.T) {
+	const (
+		v1 = "registry.example/app:v1"
+		v2 = "registry.example/app:v2"
+		v3 = "registry.example/app:v3"
+	)
+	for _, tt := range []struct {
+		name string
+		// beforeStart runs while the task is queued behind other work, duringPull while
+		// the image is being pulled. A reconcile pass follows each step.
+		beforeStart []func(*replacedListMSM)
+		duringPull  []func(*replacedListMSM)
+		rebuild     bool
+		want        []string
+	}{
+		{name: "passes while the task is queued", rebuild: true, want: []string{v2},
+			beforeStart: []func(*replacedListMSM){func(*replacedListMSM) {}, func(*replacedListMSM) {}}},
+		{name: "same list during the pull", want: []string{v2},
+			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v2, false) }}},
+		{name: "new image while the task is queued", want: []string{v3},
+			beforeStart: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v3, false) }}},
+		{name: "new image during the pull", want: []string{v2, v3},
+			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v3, false) }}},
+		{name: "new rebuild request during the pull", want: []string{v2, v2},
+			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v2, true) }}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			openLocalReconcileTestDB(t)
+			withRestartClock(t)
+			t.Cleanup(func() { statusreporter.GetInstance().ResetProcessManagerStatus() })
+			eng := &slowPullEngine{image: v1, pulling: make(chan string), release: make(chan struct{})}
+			msm := &replacedListMSM{}
+			pm := &ProcessManager{
+				engine:              eng,
+				engineName:          "edgelet",
+				microserviceManager: msm,
+				containerManager:    NewContainerManager(eng, msm, "edgelet"),
+				logger:              logging.NewModuleLogger("test-process-manager"),
+				taskQueue:           NewTaskQueue(10),
+			}
+			pm.ctx, pm.cancel = context.WithCancel(context.Background())
+			pass := func() { pm.reconcileControllerMicroservices(nil, &reconcileCycleStats{}) }
+
+			msm.receive(v2, tt.rebuild)
+			pass()
+			for _, step := range tt.beforeStart {
+				step(msm)
+				pass()
+			}
+			pm.wg.Add(1)
+			go pm.checkTasks()
+			defer pm.wg.Wait()
+			defer pm.cancel()
+
+			steps := tt.duringPull
+			idle := 0
+			for deadline := time.Now().Add(60 * time.Second); idle < 20; {
+				if time.Now().After(deadline) {
+					t.Fatal("the updates do not end")
+				}
+				select {
+				case <-eng.pulling:
+					idle = 0
+					for _, step := range steps {
+						step(msm)
+						pass()
+					}
+					steps = nil
+					eng.release <- struct{}{}
+				case <-time.After(10 * time.Millisecond):
+					if idle++; !eng.running() {
+						idle = 0
+					}
+					// Only a marked microservice is reconciled, as between two full passes.
+					if marked := pm.takeReconcileDirty(); len(marked) > 0 {
+						pm.reconcileControllerMicroservices(marked, &reconcileCycleStats{})
+					}
+				}
+			}
+
+			eng.mu.Lock()
+			defer eng.mu.Unlock()
+			if len(eng.created) != len(tt.want) {
+				t.Fatalf("created %v, want %v", eng.created, tt.want)
+			}
+			for i := range tt.want {
+				if eng.created[i] != tt.want[i] {
+					t.Fatalf("created %v, want %v", eng.created, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// A due retry and the pass that its deadline wakes must not both queue the update, and
+// the retry keeps its attempt count, so that the limit of attempts is reached.
+func TestDueRetryIsQueuedOnce(t *testing.T) {
+	clk := withRestartClock(t)
+	openLocalReconcileTestDB(t)
+	pm, ms, eng := newBackoffReconcilePM(t, "ms-retry-once")
+	eng.configDrifted = true
+	pm.finishTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID), context.DeadlineExceeded)
+	clk.Advance(time.Minute)
+
+	pm.addReconcileDirty(ms.MicroserviceUUID)
+	pm.reconcileScheduled(&reconcileCycleStats{})
+
+	tasks := drainTasks(pm.taskQueue)
+	if len(tasks) != 1 || tasks[0].Retries != 1 {
+		t.Fatalf("queued %d tasks, want the retry only", len(tasks))
+	}
+}
+
+func TestDeleteIsNotHeldByAnUpdate(t *testing.T) {
+	withRestartClock(t)
+	pm, ms, _ := newBackoffReconcilePM(t, "ms-delete")
+	pm.taskQueue.Add(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+	ms.Delete = true
+	pm.handleLatestMicroservices(&reconcileCycleStats{})
+	tasks := drainTasks(pm.taskQueue)
+	if len(tasks) != 2 || tasks[1].Action != TaskActionRemove {
+		t.Fatalf("queued %d tasks, want the update and the removal", len(tasks))
+	}
+}
+
+// stepTask runs the next queued task like checkTasks does.
+func stepTask(t *testing.T, pm *ProcessManager) *ContainerTask {
+	t.Helper()
+	if pm.taskQueue.Size() == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task, _ := pm.taskQueue.Get(ctx)
+	pm.runTask(task)
+	return task
+}
+
+// An update that fails while the old container still runs is tried once per wait, and
+// the limit of attempts is reached.
+func TestFailingUpdateReachesTheLimit(t *testing.T) {
+	clk := withRestartClock(t)
+	openLocalReconcileTestDB(t)
+	pm, ms, eng := newBackoffReconcilePM(t, "ms-limit")
+	ms.RegistryID = 1
+	pm.reconcileNow = func() time.Time { return time.Unix(1, 0) } // no full pass
+	eng.configDrifted = true
+	eng.removeErr = errors.New("device busy")
+	eng.createErr = errors.New("name in use")
+
+	pm.addReconcileDirty(ms.MicroserviceUUID)
+	var retries []int
+	for range maxTaskRetries + 3 {
+		pm.reconcileScheduled(&reconcileCycleStats{})
+		for task := stepTask(t, pm); task != nil; task = stepTask(t, pm) {
+			retries = append(retries, task.Retries)
+			if pm.reconcileHasDirty() {
+				t.Fatalf("a failed attempt starts the next one at once, attempts %v", retries)
+			}
+		}
+		clk.Advance(restartBackoffCap)
+		if len(retries) <= maxTaskRetries {
+			pm.addReconcileDirty(ms.MicroserviceUUID) // the deadline of the retry
+		}
+	}
+	if countOp(eng.ops, "create") != len(retries) || len(retries) != maxTaskRetries+1 {
+		t.Fatalf("%d attempts, want %d", len(retries), maxTaskRetries+1)
+	}
+}
+
+func TestDueRetryOfADeletedMicroserviceIsDropped(t *testing.T) {
+	clk := withRestartClock(t)
+	pm, ms, _ := newBackoffReconcilePM(t, "ms-deleted")
+	pm.finishTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID), errors.New("failed"))
+	clk.Advance(time.Minute)
+	ms.Delete = true
+	pm.addReconcileDirty(ms.MicroserviceUUID)
+	pm.reconcileScheduled(&reconcileCycleStats{})
+	tasks := drainTasks(pm.taskQueue)
+	if len(tasks) != 1 || tasks[0].Action != TaskActionRemove {
+		t.Fatalf("queued %d tasks, want the removal only", len(tasks))
+	}
+}
+
+func TestSuccessfulUpdateDropsAWaitingRetry(t *testing.T) {
+	clk := withRestartClock(t)
+	openLocalReconcileTestDB(t)
+	pm, ms, _ := newBackoffReconcilePM(t, "ms-old-retry")
+	ms.RegistryID = 1
+	pm.finishTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID), errors.New("failed"))
+	pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+	stepTask(t, pm)
+	clk.Advance(time.Minute)
+	if queued := pm.enqueueDueRetries(); len(queued) != 0 {
+		t.Fatal("the old retry updates the new container again")
+	}
+}
+
+// The image is corrected while the wrong one is being pulled.
+func TestCorrectedImageDoesNotWaitForTheFailedOne(t *testing.T) {
+	withRestartClock(t)
+	pm, ms, eng := newBackoffReconcilePM(t, "ms-corrected")
+	eng.configDrifted = true
+	task := NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID)
+	task.image = "nginx:wrong"
+	pm.finishTask(task, newImagePullMiss("nginx:wrong", errors.New("not found")))
+	pm.handleLatestMicroservices(&reconcileCycleStats{})
+	if tasks := drainTasks(pm.taskQueue); len(tasks) != 1 {
+		t.Fatalf("queued %d tasks, want the update to the corrected image", len(tasks))
+	}
+}

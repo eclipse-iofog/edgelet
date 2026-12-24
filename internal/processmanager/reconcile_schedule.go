@@ -283,10 +283,14 @@ func (pm *ProcessManager) reconcileScheduled(stats *reconcileCycleStats) (idle b
 		pm.reconcileControlPlane()
 	}
 
+	// A due retry goes first and keeps its attempt count. It applies the latest spec, so
+	// this pass does not look at the same microservice again.
+	for _, uuid := range pm.enqueueDueRetries() {
+		delete(marked, uuid)
+	}
 	if pm.microserviceManager != nil {
 		pm.reconcileControllerMicroservices(marked, stats)
 	}
-	pm.enqueueDueRetries()
 	pm.reconcileMarkedLocal(marked, locals, localErr)
 	return false
 }
