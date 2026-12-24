@@ -115,7 +115,7 @@ sudo ./install.sh \
   --version=v{{EDGELET_VERSION}}
 ```
 
-Instead of `--expected-sha256`, you can pass `--checksum-path=SHA256SUMS` when the file sits next to the binary.
+Instead of `--expected-sha256`, you can pass `--checksum-path=SHA256SUMS`. The binary must have the file name from that list.
 
 ### Set up the configuration
 
@@ -137,8 +137,8 @@ sudo edgelet init-config
 | `--arch=` | Override the detected architecture: `amd64`, `arm64`, `arm` or `riscv64`. |
 | `--bin-path=` | Use a local binary (development, offline, CI). |
 | `--airgap` | Install offline. Needs `--bin-path`. |
-| `--expected-sha256=` | SHA-256 the local binary must match. |
-| `--checksum-path=` | `SHA256SUMS` file to check the binary against. |
+| `--expected-sha256=` | SHA-256 the binary must match. |
+| `--checksum-path=` | `SHA256SUMS` file to check the binary against. A download is checked against the file of its release without this flag. |
 | `--upgrade`, `--rollback` | Replace the thin binary in place. |
 | `--drain` | Stop microservices before an upgrade or rollback (embedded engine). |
 | `--force-config` | Replace the configuration with the sample. This overwrites your settings. |
@@ -164,7 +164,7 @@ Orchestrators such as `potctl` and `iofogctl` must not pass a provisioning key t
 
 ## How install.sh works
 
-The script loads `scripts/lib/init-detect.sh` and `init-edgelet.sh`, then runs a fresh install, an upgrade (`--upgrade`) or a rollback (`--rollback`).
+The script contains the files in `scripts/lib/`. It runs a fresh install, an upgrade (`--upgrade`) or a rollback (`--rollback`).
 
 ```mermaid
 flowchart TD
@@ -213,7 +213,7 @@ A fresh install writes the install receipt before the first start. An upgrade or
 
 ### Fresh install
 
-1. `download_or_stage_binary` fetches the release binary, or takes the one from `--bin-path`.
+1. `download_or_stage_binary` fetches the release binary and checks it against the `SHA256SUMS` of the release, or takes the one from `--bin-path`.
 2. `install_dirs` creates the configuration, log, data, backup and share directories.
 3. `install_binary_file` installs the binary to `/usr/local/bin/edgelet` or the platform's path.
 4. `install_config_samples` adds samples and keeps an existing configuration, unless you pass `--force-config`.
@@ -537,6 +537,8 @@ See [Deploy Edgelet in production](deployment.md#container-image-linux).
 sudo sh uninstall.sh
 sudo sh uninstall.sh --remove-data   # also deletes the configuration, data and backup directories
 ```
+
+On Linux, `uninstall.sh` stops the microservices of the embedded engine and removes their network. If they run while the service is stopped, it starts Edgelet once more to stop them. With `--remove-data`, it deletes no data and ends with an error when Edgelet or a microservice cannot be stopped, or something below the data directories stays mounted. A disk mounted at `/var/lib/edgelet` or `/var/lib/edgelet-containerd` is emptied and stays mounted.
 
 Each platform keeps a copy of the script:
 
