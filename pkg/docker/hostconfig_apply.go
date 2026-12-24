@@ -121,10 +121,11 @@ func applyWorkloadCreateConfig(config *container.Config, hostConfig *container.H
 		}
 	}
 
+	if config.Labels == nil {
+		config.Labels = make(map[string]string)
+	}
+	config.Labels[containerapply.LabelImage] = ms.ImageName
 	if fp, err := containerapply.ApplyLabel(ms, config.Env); err == nil && fp != "" {
-		if config.Labels == nil {
-			config.Labels = make(map[string]string)
-		}
 		config.Labels[containerapply.LabelFingerprint] = fp
 	}
 

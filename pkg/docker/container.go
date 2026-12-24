@@ -17,6 +17,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/volumemount"
 	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
+	"github.com/eclipse-iofog/edgelet/pkg/imageref"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
@@ -561,7 +562,7 @@ func shouldAttachContainerExitMessage(status string, exitCode int, oomKilled boo
 }
 
 // AreMicroserviceAndContainerEqual checks if a microservice configuration matches a container
-func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice) bool {
+func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice, registry *models.Registry) bool {
 	cli := c.GetClient()
 	if cli == nil {
 		return false
@@ -573,6 +574,11 @@ func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models
 		return false
 	}
 	inspect := inspectResult.Container
+
+	// Check image
+	if !isImageEqual(inspect, ms, registry) {
+		return false
+	}
 
 	// Check port mappings
 	if !c.isPortMappingEqual(inspect, ms) {
@@ -598,6 +604,24 @@ func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models
 	}
 
 	return true
+}
+
+// isImageEqual compares the image of the microservice with the image reference that the
+// container was created from. Different names of one image are equal, and a tag that moved
+// is not a change. A container without the label, from an earlier version, is not compared,
+// so that an upgrade does not recreate it. Without the registry the names are not comparable.
+func isImageEqual(inspect container.InspectResponse, ms *models.Microservice, registry *models.Registry) bool {
+	if inspect.Config == nil || registry == nil {
+		return true
+	}
+	created := inspect.Config.Labels[containerapply.LabelImage]
+	if created == "" {
+		return true
+	}
+	// Without a pull, the container is created from any local name of the image. All of
+	// them must be equal, or the container is recreated again and again.
+	_, localRefs, fromCache := imageref.ResolveForRegistry(ms.ImageName, registry.URL)
+	return slices.Contains(localRefs, created) || imageref.Match(created, ms.ImageName, registry.URL, fromCache)
 }
 
 // isPortMappingEqual compares if microservice port mapping is equal to container port mapping

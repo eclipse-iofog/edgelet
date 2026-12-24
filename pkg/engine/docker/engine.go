@@ -309,8 +309,8 @@ func (e *Engine) TailContainerLogs(containerID, sessionID, microserviceUUID stri
 
 // --- Configuration drift ---
 
-func (e *Engine) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice, _ *models.Registry) bool {
-	return e.client.AreMicroserviceAndContainerEqual(containerID, ms)
+func (e *Engine) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice, registry *models.Registry) bool {
+	return e.client.AreMicroserviceAndContainerEqual(containerID, ms, registry)
 }
 
 // --- Network ---
