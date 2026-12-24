@@ -48,6 +48,22 @@ func ReadyCurrentRuntime(dataDir, embedHash string) (string, bool, error) {
 	return bin, true, nil
 }
 
+// RuntimeIsCurrent reports whether data/current is the ready bundle of this
+// binary. A binary without a bundle accepts any ready one.
+func RuntimeIsCurrent(dataDir string) bool {
+	hash := EmbeddedBundleHash()
+	if hash == "" {
+		root, err := datadir.BundleRoot(dataDir)
+		if err != nil {
+			return false
+		}
+		_, err = fatRuntimeInDir(filepath.Join(root, "current"))
+		return err == nil
+	}
+	_, ok, err := ReadyCurrentRuntime(dataDir, hash)
+	return err == nil && ok
+}
+
 // StageDrainFatELF unpacks only the fat runtime ELF from the embedded bundle into dir.
 // It does not extract the rest of the bundle and does not promote data/current.
 func StageDrainFatELF(dir string) (string, error) {

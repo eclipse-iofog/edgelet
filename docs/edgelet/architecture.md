@@ -27,7 +27,7 @@ A Linux release ships as two layers.
 | Thin | `/usr/local/bin/edgelet` | The downloaded binary, built with `CGO=0`. It embeds a zstd runtime bundle with `go:embed`, extracts it, runs every operator CLI command as an EdgeletAPI client, and prints `version` and help. |
 | Fat | `/var/lib/edgelet/data/current/bin/edgelet` | The runtime binary, built with `CGO=1`. It runs the supervisor, the Controller client, the process manager, the EdgeletAPI server and in-process containerd (`--edgelet-containerd-child`). |
 
-`edgelet daemon`, including the systemd unit, always starts the thin binary. With `containerEngine: edgelet`, the thin binary extracts the embedded bundle if needed and then `exec`s the fat binary with the same arguments. Operator commands such as `edgelet ms` and `edgelet deploy` run in the thin process and never need the bundle.
+`edgelet daemon`, including the systemd unit, always starts the thin binary. The thin binary extracts the embedded bundle if needed and then `exec`s the fat binary with the same arguments, with every `containerEngine`. Operator commands such as `edgelet ms` and `edgelet deploy` run in the thin process and never need the bundle.
 
 On macOS and Windows, Edgelet is a single binary that holds both the CLI and the daemon. It has no embedded bundle.
 
@@ -41,23 +41,23 @@ flowchart LR
 
   thin --> embed
   thin -->|"CLI subcommands"| api["EdgeletAPI client"]
-  thin -->|"edgelet daemon\n(engine=edgelet)"| extract["extract if needed"]
+  thin -->|"edgelet daemon"| extract["extract if needed"]
   extract --> data
   extract --> fat
-  fat --> ctr
-  thin -->|"edgelet daemon\n(docker/podman)"| ext["external engine\n(no extract)"]
+  fat -->|"engine=edgelet"| ctr
+  fat -->|"docker/podman"| ext["external engine"]
 ```
 
 ### Bundle extraction
 
-The thin binary extracts the bundle lazily. The first `edgelet daemon` run with `containerEngine: edgelet` after the thin binary changes (for example, after an upgrade) does the following:
+The thin binary extracts the bundle lazily. The first `edgelet daemon` run after the thin binary changes (for example, after an upgrade) does the following:
 
 1. Unpacks the new bundle to `/var/lib/edgelet/data/<hash>/`.
 2. Verifies the fat `bin/edgelet` and the helper binaries.
 3. Points the `data/current` symlink at the new tree and `data/previous` at the old one.
 4. Removes every other hash directory, except the tree of the fat binary that is running.
 
-With `containerEngine` set to `docker` or `podman`, the thin daemon doesn't extract the bundle. It connects to the host engine's socket and retries while the engine starts.
+With `containerEngine` set to `docker` or `podman`, the fat binary doesn't start containerd. It connects to the host engine's socket and retries while the engine starts.
 
 ### Run the fat binary directly
 

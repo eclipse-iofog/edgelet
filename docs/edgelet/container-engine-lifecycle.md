@@ -56,9 +56,9 @@ Thin `edgelet daemon` always execs the fat runtime at `/var/lib/edgelet/data/cur
 | Engine | Thin `edgelet daemon` | Fat runtime after exec |
 |--------|------------------------|-------------------------|
 | `edgelet` | `EnsureExtracted` (if needed) → exec fat | Bootstrap embedded containerd |
-| `docker` / `podman` | Exec fat when already on disk; skip full extract if bundle present | Connect external socket (retry at boot) |
+| `docker` / `podman` | `EnsureExtracted` (if needed) → exec fat | Connect external socket (retry at boot) |
 
-First start on a node with no extracted bundle (any engine) runs `EnsureExtracted` once so fat exists on disk.
+With every engine, `EnsureExtracted` runs when `data/current` isn't the bundle of the thin binary, for example at the first start after an install or an upgrade. The fat binary then always has the version of the thin binary.
 
 Switching away from `edgelet` stops orphaned embedded containerd before exec; the extract tree remains on disk.
 

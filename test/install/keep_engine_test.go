@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -190,4 +191,53 @@ func TestRollbackRestoresContainerEngine(t *testing.T) {
 	// With --force-config the configuration stays, so the engine does too.
 	n.expect(n.run("--upgrade", "--container-engine=podman"), "podman", podmanURL)
 	n.expect(n.run("--rollback", "--force-config"), "podman", podmanURL)
+}
+
+// With docker and podman, v1.1.5 and earlier start whatever data/current
+// points to. The script removes the link if it belongs to another version.
+func TestRuntimeOfOtherVersionIsDropped(t *testing.T) {
+	const replaceStub = "replace_staged_edgelet_binary() {"
+	for _, tt := range []struct {
+		name, engine, url, hash string
+		args                    []string
+		kept                    bool
+	}{
+		{"rollback, docker", "docker", dockerURL, "old", []string{"--rollback"}, false},
+		{"rollback, podman", "podman", podmanURL, "old", []string{"--rollback"}, false},
+		{"rollback, same runtime", "docker", dockerURL, "new", []string{"--rollback"}, true},
+		{"upgrade to an older version", "docker", dockerURL, "old", []string{"--upgrade"}, false},
+		{"install over another version", "docker", dockerURL, "old", nil, false},
+		{"install the same version", "docker", dockerURL, "new", nil, true},
+		{"binary without a runtime", "docker", dockerURL, "", nil, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t, config(tt.engine, tt.url), tt.engine)
+			n.expect(n.run("--upgrade"), tt.engine, tt.url)
+
+			// Use the real function, with a binary that names its runtime.
+			script := strings.Replace(n.read("install.sh"), "\n"+replaceStub, "\nstop_edgelet_service() { :; }\nunused_stub() {", 1)
+			n.write("install.sh", script)
+			binary := "#!/bin/sh\necho '  embed hash: " + tt.hash + "'\n"
+			n.write("var/backups/edgelet/cache/edgelet-v1-linux-"+runtime.GOARCH, binary)
+			n.write("new-binary", binary)
+			for _, name := range []string{"edgelet", "containerd-shim-runc-v2", "aux/xtables-legacy-multi", "ip", "busybox"} {
+				n.write("data/data/new/bin/"+name, "\x7fELF")
+			}
+			if err := os.Chmod(filepath.Join(n.dir, "data/data/new/bin/edgelet"), 0o700); err != nil { // #nosec G302 -- the script checks the mode
+				t.Fatal(err)
+			}
+			if err := os.Symlink("xtables-legacy-multi", filepath.Join(n.dir, "data/data/new/bin/aux/iptables")); err != nil {
+				t.Fatal(err)
+			}
+			current := filepath.Join(n.dir, "data/data/current")
+			if err := os.Symlink("new", current); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("EDGELET_DATA_DIR", filepath.Join(n.dir, "data"))
+			n.expect(n.run(tt.args...), tt.engine, tt.url)
+			if _, err := os.Lstat(current); (err == nil) != tt.kept {
+				t.Fatalf("link kept = %v, want %v", err == nil, tt.kept)
+			}
+		})
+	}
 }
