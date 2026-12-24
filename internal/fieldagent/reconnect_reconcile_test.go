@@ -154,6 +154,10 @@ func TestPostFogConfigDuringInit(t *testing.T) {
 	configMethod.Store("")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/agent/config/changes") {
+			_, _ = w.Write([]byte(`{"config":false}`))
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/agent/config") {
 			configMethod.Store(r.Method)
 			w.Header().Set("Content-Type", "application/json")

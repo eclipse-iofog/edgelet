@@ -53,9 +53,11 @@ sequenceDiagram
   participant FA as Field agent
   participant Disk as config.yaml
 
-  Note over FA: initialization=true (new fog)
+  Note over FA: start, local change or provisioning
+  FA->>C: GET /agent/config/changes
+  C->>FA: config=false
   FA->>C: PATCH /agent/config (subset of local values)
-  Note over FA: initialization=false
+  Note over C: config changed on the Controller
   C->>FA: getChanges config=true
   FA->>C: GET /agent/config
   FA->>Disk: apply keys that differ from local
@@ -63,8 +65,9 @@ sequenceDiagram
 
 | Phase | Edgelet behavior |
 |-------|------------------|
-| Initialization | Edgelet posts local config to Controller (`PATCH /api/v3/agent/config`). It does not pull Controller config until initialization clears via the normal `getChanges` handshake. |
-| Steady state | On `config` change flag: `GET /api/v3/agent/config`, map Controller JSON keys to local short codes, apply only changed values (`FilterChangedConfigKeys`), persist YAML, reload modules. |
+| First provisioning | Edgelet posts its local config to the Controller (`PATCH /api/v3/agent/config`), whatever the `config` change flag says. The Controller does not know the values of this node yet, such as its engine URL. Provisioning after a deprovision counts as the first one. |
+| Start, local change, provisioning as the same agent without a deprovision | Edgelet reads the change flags (`GET /api/v3/agent/config/changes`). Without a `config` flag it posts its local config. With the flag it does not post, and applies the Controller config at the next poll. |
+| Poll, also the first one after a start | On `config` change flag: `GET /api/v3/agent/config`, map Controller JSON keys to local short codes, apply only changed values (`FilterChangedConfigKeys`), persist YAML, reload modules. |
 | GPS coordinates | Local updates can also `PATCH /api/v3/agent/config/gps` with latitude/longitude (derived from `gpsCoordinates` when posting full config). |
 
 Pull (Controller → Edgelet): keys Edgelet understands when present on `GET config`:
@@ -77,7 +80,7 @@ Push (Edgelet → Controller): subset sent on `PATCH /api/v3/agent/config` (`pos
 
 Not uploaded on that PATCH (remain local unless Operator changes them on Controller UI/API and Edgelet pulls them): for example `controllerUrl`, `controllerCert`, `containerEngine`, `arch`, `secureMode`, `devMode`, `timeZone`.
 
-Conflict rule: After provision, Controller pull can overwrite local values for any mapped pull key. Set `controllerUrl` locally before provision, or manage those fields on Controller if the fleet owns them.
+Conflict rule: After provision, Controller pull can overwrite local values for any mapped pull key. Set `controllerUrl` locally before provision, or manage those fields on Controller if the fleet owns them. When a value changed on both sides before Edgelet could reach the Controller, for example while Edgelet was stopped, the Controller config wins for all pull keys, also for keys that only changed locally. Latitude and longitude are not pulled.
 
 ## Parameter reference
 

@@ -70,6 +70,11 @@ type FieldAgent struct {
 	containerConfigMap map[string]string // microserviceUUID -> config JSON string
 	containerConfigMu  sync.RWMutex
 
+	// postLocalConfigFirst is true from the provisioning as another agent until the
+	// local config is posted. The Controller does not know the settings of this node
+	// before, such as its engine URL, so they must not be replaced.
+	postLocalConfigFirst atomic.Bool
+
 	// clientRefreshMu serializes the creation and replacement of apiClient.
 	clientRefreshMu sync.Mutex
 
@@ -697,6 +702,9 @@ func (fa *FieldAgent) Provision(key string) error {
 	updated := false
 
 	if uuid, ok := result["uuid"].(string); ok && uuid != "" {
+		if uuid != cfg.IOFogUUID {
+			fa.postLocalConfigFirst.Store(true)
+		}
 		cfg.IOFogUUID = uuid
 		if err = cfg.SetProperty("iofogUuid", uuid); err != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("Failed to set iofogUuid in YAML config: %v", err))
