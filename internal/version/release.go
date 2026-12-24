@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -21,6 +22,9 @@ const (
 	defaultGitHubRepo      = "eclipse-iofog/edgelet"
 	githubLatestReleaseURL = "https://api.github.com/repos/%s/releases/latest"
 )
+
+// scriptRepo finds the repository in the GITHUB_REPO line of install.sh.
+var scriptRepo = regexp.MustCompile(`(?m)^GITHUB_REPO="?(?:\$\{EDGELET_GITHUB_REPO:-)?([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\}?"?\s*$`)
 
 // InstallReceipt holds parsed install-receipt v1 fields.
 type InstallReceipt struct {
@@ -232,12 +236,24 @@ func (rm *ReleaseManager) IsPreviousDownloadReachable(url string) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 400
 }
 
-func (rm *ReleaseManager) fetchLatestReleaseTag() (string, error) {
-	repo := strings.TrimSpace(rm.githubRepoEnv())
-	if repo == "" {
-		repo = rm.githubRepo
+// downloadRepo returns the repository install.sh downloads from, in the order
+// the script uses: the environment, then the address in the script.
+func (rm *ReleaseManager) downloadRepo() string {
+	if repo := strings.TrimSpace(rm.githubRepoEnv()); repo != "" {
+		return repo
 	}
-	url := fmt.Sprintf(githubLatestReleaseURL, repo)
+	script, err := os.ReadFile(rm.installScript) // #nosec G304 -- fixed script path
+	if err != nil {
+		return rm.githubRepo
+	}
+	if m := scriptRepo.FindSubmatch(script); m != nil {
+		return string(m[1])
+	}
+	return rm.githubRepo
+}
+
+func (rm *ReleaseManager) fetchLatestReleaseTag() (string, error) {
+	url := fmt.Sprintf(githubLatestReleaseURL, rm.downloadRepo())
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
