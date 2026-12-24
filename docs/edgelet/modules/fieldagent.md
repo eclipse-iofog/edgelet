@@ -53,7 +53,7 @@ Cancel context; wait for worker goroutines (`wg.Wait()`).
 
 ### Config update
 
-`Update()` on reload: re-hydrate private key, reset JWT, recreate API client asynchronously, optionally `postFogConfig()` if last reload succeeded.
+`Update()` on reload: re-hydrate private key, reset JWT, recreate the API client, optionally `postFogConfig()` in the background if last reload succeeded.
 
 ## Background workers
 

@@ -33,6 +33,10 @@ func TestPostFogConfig_UsesControllerConfigKeys(t *testing.T) {
 
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/agent/config/changes" {
+			_, _ = w.Write([]byte(`{"config":false}`))
+			return
+		}
 		if r.Method != http.MethodPatch || r.URL.Path != "/agent/config" {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
