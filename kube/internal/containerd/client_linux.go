@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"time"
 
 	"github.com/containerd/containerd/v2/cmd/ctr/app"
@@ -63,6 +64,10 @@ type RuntimeInfo struct {
 func Dial(socket string) (*grpc.ClientConn, error) {
 	if err := checkSocket(socket); err != nil {
 		return nil, err
+	}
+	// The client library writes a warning for each failed connection.
+	if _, err := os.Stat(socket); err != nil {
+		return nil, fmt.Errorf("containerd socket: %w", err)
 	}
 	conn, err := grpc.NewClient("passthrough:///containerd",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),

@@ -76,6 +76,10 @@ jobs:
         working-directory: kube
         run: go test ./internal/... -skip '^TestChildUsesRuntimePaths$'
 
+      - name: Test install scripts
+        working-directory: kube
+        run: sh scripts/install_test.sh
+
       - name: Test containerd runtime paths
         working-directory: kube
         run: |

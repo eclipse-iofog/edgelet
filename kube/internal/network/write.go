@@ -13,6 +13,13 @@ import (
 // FileName is the only conflist in the CNI configuration directory.
 const FileName = "10-bridge.conflist"
 
+// Name is the name of the pod network. The network plugins keep the addresses
+// in use in a directory of this name.
+const Name = "bridge"
+
+// BridgeName is the network interface that connects the pods.
+const BridgeName = "cni0"
+
 type conflist struct {
 	CNIVersion string   `json:"cniVersion"`
 	Name       string   `json:"name"`
@@ -51,11 +58,11 @@ func Write(dir, podCIDR string) error {
 	}
 	body, err := json.Marshal(conflist{
 		CNIVersion: "1.0.0",
-		Name:       "bridge",
+		Name:       Name,
 		Plugins: []plugin{
 			{
 				Type:        "bridge",
-				Bridge:      "cni0",
+				Bridge:      BridgeName,
 				IsGateway:   true,
 				IPMasq:      true,
 				HairpinMode: true,

@@ -1,111 +1,276 @@
 #!/bin/sh
-# Install the thin edgelet-kube binary, the kubectl, ctr, and crictl links,
-# and edgelet-kube.service, then start it.
-# A second run replaces the binary and restarts the unit.
-# /var/lib/edgelet-kube/db/state.db, /var/lib/edgelet-kube/server/tls/,
-# and /var/lib/edgelet-kube/server/cred/encryption-config.json are kept.
-# A missing /etc/edgelet-kube/config.yaml is left missing. The node is not enrolled.
+# Install or upgrade edgelet-kube, a single-node Kubernetes.
 #
-# Usage:
-#   sudo ./install.sh
-#   sudo ./install.sh --bin-path=build/edgelet-kube
+#   sudo sh install.sh                          newest release
+#   sudo sh install.sh --version=TAG            one release
+#   sudo sh install.sh --bin-path=FILE          a binary on this host
 #
-# The thin binary defaults to ../build/edgelet-kube beside this script.
-# kubectl, ctr, and crictl are symlinks to that binary. argv0 selects the command.
-#
-# Optional path overrides:
-#   EDGELET_KUBE_BIN_DIR       destination for the thin binary (default /usr/local/bin)
-#   EDGELET_KUBE_UNIT_DIR      systemd unit directory (default /etc/systemd/system)
-#   EDGELET_KUBE_LIBEXEC_DIR   directory for prepare-kernel (default /usr/libexec/edgelet-kube)
-#   EDGELET_KUBE_SYSTEMCTL     systemctl program (default systemctl)
-
+# Runs with systemd, OpenRC, SysV init, BusyBox init, runit, and s6.
+# A second run is an upgrade. Pods keep running, and the data in
+# /var/lib/edgelet-kube and the settings in /etc/edgelet-kube are kept.
 set -eu
 
-die() {
-	echo "ERROR: $1" >&2
-	exit 1
-}
+# BEGIN FILES
+# A release has the content of these files here. See scripts/pack-installer.sh.
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
+package_file() { cat "$SCRIPT_DIR/../packaging/$1"; }
+uninstall_script() { sh "$SCRIPT_DIR/pack-installer.sh" --print uninstall.sh; }
+. "$SCRIPT_DIR/installer/service-lib.sh"
+. "$SCRIPT_DIR/installer/product.sh"
+# END FILES
+
+REPO=${EDGELET_KUBE_GITHUB_REPO:-eclipse-iofog/edgelet}
+GITHUB=https://github.com/$REPO/releases/download
+GITHUB_API=https://api.github.com/repos/$REPO/releases
+READY_WAIT=120
 
 usage() {
 	cat <<EOF
-Usage: install.sh [--bin-path=PATH]
+Usage: install.sh [options]
 
-Installs the thin binary to /usr/local/bin/edgelet-kube and links
-kubectl, ctr, and crictl to it. Installs edgelet-kube.service,
-enables it, and starts it. A second run replaces the binary and
-restarts the service. The database, TLS material, and encryption
-config are kept.
+Installs edgelet-kube and starts it. A second run is an upgrade.
 
-  --bin-path=PATH   Thin binary to install.
-                    Default: ../build/edgelet-kube beside this script.
+  --version=TAG     Release to install, such as edgelet-kube-v1.37.2+edgelet1.
+                    Default: the newest release.
+  --bin-path=FILE   Install this binary. Nothing is downloaded.
+  --images=FILE     Image archive for a node without internet access.
+  --init=NAME       systemd, openrc, sysv, busybox, runit, or s6.
+                    Default: the init system that runs.
+  --no-start        Install only. A running server is not restarted.
   --help, -h        Show this help.
 EOF
 }
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-BIN_DIR=${EDGELET_KUBE_BIN_DIR:-/usr/local/bin}
-UNIT_DIR=${EDGELET_KUBE_UNIT_DIR:-/etc/systemd/system}
-LIBEXEC_DIR=${EDGELET_KUBE_LIBEXEC_DIR:-/usr/libexec/edgelet-kube}
-SYSTEMCTL=${EDGELET_KUBE_SYSTEMCTL:-systemctl}
-BIN_PATH=
-
-for arg in "$@"; do
-	case $arg in
-		--bin-path=*)
-			BIN_PATH=${arg#*=}
-			if [ -z "$BIN_PATH" ]; then
-				die "--bin-path requires a path"
-			fi
-			;;
-		--help|-h)
-			usage
-			exit 0
-			;;
-		*)
-			die "unknown option: $arg"
-			;;
+VERSION='' BIN_PATH='' IMAGES='' INIT='' START=1
+value() {
+	case $1 in
+	*=?*) echo "${1#*=}" ;;
+	*) die "${1%%=*} requires a value" ;;
+	esac
+}
+for option in "$@"; do
+	case $option in
+	--version | --version=*) VERSION=$(value "$option") || exit 1 ;;
+	--bin-path | --bin-path=*) BIN_PATH=$(value "$option") || exit 1 ;;
+	--images | --images=*) IMAGES=$(value "$option") || exit 1 ;;
+	--init | --init=*) INIT=$(value "$option") || exit 1 ;;
+	--no-start) START=0 ;;
+	--help | -h)
+		usage
+		exit 0
+		;;
+	*) die "unknown option: $option" ;;
 	esac
 done
+if [ -n "$VERSION" ] && [ -n "$BIN_PATH" ]; then die "use --version or --bin-path, not both"; fi
 
-if [ -z "$BIN_PATH" ]; then
-	BIN_PATH=$SCRIPT_DIR/../build/edgelet-kube
+# setting TEXT: a config file has a line with TEXT that is not a comment.
+setting() {
+	cat "$ROOT$CONFIG_DIR/config.yaml" "$ROOT$CONFIG_DIR"/config.yaml.d/*.yaml 2>/dev/null | grep -v '^[[:space:]]*#' | grep -q -- "$1"
+}
+
+# port_used HEX: a process listens on this TCP port.
+port_used() {
+	cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v port=":$1" '$4 == "0A" && substr($2, length($2) - 4) == port { found = 1 } END { exit !found }'
+}
+
+check_cgroups() {
+	type=$(awk '$2 == "/sys/fs/cgroup" { type = $3 } END { print type }' /proc/mounts)
+	if [ "$type" = cgroup2 ]; then return 0; fi
+	if setting 'fail-cgroupv1=false'; then
+		say "WARNING: cgroup v2 is not mounted. Continuing, because the settings have fail-cgroupv1=false."
+		return 0
+	fi
+	fix='Mount cgroup v2 there at boot, and no cgroup v1'
+	if [ "$INIT" = openrc ]; then
+		# The service starts the cgroups service of OpenRC first.
+		if [ -z "$type" ]; then return 0; fi
+		fix='Set rc_cgroup_mode="unified" in /etc/rc.conf and reboot'
+	fi
+	die "cgroup v2 is not mounted at /sys/fs/cgroup. Kubernetes needs it. $fix"
+}
+
+check_other_kubernetes() {
+	for process in kubelet k3s k3s-server k3s-agent rke2 k0s kubelite kubesolo; do
+		if process_named "$process"; then die "another Kubernetes runs on this host: $process"; fi
+	done
+	if [ -e /sys/class/net/cni0 ] && [ ! -d "$DATA_DIR" ]; then
+		die "the network interface cni0 exists. Another Kubernetes uses it, or left it behind"
+	fi
+	if port_used 192B && ! setting '^https-listen-port'; then
+		die "port 6443 is in use. Set https-listen-port in $CONFIG_DIR/config.yaml to use another one"
+	fi
+	if port_used 280A; then die "port 10250 is in use. kubelet needs it"; fi
+}
+
+architecture() {
+	case $(uname -m) in
+	x86_64 | amd64) echo amd64 ;;
+	aarch64 | arm64) echo arm64 ;;
+	armv7* | armv8l) echo arm ;;
+	riscv64) echo riscv64 ;;
+	*) die "no edgelet-kube for $(uname -m)" ;;
+	esac
+}
+
+# download URL FILE
+download() {
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --proto '=https' --retry 3 -o "$2" "$1"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$2" "$1"
+	else
+		die "curl or wget is needed for a download. Or use --bin-path"
+	fi
+}
+
+# newest_tag prints the edgelet-kube release with the highest version. The
+# repository has releases of the Edgelet agent too, so "latest" is not used.
+# GitHub lists by date, and a fix for an older version can be the last one.
+newest_tag() {
+	download "$GITHUB_API?per_page=100" "$WORK/releases" || return 1
+	tr ',' '\n' <"$WORK/releases" | sed -n 's/.*"tag_name": *"\(edgelet-kube-v[^"]*\)".*/\1/p' |
+		sed -n 's/^edgelet-kube-v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)+edgelet\([0-9]*\)$/\1 \2 \3 \4 &/p' |
+		sort -k1,1n -k2,2n -k3,3n -k4,4n | tail -n 1 | cut -d ' ' -f 5
+}
+
+fetch_release() {
+	arch=$(architecture) || exit 1
+	if [ -z "$VERSION" ]; then
+		VERSION=$(newest_tag) || die "could not read the releases from $GITHUB_API"
+		if [ -z "$VERSION" ]; then die "$REPO has no edgelet-kube release"; fi
+	fi
+	case $VERSION in
+	edgelet-kube-v*) ;;
+	*) die "$VERSION is not an edgelet-kube release. Its name starts with edgelet-kube-v" ;;
+	esac
+	file=edgelet-kube-linux-$arch
+	# A plus sign in a URL path is written as %2B.
+	url=$GITHUB/$(echo "$VERSION" | sed 's/+/%2B/g')
+	say "Downloading $VERSION for $arch"
+	download "$url/SHA256SUMS" "$WORK/SHA256SUMS" || die "could not download $url/SHA256SUMS"
+	download "$url/$file" "$WORK/$file" || die "could not download $url/$file"
+	verify "$file"
+	BIN_PATH=$WORK/$file
+}
+
+verify() {
+	want=$(awk -v name="$1" '$2 == name || $2 == "*" name { print $1 }' "$WORK/SHA256SUMS")
+	got=$(sha256sum "$WORK/$1" | awk '{ print $1 }')
+	if [ -z "$want" ] || [ "$want" != "$got" ]; then die "$1 does not match SHA256SUMS. Nothing was installed"; fi
+}
+
+install_binary() {
+	mkdir -p "$ROOT$BIN_DIR" "$ROOT${BACKUP%/*}"
+	cp "$BIN_PATH" "$ROOT$PROGRAM.new"
+	chmod 0755 "$ROOT$PROGRAM.new"
+	if [ -f "$ROOT$PROGRAM" ] && ! cmp -s "$ROOT$PROGRAM" "$ROOT$PROGRAM.new"; then
+		cp -p "$ROOT$PROGRAM" "$ROOT$BACKUP"
+		say "Kept the old binary as $BACKUP"
+	fi
+	# The running server keeps the old file open, so the file is replaced, not written.
+	mv -f "$ROOT$PROGRAM.new" "$ROOT$PROGRAM"
+	say "Installed $PROGRAM"
+}
+
+# link_clients links the client names to the binary. The invoked name selects
+# the client. A program that is already there is kept.
+link_clients() {
+	for name in $CLIENTS; do
+		if our_link "$name"; then continue; fi
+		other=$(command -v "$name" 2>/dev/null) || other=''
+		if [ -e "$ROOT$BIN_DIR/$name" ] || [ -L "$ROOT$BIN_DIR/$name" ]; then other=$BIN_DIR/$name; fi
+		if [ -n "$other" ]; then
+			say "Kept $other. Use: edgelet-kube $name"
+			continue
+		fi
+		ln -s "$PROGRAM" "$ROOT$BIN_DIR/$name"
+	done
+}
+
+# started_at PID prints the start time of a process as the API writes times.
+started_at() {
+	_ticks=$(awk '{ print $22 }' "/proc/$1/stat" 2>/dev/null) || return 1
+	_boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
+	if [ -z "$_ticks" ] || [ -z "$_boot" ]; then return 1; fi
+	date -u -d "@$((_boot + _ticks / $(getconf CLK_TCK 2>/dev/null || echo 100)))" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# node_ready PID reports whether the kubelet of this server has said Ready. The
+# datastore still holds what the server before it said. A kubelet always
+# reports once after its start.
+node_ready() {
+	_since=$(started_at "$1") || return 1
+	KUBECONFIG=$(config_value write-kubeconfig) KUBECACHEDIR=$WORK/cache "$ROOT$PROGRAM" kubectl get nodes -o 'jsonpath={range .items[*].status.conditions[?(@.type=="Ready")]}{.status} {.lastHeartbeatTime}{"\n"}{end}' 2>/dev/null |
+		awk -v since="$_since" '$1 == "True" && $2 "" >= since "" { found = 1 } END { exit !found }'
+}
+
+wait_ready() {
+	say "Waiting for the node to be Ready"
+	deadline=$(($(date +%s) + READY_WAIT))
+	server='' starts=0 absent=0 problem="the node is not Ready after $READY_WAIT s"
+	while [ "$(date +%s)" -lt "$deadline" ]; do
+		found=$(server_pids | tail -n 1)
+		if [ -z "$found" ]; then
+			absent=$((absent + 1))
+		elif [ "$found" != "$server" ]; then
+			server=$found
+			starts=$((starts + 1))
+		fi
+		# A server with a wrong setting ends at once, and is seldom seen here.
+		if [ "$starts" -gt 3 ] || [ "$absent" -gt 10 ]; then
+			problem="the server does not keep running"
+			break
+		fi
+		if [ -n "$found" ] && node_ready "$found"; then
+			say "The node is Ready. Try: edgelet-kube kubectl get pods -A"
+			return 0
+		fi
+		sleep 2
+	done
+	echo "Last lines of the log:" >&2
+	service_log "$INIT" >&2
+	if [ -f "$ROOT$BACKUP" ]; then
+		echo "To go back to the old binary, run this script with --bin-path=$BACKUP" >&2
+	fi
+	die "$problem"
+}
+
+require_root
+if [ "$(uname -s)" != Linux ]; then die "edgelet-kube runs on Linux only"; fi
+choose_init
+if [ -n "$BIN_PATH" ] && [ ! -f "$BIN_PATH" ]; then die "no such file: $BIN_PATH"; fi
+if [ -n "$IMAGES" ] && [ ! -f "$IMAGES" ]; then die "no such file: $IMAGES"; fi
+if [ -z "$(server_pids)" ]; then
+	check_cgroups
+	check_other_kubernetes
 fi
 
-unit_src=$SCRIPT_DIR/../packaging/systemd/edgelet-kube.service
-kernel_src=$SCRIPT_DIR/../packaging/systemd/prepare-kernel.sh
+WORK=$(mktemp -d)
+trap 'rm -rf "${WORK:?}"' EXIT
+if [ -z "$BIN_PATH" ]; then fetch_release; fi
 
-[ -f "$BIN_PATH" ] || die "thin binary not found: $BIN_PATH"
-[ -f "$unit_src" ] || die "unit file not found: $unit_src"
-[ -f "$kernel_src" ] || die "kernel setup program not found: $kernel_src"
-
-# The binary or the unit is already on disk when this is a later run.
-upgrade=0
-if [ -e "$BIN_DIR/edgelet-kube" ] || [ -f "$UNIT_DIR/edgelet-kube.service" ]; then
-	upgrade=1
+install_binary
+link_clients
+uninstall_script >"$ROOT$UNINSTALLER"
+chmod 0755 "$ROOT$UNINSTALLER"
+if [ -n "$IMAGES" ]; then
+	mkdir -p "$ROOT$DATA_DIR/agent/images"
+	cp "$IMAGES" "$ROOT$DATA_DIR/agent/images/"
+	say "Added the images of $IMAGES"
+fi
+if [ "$INIT" = unknown ]; then
+	die "the init system of this host is not known, so no service was installed. Let it run this command as root, or use --init: $PROGRAM $ARGUMENTS"
 fi
 
-echo "Installing $BIN_DIR/edgelet-kube"
-mkdir -p "$BIN_DIR" "$UNIT_DIR" "$LIBEXEC_DIR"
-install -m 0755 "$BIN_PATH" "$BIN_DIR/edgelet-kube"
-# Same file as the thin binary. The fat runtime reads the invoked name.
-echo "Linking kubectl, ctr, and crictl to $BIN_DIR/edgelet-kube"
-for name in kubectl ctr crictl; do
-	ln -sfn "$BIN_DIR/edgelet-kube" "$BIN_DIR/$name"
-done
-install -m 0755 "$kernel_src" "$LIBEXEC_DIR/prepare-kernel"
-install -m 0644 "$unit_src" "$UNIT_DIR/edgelet-kube.service"
-
-echo "Enabling edgelet-kube.service"
-"$SYSTEMCTL" daemon-reload
-"$SYSTEMCTL" enable edgelet-kube.service
-
-# Restarting the unit signals the server process. That process stops its
-# containerd child. Shims and pods keep running, and the new process reuses
-# containerd state, SQLite, and the TLS directory.
-if [ "$upgrade" -eq 1 ]; then
-	echo "Restarting edgelet-kube.service"
-	"$SYSTEMCTL" restart edgelet-kube.service
-else
-	echo "Starting edgelet-kube.service"
-	"$SYSTEMCTL" start edgelet-kube.service
+say "Installing the service for $INIT"
+service_install "$INIT"
+if [ "$START" -eq 0 ]; then
+	say "Not started, as requested"
+	if [ "$INIT" = runit ] && [ ! -e "$(runit_live)/$SERVICE" ]; then
+		say "To start it now and at each boot: ln -s $(runit_store)/$SERVICE $(runit_live)/$SERVICE"
+	fi
+	exit 0
 fi
+service_start "$INIT"
+wait_ready

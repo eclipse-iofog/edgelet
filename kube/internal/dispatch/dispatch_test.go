@@ -101,3 +101,13 @@ func TestParseUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRuntimeCommands(t *testing.T) {
+	for _, name := range []string{bundle.StopPodsCommand, bundle.CleanupCommand} {
+		args := []string{"edgelet-kube", "--data-dir=/data", name}
+		got, err := Parse(args, "")
+		if err != nil || got.DataDir != "/data" || len(got.Args) != 3 || got.Args[2] != name {
+			t.Fatalf("%s: %+v, %v", name, got, err)
+		}
+	}
+}

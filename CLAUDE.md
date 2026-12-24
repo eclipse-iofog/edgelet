@@ -2,7 +2,7 @@
 
 Edgelet (`github.com/eclipse-iofog/edgelet`) is the edge runtime and node agent for Eclipse ioFog and Datasance PoT. One binary is both the node agent and the container runtime: embedded containerd and crun, CRI, CNI bridge and DNS resolver. It runs standalone or joined to a Controller.
 
-`kube/` is a separate Go module, `github.com/eclipse-iofog/edgelet-kube`: a single-node Kubernetes distribution. It has its own binary, data directory and systemd unit, does not speak the controller protocol, and is not published yet.
+`kube/` is a separate Go module, `github.com/eclipse-iofog/edgelet-kube`: a single-node Kubernetes distribution. It has its own binary, data directory and service, does not speak the controller protocol, and is not published yet.
 
 ## Layout
 

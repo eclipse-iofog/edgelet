@@ -11,7 +11,7 @@ import (
 )
 
 // ErrUsage is returned when the arguments do not name a runtime command.
-var ErrUsage = errors.New("usage: edgelet-kube server|kubectl|ctr|crictl")
+var ErrUsage = errors.New("usage: edgelet-kube server|stop-pods|cleanup|kubectl|ctr|crictl")
 
 // Command is the exec the thin binary performs after extract.
 type Command struct {
@@ -73,7 +73,7 @@ func execArgs(args []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if command == bundle.ServerCommand {
+	if bundle.Runtime(command) {
 		return append([]string(nil), args...), nil
 	}
 	if bundle.Client(command) {

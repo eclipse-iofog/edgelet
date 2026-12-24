@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs each time the server has ended. s6 allows it 5 s. After a failure, the
+# server starts again when this script ends.
+[ "${1:-1}" = 0 ] || exec sleep 4

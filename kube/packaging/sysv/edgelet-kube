@@ -1,0 +1,128 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          edgelet-kube
+# Required-Start:    $network $remote_fs
+# Required-Stop:     $network $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Edgelet Kubernetes
+### END INIT INFO
+# chkconfig: 2345 99 01
+#
+# For SysV init and BusyBox init. It needs /bin/sh and no function library.
+# These init systems do not start a service again that has ended, so a loop
+# in this script does. A restart signals the server process only. Pods keep
+# running.
+
+# BusyBox init starts scripts with umask 0. The log and the data would be
+# writable for everyone.
+umask 022
+
+NAME=edgelet-kube
+BIN=/usr/local/bin/$NAME
+LOG=/var/log/$NAME.log
+LOOP_PID=/var/run/$NAME-loop.pid
+SERVER_PID=/var/run/$NAME.pid
+# The server needs up to 25 s to stop.
+STOP_WAIT=40
+RESTART_WAIT=5
+
+# running FILE WORDS: the process in FILE is alive and its command line has WORDS.
+running() {
+	_pid=$(cat "$1" 2>/dev/null) && [ -n "$_pid" ] || return 1
+	tr '\0' ' ' 2>/dev/null <"/proc/$_pid/cmdline" | grep -q "$2"
+}
+
+server_running() { running "$SERVER_PID" "$NAME server"; }
+loop_running() { running "$LOOP_PID" "$NAME loop"; }
+
+loop() {
+	trap '' HUP
+	trap 'exit 0' TERM
+	while :; do
+		"$BIN" server &
+		echo $! >"$SERVER_PID"
+		wait $!
+		echo "$NAME ended with status $?, starting it again in $RESTART_WAIT s"
+		sleep "$RESTART_WAIT" &
+		wait $!
+	done
+}
+
+start() {
+	if loop_running; then
+		echo "$NAME is already running"
+		return 0
+	fi
+	echo "Starting $NAME"
+	if command -v setsid >/dev/null 2>&1; then
+		setsid "$SELF" loop </dev/null >>"$LOG" 2>&1 &
+	else
+		"$SELF" loop </dev/null >>"$LOG" 2>&1 &
+	fi
+	echo $! >"$LOOP_PID"
+}
+
+stop() {
+	echo "Stopping $NAME"
+	if loop_running; then
+		kill -TERM "$(cat "$LOOP_PID")"
+	fi
+	rm -f "$LOOP_PID"
+	if server_running; then
+		_server=$(cat "$SERVER_PID")
+		kill -TERM "$_server"
+		_waited=0
+		while server_running && [ "$_waited" -lt "$STOP_WAIT" ]; do
+			sleep 1
+			_waited=$((_waited + 1))
+		done
+		if server_running; then
+			kill -KILL "$_server"
+		fi
+	fi
+	rm -f "$SERVER_PID"
+}
+
+# going_down: init is shutting the host down. SysV init sets RUNLEVEL. With
+# BusyBox init the caller is the shutdown script rcK.
+going_down() {
+	case ${RUNLEVEL:-} in
+	0 | 6) return 0 ;;
+	esac
+	tr '\0' ' ' 2>/dev/null <"/proc/$PPID/cmdline" | grep -q '/rcK\( \|$\)'
+}
+
+SELF=$0
+case $SELF in
+/*) ;;
+*) SELF=$PWD/$SELF ;;
+esac
+
+case "${1:-}" in
+start) start ;;
+stop)
+	stop
+	if going_down; then
+		echo "Stopping pods"
+		"$BIN" stop-pods >>"$LOG" 2>&1
+	fi
+	;;
+restart | force-reload)
+	stop
+	start
+	;;
+status)
+	if server_running; then
+		echo "$NAME is running"
+	else
+		echo "$NAME is stopped"
+		exit 3
+	fi
+	;;
+loop) loop ;;
+*)
+	echo "Usage: $0 {start|stop|restart|status}"
+	exit 2
+	;;
+esac
