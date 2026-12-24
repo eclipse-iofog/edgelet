@@ -7,6 +7,7 @@ package fsutil
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,15 +48,95 @@ func writeSynced(path string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	return writeAndClose(f, data)
+}
+
+func writeAndClose(f *os.File, data []byte) error {
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("sync %s: %w", path, err)
+		return fmt.Errorf("sync %s: %w", f.Name(), err)
 	}
 	return f.Close()
+}
+
+// The functions that end in In work on a name inside an os.Root and only open regular
+// files.
+
+// ReadRegularFileIn returns up to limit bytes of the regular file name in root.
+func ReadRegularFileIn(root *os.Root, name string, limit int64) ([]byte, error) {
+	f, err := openRegularIn(root, name, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
+// WriteFileIn writes data to name in root, sets mode, and returns once the data and
+// the directory entry are on disk. An existing file is written in place.
+func WriteFileIn(root *os.Root, name string, data []byte, mode os.FileMode) error {
+	f, err := openRegularIn(root, name, os.O_WRONLY|os.O_CREATE, mode)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(f.Truncate(0), f.Chmod(mode)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := writeAndClose(f, data); err != nil {
+		return err
+	}
+	return SyncDirIn(root, filepath.Dir(name))
+}
+
+// CreateFileIn creates name in root with data and mode, and flushes the data. It fails
+// if name exists. The caller flushes the directory.
+func CreateFileIn(root *os.Root, name string, data []byte, mode os.FileMode) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return writeAndClose(f, data)
+}
+
+// SyncDirIn is SyncDir for the directory name in root.
+func SyncDirIn(root *os.Root, name string) error {
+	if runtime.GOOS == windowsOS {
+		return nil
+	}
+	d, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	if info, err := d.Stat(); err != nil || !info.IsDir() {
+		_ = d.Close()
+		return errors.Join(err, fmt.Errorf("%s is not a directory", name))
+	}
+	return syncAndCloseDir(d)
+}
+
+func openRegularIn(root *os.Root, name string, flag int, mode os.FileMode) (*os.File, error) {
+	f, err := root.OpenFile(name, flag|syscall.O_NONBLOCK, mode)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", name)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // SyncDir flushes the entries of a directory. It does nothing where the
@@ -68,9 +149,13 @@ func SyncDir(dir string) error {
 	if err != nil {
 		return err
 	}
+	return syncAndCloseDir(d)
+}
+
+func syncAndCloseDir(d *os.File) error {
 	defer func() { _ = d.Close() }()
 	if err := d.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) {
-		return fmt.Errorf("sync directory %s: %w", dir, err)
+		return fmt.Errorf("sync directory %s: %w", d.Name(), err)
 	}
 	return nil
 }

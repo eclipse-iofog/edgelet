@@ -47,7 +47,7 @@ volumes/
 
 Persistent `VOLUME` data under `volumes/data/` and `volumes/shared/` is not owned by this manager and is not deleted by `Clear()`. See [Edgelet volumes](../volumes.md).
 
-Internal dirs: mode 0750. Bind-mount targets exposed to containers: 0755 dirs, 0644 files (non-root readable).
+Internal dirs: mode 0750. Bind-mount targets exposed to containers: 0755 dirs and files, so a non-root process can read them and run a mounted script. Only their owner, the user that runs Edgelet, can change them. At start, Edgelet applies these modes to files that an earlier version wrote.
 
 Atomic update pattern uses `..data` symlink (see `dataSymlink` constant).
 
