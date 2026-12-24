@@ -374,7 +374,7 @@ Every condition must hold (`internal/version/handler.go`):
 `ReleaseManager.GetCandidateVersion` resolves the target version:
 
 1. From the Controller's action fields `version`, `targetVersion` or `target`.
-2. If none is set, from GitHub: `GET /repos/{repo}/releases/latest`, field `tag_name`.
+2. If none is set, from GitHub: `GET /repos/{repo}/releases/latest`, field `tag_name`. The repository is `EDGELET_GITHUB_REPO` if it is set for the service, else the one in the `GITHUB_REPO` line of `/usr/share/edgelet/install.sh`.
 
 For example, with `v1.2.2` installed and `v1.2.3` as GitHub's latest release, `readyToUpgrade` is `true`.
 
