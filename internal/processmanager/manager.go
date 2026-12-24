@@ -530,20 +530,21 @@ func (pm *ProcessManager) GetLatestMicroservices() []*models.Microservice {
 func (pm *ProcessManager) ConfiguredMicroserviceImages() []string {
 	seen := make(map[string]struct{})
 	names := make([]string, 0)
-	add := func(name string) {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			return
+	add := func(image string) {
+		// The engine can list the image under another of its names.
+		_, aliases := imageref.Resolve(image, "", true)
+		for _, name := range aliases {
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			names = append(names, name)
 		}
-		if _, ok := seen[name]; ok {
-			return
-		}
-		seen[name] = struct{}{}
-		names = append(names, name)
 	}
 	for _, ms := range pm.GetLatestMicroservices() {
 		if ms != nil {
 			add(ms.ImageName)
+			add(ms.ContainerImage())
 		}
 	}
 	items, err := store.GetInstance().ListLocalWorkloads()
@@ -2648,10 +2649,11 @@ func (pm *ProcessManager) launchLocalMicroserviceWithProgressLocked(ms *models.M
 			return "", newImagePullMiss(pullRef, pullErr)
 		}
 		if pullSucceeded {
-			ms.ImageName = pullRef
+			ms.RunImage = pullRef
 		} else {
-			ms.ImageName = matchedRef
+			ms.RunImage = matchedRef
 		}
+		ms.SourceImage = pullRef
 	}
 	emitLocalDeployProgress(progress, "creating", "creating container")
 	containerID, err := pm.engine.CreateContainer(ms, hostIP)

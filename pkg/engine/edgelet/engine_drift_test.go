@@ -3,8 +3,13 @@
 package edgelet
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
+	"github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/errdefs"
 	"github.com/eclipse-iofog/edgelet/internal/containerapply"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
@@ -117,5 +122,61 @@ func TestMatchContainerInfo_HashPresentEnvUnchanged(t *testing.T) {
 	stored, ok := containerapply.EnvHashFromLabel(label)
 	if !ok || stored != containerapply.HashEnv(desired) {
 		t.Fatal("stored digest must match the desired environment")
+	}
+}
+
+// A container that was started from a cached Docker Hub image, because the private registry
+// was offline, must not be recreated on every pass.
+func TestMatchContainerInfo_ComparesTheImageThatWasAskedFor(t *testing.T) {
+	const cached = "docker.io/org/app:1"
+	for _, tt := range []struct {
+		name, source, desired, registry string
+		want                            bool
+	}{
+		{"offline private registry", "registry.local:5000/org/app:1", "org/app:1", "registry.local:5000", true},
+		{"other registry", "docker.io/org/app:1", "org/app:1", "registry.local:5000", false},
+		{"new tag", "registry.local:5000/org/app:1", "org/app:2", "registry.local:5000", false},
+		{"other name of Docker Hub", "docker.io/org/app:1", "org/app:1", "https://index.docker.io/v1/", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ms := models.NewMicroservice("ms-1", tt.desired)
+			fp, err := containerapply.Marshal(containerapply.FromMicroservice(ms))
+			if err != nil {
+				t.Fatal(err)
+			}
+			labels := map[string]string{
+				containerapply.LabelFingerprint: fp,
+				containerapply.LabelImage:       tt.source,
+			}
+			if got := matchContainerInfo(ms, &models.Registry{URL: tt.registry}, cached, labels); got != tt.want {
+				t.Fatalf("equal = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+type fakeImageStore struct {
+	images.Store
+	name string
+}
+
+func (s fakeImageStore) Get(_ context.Context, name string) (images.Image, error) {
+	if name != s.name {
+		return images.Image{}, fmt.Errorf("image %s: %w", name, errdefs.ErrNotFound)
+	}
+	return images.Image{Name: name}, nil
+}
+
+// The container is created by the exact name, so an alias must not count as found.
+func TestFindLocalImage_ExactName(t *testing.T) {
+	c, err := client.New("", client.WithServices(client.WithImageStore(fakeImageStore{name: "docker.io/org/app:1"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{client: c}
+	for name, want := range map[string]bool{"docker.io/org/app:1": true, "org/app:1": false, "docker.io/org/app": false} {
+		if got, err := e.FindLocalImage(name, "registry.local:5000", false); err != nil || got != want {
+			t.Errorf("FindLocalImage(%s) = %v, %v, want %v", name, got, err, want)
+		}
 	}
 }

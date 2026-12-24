@@ -184,7 +184,7 @@ func ContainerConfigFromMicroservice(ms *models.Microservice, hostname string, e
 		Attempt: 0,
 	}
 
-	image := &runtimeapi.ImageSpec{Image: ms.ImageName}
+	image := &runtimeapi.ImageSpec{Image: ms.ContainerImage()}
 
 	envs := make([]*runtimeapi.KeyValue, 0, len(envVars))
 	for _, e := range envVars {
@@ -338,10 +338,11 @@ func ContainerConfigFromMicroservice(ms *models.Microservice, hostname string, e
 		},
 	}
 
+	if config.Labels == nil {
+		config.Labels = make(map[string]string)
+	}
+	config.Labels[containerapply.LabelImage] = ms.ContainerSourceImage()
 	if fp, err := containerapply.ApplyLabel(ms, envVars); err == nil && fp != "" {
-		if config.Labels == nil {
-			config.Labels = make(map[string]string)
-		}
 		config.Labels[containerapply.LabelFingerprint] = fp
 	}
 

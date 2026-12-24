@@ -213,7 +213,7 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 
 	// Step 3: Create and start from the image already on disk.
 	// The registry pull finished while the old container was still running.
-	ms.ImageName = effectiveRunRef
+	ms.RunImage = effectiveRunRef
 	cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 		Event:   runtimeops.EventContainerUpdatePhase,
 		MsUUID:  ms.MicroserviceUUID,
@@ -673,7 +673,8 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 	if pullSucceeded {
 		effectiveRunRef = pullRef
 	}
-	ms.ImageName = effectiveRunRef
+	ms.RunImage = effectiveRunRef
+	ms.SourceImage = pullRef
 
 	cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 		Event:   runtimeops.EventContainerCreating,
@@ -880,9 +881,9 @@ func (cm *ContainerManager) ensureImageLocal(ctx context.Context, ms *models.Mic
 		return newImagePullMiss(pullRef, pullErr)
 	}
 	if pullSucceeded {
-		ms.ImageName = pullRef
+		ms.RunImage = pullRef
 	} else if strings.TrimSpace(matchedRef) != "" {
-		ms.ImageName = matchedRef
+		ms.RunImage = matchedRef
 	}
 	return nil
 }

@@ -426,7 +426,7 @@ func (pm *ProcessManager) launchControlPlaneWithProgress(item *models.ControlPla
 	}
 
 	item.ContainerID = containerID
-	item.Image = ms.ImageName
+	item.Image = ms.ContainerImage()
 	item.RuntimeState = "running"
 	item.State = item.RuntimeState
 	item.ObservedGeneration = item.Generation
@@ -500,7 +500,7 @@ func (pm *ProcessManager) recreateControlPlaneDeploymentWithProgress(item *model
 		return err
 	}
 	item.ContainerID = containerID
-	item.Image = ms.ImageName
+	item.Image = ms.ContainerImage()
 	item.RuntimeState = "running"
 	item.State = item.RuntimeState
 	item.ObservedGeneration = item.Generation

@@ -15,6 +15,7 @@ type listedImageEngine struct {
 	recreateTestEngine
 	listed  string
 	created string
+	source  string
 }
 
 func (e *listedImageEngine) FindLocalImage(ref, _ string, _ bool) (bool, error) {
@@ -22,15 +23,18 @@ func (e *listedImageEngine) FindLocalImage(ref, _ string, _ bool) (bool, error) 
 }
 
 func (e *listedImageEngine) CreateContainer(ms *models.Microservice, hostName string) (string, error) {
-	e.created = ms.ImageName
+	e.created = ms.ContainerImage()
+	e.source = ms.ContainerSourceImage()
 	return e.recreateTestEngine.CreateContainer(ms, hostName)
 }
 
 func TestUpdateContainerUsesNameThatEngineLists(t *testing.T) {
-	for _, tt := range []struct{ image, registry, listed string }{
-		{"alpine:3", "docker.io", "docker.io/library/alpine:3"},
-		{"org/app:1", "index.docker.io", "org/app:1"},
-		{"org/app:1", "quay.io", "quay.io/org/app:1"},
+	for _, tt := range []struct{ image, registry, listed, source string }{
+		{"alpine:3", "docker.io", "docker.io/library/alpine:3", "docker.io/library/alpine:3"},
+		{"org/app:1", "index.docker.io", "org/app:1", "docker.io/org/app:1"},
+		{"library/alpine:3", "index.docker.io", "alpine:3", "docker.io/library/alpine:3"},
+		{"org/app:1", "registry.local:5000", "docker.io/org/app:1", "registry.local:5000/org/app:1"},
+		{"org/app:1", "quay.io", "quay.io/org/app:1", "quay.io/org/app:1"},
 	} {
 		t.Run(tt.registry+" "+tt.image, func(t *testing.T) {
 			openLocalReconcileTestDB(t)
@@ -44,8 +48,11 @@ func TestUpdateContainerUsesNameThatEngineLists(t *testing.T) {
 			if err := cm.UpdateContainer(context.Background(), ms, false); err != nil {
 				t.Fatalf("UpdateContainer: %v", err)
 			}
-			if eng.created != tt.listed {
-				t.Fatalf("created from %q, want %q", eng.created, tt.listed)
+			if eng.created != tt.listed || eng.source != tt.source {
+				t.Fatalf("created from %q for %q, want %q for %q", eng.created, eng.source, tt.listed, tt.source)
+			}
+			if ms.ImageName != tt.image {
+				t.Fatalf("the update changed the image name to %q", ms.ImageName)
 			}
 			if !eng.pullCalled || !slices.Contains(eng.ops, "create") {
 				t.Fatalf("pull %v, operations %v", eng.pullCalled, eng.ops)

@@ -262,6 +262,21 @@ func TestGetUnwantedImagesList_KeepsConfiguredLocalImageWhenNotRunning(t *testin
 	}
 }
 
+func TestGetUnwantedImagesList_KeepsConfiguredImageGivenByDigest(t *testing.T) {
+	eng := &pruneListEngine{images: []engine.ImageInfo{
+		{ID: "sha256:one", Digest: "org/app@sha256:aa"},
+		{ID: "sha256:two", Digest: "org/app@sha256:bb"},
+	}}
+	m := &Manager{
+		containerEngine:       eng,
+		getMicroserviceImages: func() []string { return []string{"docker.io/org/app@sha256:aa", "org/app@sha256:aa"} },
+	}
+	got := m.getUnwantedImagesList(context.Background(), eng)
+	if len(got) != 1 || got[0] != "sha256:two" {
+		t.Fatalf("unwanted=%v, want only the image that is not configured", got)
+	}
+}
+
 func TestGetUnwantedImagesList_KeepsInUseSandboxImage(t *testing.T) {
 	pause := "docker.io/portainer/pause:latest"
 	busybox := "docker.io/library/busybox:1.36"

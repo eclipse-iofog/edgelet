@@ -125,7 +125,17 @@ func TestReconcileControllerMicroservice_HonorsLaterRebuild(t *testing.T) {
 	}
 }
 
-func TestReconcileControllerMicroservice_IgnoresEquivalentDockerHubImageRef(t *testing.T) {
+func TestReconcileControllerMicroservice_IgnoresLocalImageName(t *testing.T) {
+	for name, runImage := range map[string]string{
+		"docker hub name":                    "docker.io/emirhandurmus/controller:3.8.0-beta.1",
+		"cached image from another registry": "registry.local:5000/emirhandurmus/controller:3.8.0-beta.1",
+	} {
+		t.Run(name, func(t *testing.T) { testLocalImageNameIsIgnored(t, runImage) })
+	}
+}
+
+func testLocalImageNameIsIgnored(t *testing.T, runImage string) {
+	t.Helper()
 	openFieldAgentTestDB(t)
 	if err := store.GetInstance().EnsureDefaultLocalRegistries(); err != nil {
 		t.Fatalf("seed registries: %v", err)
@@ -155,7 +165,7 @@ spec:
 		Generation:         1,
 		ObservedGeneration: 1,
 		RuntimeState:       "running",
-		Image:              "docker.io/emirhandurmus/controller:3.8.0-beta.1",
+		Image:              runImage,
 	}
 	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
 		t.Fatalf("upsert control plane: %v", err)
