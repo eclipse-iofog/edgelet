@@ -13,6 +13,14 @@ import (
 // repoLine is the download address in install.sh. Each publisher sets its own.
 var repoLine = regexp.MustCompile(`(?m)^GITHUB_REPO=.*$`)
 
+// repoName is an owner and a repository name. Nothing in it is special to a
+// shell.
+var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+
+// repoFile holds the download address on nodes whose install.sh has no
+// GITHUB_REPO line.
+const repoFile = "flavor.env"
+
 // RenewInstallScripts replaces the install scripts on the node with those of
 // the running version. Upgrades from the Controller run the script on the
 // node, which can't replace itself. The download address is kept. A script
@@ -36,8 +44,16 @@ func renewScript(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	if repo := repoLine.Find(current); repo != nil {
-		content = repoLine.ReplaceAllLiteral(content, repo)
+	if repoLine.Match(content) {
+		repo := repoLine.Find(current)
+		if repo == nil {
+			if repo, err = repoLineFromFile(filepath.Join(filepath.Dir(path), repoFile)); err != nil {
+				return fmt.Errorf("keep %s: %w", path, err)
+			}
+		}
+		if repo != nil {
+			content = repoLine.ReplaceAllLiteral(content, repo)
+		}
 	}
 	if len(content) == 0 || bytes.Equal(current, content) {
 		return nil
@@ -59,4 +75,23 @@ func renewScript(path string, content []byte) error {
 		return fmt.Errorf("write %s: %w", tmp.Name(), err)
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// repoLineFromFile returns the GITHUB_REPO line for the address in a key=value
+// file, or nil when the file or the key is missing. The file is only read,
+// never run, and its value ends up in a script that runs as root, so a value
+// that is not a repository name is an error.
+func repoLineFromFile(path string) ([]byte, error) {
+	kv, err := readKVFile(path)
+	if err != nil {
+		return nil, err
+	}
+	repo := kv["EDGELET_GITHUB_REPO"]
+	if repo == "" {
+		return nil, nil
+	}
+	if !repoName.MatchString(repo) {
+		return nil, fmt.Errorf("invalid EDGELET_GITHUB_REPO in %s", path)
+	}
+	return []byte(`GITHUB_REPO="${EDGELET_GITHUB_REPO:-` + repo + `}"`), nil
 }

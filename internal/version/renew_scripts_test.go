@@ -51,3 +51,58 @@ func TestRenewScripts(t *testing.T) {
 		t.Fatalf("files left: %v, %v", entries, err)
 	}
 }
+
+func TestRenewScriptsDownloadAddress(t *testing.T) {
+	const (
+		noLine = "#!/bin/sh\n. lib/binary.sh\n"
+		line   = "GITHUB_REPO=\"${EDGELET_GITHUB_REPO:-publisher/edgelet}\"\n"
+		other  = "GITHUB_REPO=\"${EDGELET_GITHUB_REPO:-other/edgelet}\"\n"
+		def    = "GITHUB_REPO=default\n"
+	)
+	tests := []struct {
+		name    string
+		current string
+		file    string
+		want    string // the line in the new script, empty if the old script stays
+	}{
+		{"address only in the file", noLine, "EDGELET_GITHUB_REPO=publisher/edgelet\n", line},
+		{"line in the script wins", other, "EDGELET_GITHUB_REPO=publisher/edgelet\n", other},
+		{"no line and no file", noLine, "", def},
+		{"file without the key", noLine, "# comment\nOTHER=a/b\n", def},
+		{"command in the file", noLine, "EDGELET_GITHUB_REPO=a/$(reboot)\n", ""},
+		{"closing brace in the file", noLine, "EDGELET_GITHUB_REPO=a/b}\";reboot;\"\n", ""},
+		{"not a repository name", noLine, "EDGELET_GITHUB_REPO=publisher\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "install.sh")
+			if err := os.WriteFile(path, []byte(tt.current), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tt.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, "flavor.env"), []byte(tt.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The second pass is the next start: the address stays.
+			for range 2 {
+				err := renewScripts(dir, []byte("new\n"+def+"copy\n"+def), nil)
+				if (err != nil) != (tt.want == "") {
+					t.Fatalf("err = %v", err)
+				}
+				want := "new\n" + tt.want + "copy\n" + tt.want
+				if tt.want == "" {
+					want = tt.current
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Fatalf("script = %q, want %q", got, want)
+				}
+			}
+		})
+	}
+}

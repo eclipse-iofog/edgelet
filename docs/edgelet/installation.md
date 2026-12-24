@@ -330,7 +330,7 @@ In all other cases, such as an upgrade from v1.1.5, a fat upgrade runs in this o
 
 When the new embed hash differs from the ready `data/current`, the drain unpacks only the fat runtime to `{diskDirectory}/data/.runtime-drain/edgelet` (by default `/var/lib/edgelet/data/.runtime-drain/edgelet`) and runs it from there. It doesn't extract the rest of the bundle or change `data/current`. The directory is created with mode `0750`, so `/run` can stay mounted `noexec`. The drain writes its verify marker to `/run/edgelet/drain-verified`.
 
-A Controller-driven upgrade starts `/usr/share/edgelet/install.sh` as a detached process. At each start, Edgelet replaces `install.sh` and `uninstall.sh` in that directory with those of its own version and keeps the `GITHUB_REPO` line. Other local changes to these files are lost. Set `EDGELET_GITHUB_REPO` for another download address. Its output goes to `/var/log/edgelet/ota-install.log`, which is emptied at the start of each attempt. A non-zero exit is recorded in the Edgelet log.
+A Controller-driven upgrade starts `/usr/share/edgelet/install.sh` as a detached process. At each start, Edgelet replaces `install.sh` and `uninstall.sh` in that directory with those of its own version and keeps the `GITHUB_REPO` line. If `install.sh` has no such line, Edgelet takes the address from `EDGELET_GITHUB_REPO` in `/usr/share/edgelet/flavor.env`. Other local changes to these files are lost. Set `EDGELET_GITHUB_REPO` for another download address. Its output goes to `/var/log/edgelet/ota-install.log`, which is emptied at the start of each attempt. A non-zero exit is recorded in the Edgelet log.
 
 To see which bundle is installed and which one a binary carries:
 
