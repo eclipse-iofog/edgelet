@@ -12,6 +12,7 @@ import (
 
 	"github.com/eclipse-iofog/edgelet/internal/modelpull"
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 )
 
 const (
@@ -158,6 +159,11 @@ func Project(diskDirectory, msUUID string, catalog *models.KnowledgeCatalog, ite
 			_ = os.RemoveAll(versionDir)
 			return nil, fmt.Errorf("project %s: %w", name, err)
 		}
+	}
+
+	if err := fsutil.SyncTree(versionDir); err != nil {
+		_ = os.RemoveAll(versionDir)
+		return nil, fmt.Errorf("sync catalog version directory: %w", err)
 	}
 
 	previousVersion := ""
@@ -390,11 +396,7 @@ func writeSnapshot(hostDir string, s snapshot) error {
 		return err
 	}
 	path := filepath.Join(hostDir, catalogMetaFile)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil { // #nosec G306 -- catalog meta is operator-readable
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsutil.WriteFileAtomic(path, raw, 0o644) // #nosec G306 -- catalog meta is operator-readable
 }
 
 func cleanupOldVersions(hostDir string, keep ...string) {

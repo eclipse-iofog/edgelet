@@ -3,7 +3,9 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -85,7 +87,7 @@ func (d *DB) LoadControllerMicroservices() ([]*models.Microservice, error) {
 		models, knowledge, sysctls, ulimits, devices, tmpfs,
 		entrypoint, commands, run_as_group, read_only_root_filesystem,
 		cpus, memory_reservation, memory_swap, shm_size, working_dir,
-		supplemental_groups
+		supplemental_groups, service_account
 	FROM controller_microservices ORDER BY uuid`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query controller_microservices: %w", err)
@@ -164,6 +166,16 @@ func insertMicroservice(tx *sql.Tx, ms *models.Microservice) error {
 		return fmt.Errorf("marshal tmpfs: %w", err)
 	}
 
+	var serviceAccountJSON *string
+	if ms.ServiceAccount != nil {
+		b, err := json.Marshal(ms.ServiceAccount)
+		if err != nil {
+			return fmt.Errorf("marshal service account: %w", err)
+		}
+		s := string(b)
+		serviceAccountJSON = &s
+	}
+
 	_, err = tx.Exec(`INSERT OR REPLACE INTO controller_microservices (
 		uuid, image_name, container_id, registry_id,
 		rebuild, host_network_mode, is_privileged, log_size,
@@ -177,9 +189,9 @@ func insertMicroservice(tx *sql.Tx, ms *models.Microservice) error {
 		models, knowledge, sysctls, ulimits, devices, tmpfs,
 		entrypoint, commands, run_as_group, read_only_root_filesystem,
 		cpus, memory_reservation, memory_swap, shm_size, working_dir,
-		supplemental_groups, updated_at
+		supplemental_groups, service_account, updated_at
 	) VALUES (
-		?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+		?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
 	)`,
 		ms.MicroserviceUUID, ms.ImageName, ms.ContainerID, ms.RegistryID,
 		boolToInt(ms.Rebuild), boolToInt(ms.HostNetworkMode), boolToInt(ms.IsPrivileged), ms.LogSize,
@@ -195,7 +207,7 @@ func insertMicroservice(tx *sql.Tx, ms *models.Microservice) error {
 		encodeOptionalArgv(ms.Entrypoint), encodeOptionalArgv(ms.Commands), ms.RunAsGroup,
 		boolToInt(ms.ReadOnlyRootFilesystem),
 		ms.Cpus, ms.MemoryReservation, ms.MemorySwap, ms.ShmSize, ms.WorkingDir,
-		groupsJSON, time.Now().Unix(),
+		groupsJSON, serviceAccountJSON, time.Now().Unix(),
 	)
 	return err
 }
@@ -216,6 +228,7 @@ func scanMicroservice(rows *sql.Rows) (*models.Microservice, error) {
 		entrypointJSON, commandsJSON                        *string
 		readOnlyRoot                                        int
 		supplementalGroupsJSON                              string
+		serviceAccountJSON                                  *string
 	)
 
 	err := rows.Scan(
@@ -231,7 +244,7 @@ func scanMicroservice(rows *sql.Rows) (*models.Microservice, error) {
 		&modelsJSON, &knowledgeJSON, &sysctlsJSON, &ulimitsJSON, &devicesJSON, &tmpfsJSON,
 		&entrypointJSON, &commandsJSON, &ms.RunAsGroup, &readOnlyRoot,
 		&ms.Cpus, &ms.MemoryReservation, &ms.MemorySwap, &ms.ShmSize, &ms.WorkingDir,
-		&supplementalGroupsJSON,
+		&supplementalGroupsJSON, &serviceAccountJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -272,6 +285,7 @@ func scanMicroservice(rows *sql.Rows) (*models.Microservice, error) {
 	ms.SupplementalGroups = decodeSupplementalGroups(supplementalGroupsJSON)
 	ms.Entrypoint = decodeOptionalArgv(entrypointJSON)
 	ms.Commands = decodeOptionalArgv(commandsJSON)
+	ms.ServiceAccount = decodeServiceAccount(serviceAccountJSON)
 
 	// Ensure nil slices become empty slices (matches NewMicroservice behavior)
 	if ms.PortMappings == nil {
@@ -300,6 +314,25 @@ func scanMicroservice(rows *sql.Rows) (*models.Microservice, error) {
 	}
 
 	return ms, nil
+}
+
+// decodeServiceAccount returns nil, which grants nothing, unless the stored value
+// decodes completely. An unknown field means the value is damaged: ignoring it could
+// drop a restriction.
+func decodeServiceAccount(raw *string) *models.ServiceAccount {
+	if raw == nil {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(*raw))
+	dec.DisallowUnknownFields()
+	var sa *models.ServiceAccount
+	if err := dec.Decode(&sa); err != nil {
+		return nil
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil
+	}
+	return sa
 }
 
 func decodeSupplementalGroups(raw string) []int64 {

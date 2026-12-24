@@ -30,7 +30,7 @@ func TestReconcileAgainstRecordsRepairsLossDriftAndStaleIndex(t *testing.T) {
 	})
 	r.index[ScopeManaged]["ghost.alias"] = map[string]struct{}{"ghost": {}}
 
-	report := r.reconcileAgainstRecords([]WorkloadRecord{
+	report := r.reconcileAgainstRecordsLocked([]WorkloadRecord{
 		{
 			UUID:        "ms-1",
 			Application: "app",
@@ -130,7 +130,7 @@ func TestFilterRecordsByEnabledScopes_RemovesDisabledScopeRecords(t *testing.T) 
 	r.scopeEnabled[ScopeManaged] = true
 	r.scopeEnabled[ScopeLocal] = false
 
-	filtered := r.filterRecordsByEnabledScopes([]WorkloadRecord{
+	filtered := r.filterRecordsByEnabledScopesLocked([]WorkloadRecord{
 		{UUID: "managed-1", Scope: ScopeManaged},
 		{UUID: "local-1", Scope: ScopeLocal},
 	})

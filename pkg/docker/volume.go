@@ -2,7 +2,6 @@ package docker
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/eclipse-iofog/edgelet/internal/config"
@@ -40,17 +39,11 @@ func ResolveVolumeMountPath(hostDestination string, volumeMappingType models.Vol
 		mountPath := volumeMountManager.PrepareMicroserviceVolumeMount(microserviceUUID, volumeName, volumeMountType)
 
 		// If key is specified, append it to mount path to point to specific file
-		// Then resolve the symlink to get the actual file path (Docker bind mounts need real paths)
 		if keyName != "" {
-			keyPath := filepath.Join(mountPath, keyName)
-			// Resolve symlink to get actual file path
 			// When mounting a specific file, Docker needs the resolved path, not the symlink
-			// This is critical for container bind mounts to work correctly
-			resolvedPath, err := filepath.EvalSymlinks(keyPath)
+			resolvedPath, err := volumemount.ResolveKeyPath(mountPath, keyName)
 			if err != nil {
-				// If symlink resolution fails, use the original path (may be a regular file)
-				// This can happen if the file doesn't exist yet or is not a symlink
-				resolvedPath = keyPath
+				return "", err
 			}
 			mountPath = resolvedPath
 		}

@@ -126,8 +126,8 @@ func TestMigration002_UpgradeFromV1Fixture(t *testing.T) {
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected schema version 5 after upgrade, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected schema version 6 after upgrade, got %d", maxVersion)
 	}
 
 	got, err := db.GetLocalRegistry(5)

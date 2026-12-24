@@ -250,7 +250,7 @@ func TestUpdateScopePolicy_ManagedEnabledOnRunningBridgeWorkload(t *testing.T) {
 	cfg.WatchdogEnabled = false
 	t.Cleanup(func() { cfg.WatchdogEnabled = origWatchdog })
 
-	r.updateScopePolicy([]WorkloadRecord{
+	r.updateScopePolicyLocked([]WorkloadRecord{
 		{
 			UUID:        "managed-1",
 			Scope:       ScopeManaged,
@@ -274,7 +274,7 @@ func TestUpdateScopePolicy_LocalEligibleWorkloadEnablesManagedListenerInSingleBr
 	cfg.WatchdogEnabled = false
 	t.Cleanup(func() { cfg.WatchdogEnabled = origWatchdog })
 
-	r.updateScopePolicy([]WorkloadRecord{
+	r.updateScopePolicyLocked([]WorkloadRecord{
 		{
 			UUID:        "local-eligible",
 			Scope:       ScopeLocal,
@@ -298,7 +298,7 @@ func TestUpdateScopePolicy_LocalDisabledWhenWatchdogEnabled(t *testing.T) {
 	cfg.WatchdogEnabled = true
 	t.Cleanup(func() { cfg.WatchdogEnabled = origWatchdog })
 
-	r.updateScopePolicy([]WorkloadRecord{
+	r.updateScopePolicyLocked([]WorkloadRecord{
 		{
 			UUID:        "local-1",
 			Scope:       ScopeLocal,
@@ -322,7 +322,7 @@ func TestUpdateScopePolicy_ManagedUnaffectedByWatchdog(t *testing.T) {
 	cfg.WatchdogEnabled = true
 	t.Cleanup(func() { cfg.WatchdogEnabled = origWatchdog })
 
-	r.updateScopePolicy([]WorkloadRecord{
+	r.updateScopePolicyLocked([]WorkloadRecord{
 		{
 			UUID:        "managed-eligible",
 			Scope:       ScopeManaged,

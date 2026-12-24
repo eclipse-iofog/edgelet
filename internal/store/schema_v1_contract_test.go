@@ -148,10 +148,10 @@ func TestSchemaV1_SchemaVersionOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schema_versions row: %v", err)
 	}
-	if version != 5 {
-		t.Fatalf("expected latest schema version 5, got %d", version)
+	if version != 6 {
+		t.Fatalf("expected latest schema version 6, got %d", version)
 	}
-	if description != "005_edgelet_schema_v5.sql" {
+	if description != "006_edgelet_schema_v6.sql" {
 		t.Fatalf("unexpected migration description: %q", description)
 	}
 
@@ -175,8 +175,8 @@ func TestSchemaV1_SchemaVersionOne(t *testing.T) {
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("max schema version: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected max schema version 5, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected max schema version 6, got %d", maxVersion)
 	}
 }
 
@@ -207,8 +207,8 @@ func TestSchemaV1_ReopenKeepsVersionOne(t *testing.T) {
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("schema version after reopen: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected max schema version 5 after reopen, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected max schema version 6 after reopen, got %d", maxVersion)
 	}
 }
 
