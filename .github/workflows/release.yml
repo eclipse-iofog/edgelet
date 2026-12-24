@@ -310,9 +310,10 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             GIT_COMMIT=${{ github.sha }}
+          # A pre-release such as v1.2.0-rc.1 does not become latest.
           tags: |
             ${{ env.IMAGE }}:${{ env.CONTAINER_TAG }}
-            ${{ env.IMAGE }}:latest
+            ${{ !contains(github.ref_name, '-') && format('{0}:latest', env.IMAGE) || '' }}
           labels: |
             org.opencontainers.image.version=${{ env.CONTAINER_TAG }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -363,9 +364,10 @@ jobs:
           push: true
           provenance: true
           sbom: true
+          # A pre-release such as v1.2.0-rc.1 does not become latest.
           tags: |
             ${{ env.DEBUGGER_IMAGE }}:${{ env.CONTAINER_TAG }}
-            ${{ env.DEBUGGER_IMAGE }}:latest
+            ${{ !contains(github.ref_name, '-') && format('{0}:latest', env.DEBUGGER_IMAGE) || '' }}
           labels: |
             org.opencontainers.image.version=${{ env.CONTAINER_TAG }}
             org.opencontainers.image.revision=${{ github.sha }}
