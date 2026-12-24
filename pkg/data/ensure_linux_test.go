@@ -3,11 +3,15 @@
 package data
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/eclipse-iofog/edgelet/internal/constants"
 	"github.com/eclipse-iofog/edgelet/pkg/dataverify"
 )
 
@@ -488,5 +492,54 @@ func TestBundleReadyReasonReportsMissingShim(t *testing.T) {
 	reason := bundleReadyReason(tmp)
 	if reason != "missing containerd-shim-runc-v2" {
 		t.Fatalf("reason=%q want missing containerd-shim-runc-v2", reason)
+	}
+}
+
+// The daemon and the data-plane service prepare the same files when they start
+// together. Each one opens the lock file itself, as two processes do.
+func TestPrepareRuntimeFilesAtTheSameTime(t *testing.T) {
+	if EmbeddedBundleHash() != "" {
+		t.Skip("test binary has embedded bundle")
+	}
+	const services = 4
+
+	dataDir := t.TempDir()
+	bundle := filepath.Join(dataDir, "data", "abc123")
+	writeReadyBundleDir(t, bundle)
+	if err := os.Symlink(bundle, filepath.Join(dataDir, "data", "current")); err != nil {
+		t.Fatal(err)
+	}
+	pause := bytes.Repeat([]byte("pause"), 100_000)
+	if err := os.MkdirAll(filepath.Join(bundle, "images"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"bin/crun": []byte("crun"), "images/pause.tar.gz": pause} {
+		if err := os.WriteFile(filepath.Join(bundle, name), content, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for range 25 {
+		hostRoot := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(hostRoot, "usr/local/bin"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		errs := make([]error, services)
+		var wg sync.WaitGroup
+		for i := range services {
+			wg.Go(func() { _, errs[i] = prepareRuntimeFiles(dataDir, hostRoot) })
+		}
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(hostRoot, constants.EdgeletContainerdImagesDir, "pause.tar.gz"))
+		if err != nil || !bytes.Equal(got, pause) {
+			t.Fatalf("pause image is damaged: %d bytes, %v", len(got), err)
+		}
+		link, err := os.Readlink(filepath.Join(hostRoot, constants.EdgeletCNIPluginsDir, "bridge"))
+		if err != nil || link != filepath.Join(bundle, "bin", "bridge") {
+			t.Fatalf("bridge plugin points to %q, %v", link, err)
+		}
 	}
 }
