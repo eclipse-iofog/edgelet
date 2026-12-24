@@ -545,6 +545,8 @@ Each platform keeps a copy of the script:
 | macOS | `sudo sh /usr/local/share/edgelet/uninstall.sh` |
 | Windows | `sh %ProgramData%\Edgelet\scripts\uninstall.sh` |
 
+On OpenRC, the script waits until the microservices have stopped, for up to 120 seconds, before it removes files. Set `EDGELET_CONTAINERD_STOP_SEC` to change the limit. If the limit is reached, the script prints a warning and continues.
+
 ## Integration tests
 
 ```bash
