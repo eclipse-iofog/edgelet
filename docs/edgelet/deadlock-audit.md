@@ -106,7 +106,7 @@ Run on 2026-06-16 (darwin, Go toolchain from CI).
 
 | Package | Fix |
 |---------|-----|
-| `fieldagent` | `getAPIClient()` / `setAPIClient()` / `replaceAPIClient()` under `fa.mu`; all controller HTTP paths use `getAPIClient()`; daemon `Provision()` no longer calls async `Update()` (sync client refresh already done) |
+| `fieldagent` | `getAPIClient()` / `setAPIClient()` under `fa.mu`; `refreshAPIClient()` creates and replaces the client under `clientRefreshMu`; all controller HTTP paths use `getAPIClient()`; daemon `Provision()` no longer calls async `Update()` (sync client refresh already done) |
 | `processmanager` | `captureEvents` test helper mutex around concurrent `append` during parallel drain workers |
 
 ## Deferred risks

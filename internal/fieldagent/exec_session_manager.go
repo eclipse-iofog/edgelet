@@ -71,7 +71,7 @@ func (esm *ExecSessionManager) FetchExecSessions(ctx context.Context) ([]*ExecSe
 		return []*ExecSession{}, nil
 	}
 
-	result, err := esm.fieldAgent.apiClient.Request(ctx, "exec/sessions", GET, nil, nil)
+	result, err := esm.fieldAgent.getAPIClient().Request(ctx, "exec/sessions", GET, nil, nil)
 	if err != nil {
 		logging.LogError(execSessionManagerModuleName, "Unable to get exec sessions", err)
 		return nil, fmt.Errorf("unable to get exec sessions: %w", err)

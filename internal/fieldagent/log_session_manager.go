@@ -154,7 +154,7 @@ func (lsm *LogSessionManager) FetchLogSessions(ctx context.Context) ([]*LogSessi
 	}
 
 	// Make request to controller
-	result, err := lsm.fieldAgent.apiClient.Request(ctx, "logs/sessions", GET, nil, nil)
+	result, err := lsm.fieldAgent.getAPIClient().Request(ctx, "logs/sessions", GET, nil, nil)
 	if err != nil {
 		logging.LogError(logSessionManagerModuleName, "Unable to get log sessions", err)
 		return nil, fmt.Errorf("unable to get log sessions: %w", err)
