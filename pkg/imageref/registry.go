@@ -32,3 +32,17 @@ func MatchSource(source, imageName, registryURL string) bool {
 	pullRef, _, _ := ResolveForRegistry(imageName, registryURL)
 	return Match(source, pullRef, "", true)
 }
+
+// defaultPort is the port of a registry host without a port.
+const defaultPort = ":443"
+
+// InRegistry reports whether an engine pulls imageRef from the registry at registryURL.
+// An image without a host is pulled from Docker Hub.
+func InRegistry(imageRef, registryURL string) bool {
+	host, _ := splitHost(strings.TrimSpace(imageRef))
+	if host == "" {
+		host = dockerHubHost
+	}
+	registry := SanitizeRegistryHost(registryURL)
+	return strings.EqualFold(strings.TrimSuffix(host, defaultPort), strings.TrimSuffix(registry, defaultPort))
+}

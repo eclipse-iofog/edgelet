@@ -62,15 +62,12 @@ func (c *Client) PullImage(ctx context.Context, imageName, _ string, platform st
 		opts.Platforms = []ocispec.Platform{p}
 	}
 
-	if registry != nil && !registry.IsPublic && registry.URL != "from_cache" {
-		serverAddress := imageref.SanitizeRegistryHost(registry.URL)
-		if serverAddress == "" {
-			serverAddress = registry.URL
-		}
+	// The login belongs to the registry, so it is used only for an image of this registry.
+	if registry != nil && !registry.IsPublic && imageref.InRegistry(pullRef, registry.URL) {
 		authConfig := dockerregistry.AuthConfig{
 			Username:      registry.UserName,
 			Password:      registry.Password,
-			ServerAddress: serverAddress,
+			ServerAddress: imageref.SanitizeRegistryHost(registry.URL),
 		}
 
 		authJSON, err := json.Marshal(authConfig) // #nosec G117 -- Docker registry API requires password in auth JSON blob

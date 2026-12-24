@@ -77,3 +77,30 @@ func TestMatchSource(t *testing.T) {
 		}
 	}
 }
+
+func TestInRegistry(t *testing.T) {
+	for _, tt := range []struct {
+		image, registry string
+		want            bool
+	}{
+		{"registry.local:5000/org/app:1", "https://registry.local:5000/v2/", true},
+		{"Registry.Local/org/app:1", "registry.local", true},
+		{"registry.local:5000/org/app:1", "registry.local", false},
+		{"registry.local/org/app:1", "https://registry.local:443", true},
+		{"registry.local:443/org/app:1", "registry.local", true},
+		{"other.local/org/app:1", "registry.local", false},
+		{"other.local/registry.local/app:1", "registry.local", false},
+		{"org/app:1", "registry.local", false},
+		{"org/app:1", "docker.io", true},
+		{"docker.io/library/alpine:3", "https://index.docker.io/v1/", true},
+		{"index.docker.io/org/app:1", "docker.io", true},
+		{"ghcr.io/org/app:1", "docker.io", false},
+		{"registry.local/org/app@sha256:ab", "registry.local", true},
+		{"org/app:1", "", false},
+		{"org/app:1", "from_cache", false},
+	} {
+		if got := InRegistry(tt.image, tt.registry); got != tt.want {
+			t.Errorf("InRegistry(%s, %s) = %v, want %v", tt.image, tt.registry, got, tt.want)
+		}
+	}
+}
