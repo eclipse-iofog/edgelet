@@ -110,6 +110,15 @@ func (d *DB) LoadControllerMicroservices() ([]*models.Microservice, error) {
 	return result, rows.Err()
 }
 
+// ClearControllerMicroserviceRebuild clears the rebuild flag of one controller microservice.
+func (d *DB) ClearControllerMicroserviceRebuild(uuid string) error {
+	if d.Conn() == nil {
+		return nil
+	}
+	_, err := d.Conn().Exec("UPDATE controller_microservices SET rebuild = 0 WHERE uuid = ? AND rebuild != 0", uuid)
+	return err
+}
+
 // ClearControllerMicroservices removes all controller microservice rows (used on deprovision).
 func (d *DB) ClearControllerMicroservices() error {
 	_, err := d.Conn().Exec("DELETE FROM controller_microservices")

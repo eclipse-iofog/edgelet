@@ -790,7 +790,10 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 	})
 
 	// Clear rebuild flag after successful creation
-	ms.Rebuild = false
+	if ms.Rebuild {
+		ms.Rebuild = false
+		cm.clearStoredRebuild(ms.MicroserviceUUID)
+	}
 
 	// Set status to RUNNING via status reporter. Keep the previous current error
 	// until the running grace window elapses.
@@ -811,6 +814,19 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 	_ = cfg
 
 	return nil
+}
+
+// clearStoredRebuild clears the stored rebuild request, so that the next start of Edgelet
+// does not repeat it. A newer request that arrived in the meantime is kept.
+func (cm *ContainerManager) clearStoredRebuild(microserviceUUID string) {
+	if cm.microserviceManager != nil {
+		if latest := cm.microserviceManager.FindLatestMicroserviceByUUID(microserviceUUID); latest != nil && latest.Rebuild {
+			return
+		}
+	}
+	if err := store.GetInstance().ClearControllerMicroserviceRebuild(microserviceUUID); err != nil {
+		cm.logger.Warnf("Unable to clear the rebuild request of microservice %s: %v", microserviceUUID, err)
+	}
 }
 
 // ensureImageLocal pulls when asked, then requires the image to be on disk.
