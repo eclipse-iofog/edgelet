@@ -12,8 +12,8 @@ This page covers how Edgelet integrates with Linux init systems: start order, cg
 
 | Tier | Init systems | SLA |
 |------|--------------|-----|
-| Tier 1 (production) | systemd, openrc (Alpine/Gentoo), procd (OpenWrt) | Full IT (`test/init/`) or manual checklist ([OpenWrt procd gate](../../test/init/openwrt-procd-checklist.md)) |
-| Tier 2 (best effort) | sysvinit, s6, runit, upstart | Hardened templates; same preflight/shutdown helpers; documented limits |
+| Tier 1 (production) | systemd, openrc (Alpine/Gentoo) | Full IT (`test/init/`) |
+| Tier 2 (best effort) | sysvinit, busybox, s6, runit, procd (OpenWrt), upstart | Hardened templates; same preflight/shutdown helpers; documented limits |
 
 ## Distro × init × engine matrix
 
@@ -21,8 +21,9 @@ This page covers how Edgelet integrates with Linux init systems: start order, cg
 |---------------|--------------|------|---------------------------|---------------------|
 | Ubuntu / Debian / RHEL / Fedora | systemd | 1 | Recommended (DelegateSubgroup) | Drop-in orders after engine unit |
 | Alpine / Gentoo | openrc | 1 | Allowed (cgroupfs; static embed required on musl) | `need docker` / `need podman` in `depend()` |
-| OpenWrt | procd | 1 | Allowed (static embed; cgroupfs) | Operator wires docker/podman separately |
+| OpenWrt | procd | 2 | Allowed (static embed; cgroupfs) | Operator wires docker/podman separately |
 | RHEL legacy / old appliances | sysvinit | 2 | Allowed; cgroupfs driver | No engine unit ordering in LSB script |
+| Buildroot / minimal images | busybox | 2 | Allowed; cgroupfs driver | No engine unit ordering |
 | Container / minimal | s6, runit | 2 | Allowed | Operator wires engine separately |
 | Ubuntu 14–16 era | upstart | 2 | Allowed | `pre-start` preflight only |
 
@@ -34,7 +35,7 @@ Production SLA: prefer systemd for embedded (`edgelet`) so cgroup v2 delegation 
 |------|------|
 | systemd unit | `packaging/init/systemd/edgelet.service` |
 | Engine drop-ins | `packaging/init/systemd/edgelet.service.d/{docker,podman}.conf` |
-| openrc / procd / sysv / s6 / runit / upstart | `packaging/init/{openrc,procd,sysvinit,s6,runit,upstart}/` |
+| openrc / procd / sysv and busybox / s6 / runit / upstart | `packaging/init/{openrc,procd,sysvinit,s6,runit,upstart}/` |
 | Shutdown helper | `scripts/edgelet-shutdown` → `/usr/libexec/edgelet/edgelet-shutdown` |
 | Shipped templates on node | `/usr/share/edgelet/init/` |
 
@@ -63,6 +64,7 @@ How `edgelet-shutdown` sees that the host goes down:
 | OpenRC | `RC_GOINGDOWN` or the `shutdown` runlevel |
 | procd | the `shutdown` function of the service script |
 | SysV, Upstart | runlevel 0 or 6 |
+| BusyBox init | the shutdown script `rcK` stops the service |
 | runit | `/etc/runit/stopit` is executable |
 | s6 | none. A host shutdown doesn't drain. |
 
@@ -87,7 +89,7 @@ The unit omits `ProtectSystem=strict` because the embedded engine needs `/etc/cn
 
 ## openrc (Tier 1)
 
-- `depend()`: `net` + optional `docker` / `podman` (install-time)
+- `depend()`: starts after `net`, so a restart of the network does not restart Edgelet, + optional `docker` / `podman` (install-time)
 - `start_pre`: `edgelet cgroup-preflight`
 - `stop`: `edgelet-shutdown`
 
@@ -104,12 +106,12 @@ rc-service edgelet restart   # microservices keep running
 | `/var/log/edgelet/daemon.log` | OpenRC `output_log` / `error_log`: thin wrapper and pre-exec errors |
 | `/var/log/edgelet/edgelet.0.log` (rotated) | Fat daemon after `edgelet daemon` starts (`logDirectory`) |
 
-## procd (Tier 1: OpenWrt)
+## procd (Tier 2: OpenWrt)
 
 - Template: `packaging/init/procd/edgelet` (`USE_PROCD=1`)
-- `start_service`: `edgelet cgroup-preflight` then `edgelet daemon` under procd respawn
+- `start_service`: `edgelet cgroup-preflight` then `edgelet daemon` under procd respawn, without a limit on restarts
 - `stop_service`: `/usr/libexec/edgelet/edgelet-shutdown`
-- Detection: procd before openrc when `/sbin/procd` and `/etc/rc.common` exist
+- Storage: OpenWrt keeps `/var` in memory, so the database, images and volumes would be lost at each reboot. `install.sh` stops with an error on a new node until a disk is mounted at `/var/lib/edgelet`. Also mount one at `/var/lib/edgelet-containerd`
 
 ```bash
 /etc/init.d/edgelet enable
@@ -120,6 +122,21 @@ rc-service edgelet restart   # microservices keep running
 On some images the binary lives at `/usr/sbin/edgelet`; install.sh still defaults to `/usr/local/bin/edgelet`: adjust paths in the template if your image requires it.
 
 Manual gate: [test/init/openwrt-procd-checklist.md](../../test/init/openwrt-procd-checklist.md).
+
+## SysV init and BusyBox init (Tier 2)
+
+Both use `packaging/init/sysvinit/edgelet.init`, a plain shell script. The init system does not start a service again that has ended, so the script runs a small loop that does.
+
+| | SysV init | BusyBox init |
+|---|---|---|
+| Path | `/etc/init.d/edgelet` | `/etc/init.d/S99edgelet` |
+| Start at boot | `update-rc.d`, `chkconfig`, or links in `/etc/rc*.d` | `rcS` runs `/etc/init.d/S*` |
+| Log of the wrapper | `/var/log/edgelet/daemon.log` | the same |
+
+## runit and s6 (Tier 2)
+
+- runit: the service is in `/etc/runit/edgelet`, with a link in the directory that `runsvdir` serves.
+- s6: the service is in the directory that `s6-svscan` serves, for example `/run/service/edgelet`. With `s6-linux-init` it is also in `/etc/s6-linux-init/current/run-image/service`, so it starts at boot. Without it, add the service to those that your system starts at boot; `install.sh` prints a warning.
 
 ## Portable embedded engine (static fat)
 
@@ -142,7 +159,9 @@ All tier-2 templates call the same `edgelet-shutdown` helper as systemd.
 sudo ./install.sh --bin-path=build/edgelet-linux-amd64 --container-engine=docker
 ```
 
-Init detection: `scripts/lib/init-detect.sh` (OpenRC when the supervisor is active. `rc-status` or `/etc/inittab`, not merely when `openrc-run` exists; Alpine links `/sbin/init` to busybox). Unit install: `scripts/lib/init-edgelet.sh`.
+Init detection: `scripts/lib/init-detect.sh`. It goes by the init system that runs, not by the installed tools, and ignores supervisors in containers. If none runs, for example in an image build, it goes by the installed tools. Unit install: `scripts/lib/init-edgelet.sh`. Stop and removal, shared with `uninstall.sh`: `scripts/lib/init-service.sh`.
+
+`install.sh` ends with an error when Edgelet does not run 15 seconds after the service was started.
 
 ## Integration tests
 

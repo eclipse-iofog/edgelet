@@ -7,46 +7,138 @@
 # Default-Stop:      0 1 6
 # Short-Description: Edgelet daemon
 ### END INIT INFO
+# chkconfig: 2345 99 01
+#
+# For SysV init and BusyBox init. It needs /bin/sh and no function library.
+# These init systems do not start a service again that has ended, so a loop in
+# this script does.
+
+# BusyBox init starts scripts with umask 0. The log and the data would be
+# writable for everyone.
+umask 022
 
 DAEMON=/usr/local/bin/edgelet
 SHUTDOWN=/usr/libexec/edgelet/edgelet-shutdown
-PIDFILE=/var/run/edgelet.pid
-LOGFILE=/var/log/edgelet/daemon.log
-KILLTIMEOUT=30
+LOG=/var/log/edgelet/daemon.log
+LOOP_PID=/var/run/edgelet-loop.pid
+# Not /run/edgelet.pid: "edgelet shutdown" waits until that file is gone.
+PIDFILE=/var/run/edgelet-daemon.pid
+# Red Hat systems stop only the services that have this file when the host goes down.
+LOCK=/var/lock/subsys/edgelet
+RESTART_WAIT=2
+# When the shutdown helper did not stop the daemon: time for SIGTERM before SIGKILL.
+KILL_WAIT=30
 
-. /lib/lsb/init-functions
-
-preflight() {
-    "${DAEMON}" cgroup-preflight
+# running FILE WORDS: the process in FILE is alive and its command line has WORDS.
+running() {
+    _pid=$(cat "$1" 2>/dev/null) && [ -n "$_pid" ] || return 1
+    tr '\0' ' ' 2>/dev/null <"/proc/$_pid/cmdline" | grep -q "$2"
 }
 
-case "$1" in
-    start)
-        log_daemon_msg "Starting edgelet"
-        preflight || exit $?
-        start-stop-daemon --start --background --make-pidfile --pidfile "$PIDFILE" \
-            --exec "$DAEMON" -- daemon >>"$LOGFILE" 2>&1
-        log_end_msg $?
-        ;;
-    stop)
-        log_daemon_msg "Stopping edgelet"
-        if [ -x "$SHUTDOWN" ]; then
-            "$SHUTDOWN" && log_end_msg 0 && exit 0
+daemon_running() { running "$PIDFILE" 'edgelet daemon'; }
+loop_running() { running "$LOOP_PID" 'edgelet loop'; }
+
+loop() {
+    trap '' HUP
+    # The loop goes on until it has written the PID of a daemon it just started,
+    # so that stop finds it.
+    _stop=
+    trap '_stop=1' TERM
+    while [ -z "$_stop" ]; do
+        "$DAEMON" daemon &
+        echo $! >"$PIDFILE"
+        wait $!
+        _status=$?
+        [ -z "$_stop" ] || break
+        echo "edgelet ended with status $_status, starting it again in $RESTART_WAIT s"
+        sleep "$RESTART_WAIT" &
+        wait $!
+    done
+}
+
+start() {
+    if loop_running; then
+        echo "edgelet is already running"
+        return 0
+    fi
+    # The loop was killed. A second daemon can't run beside the first one.
+    if daemon_running; then
+        stop
+    fi
+    echo "Starting edgelet"
+    mkdir -p "${LOG%/*}"
+    "$DAEMON" cgroup-preflight || return $?
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$SELF" loop </dev/null >>"$LOG" 2>&1 &
+    else
+        "$SELF" loop </dev/null >>"$LOG" 2>&1 &
+    fi
+    echo $! >"$LOOP_PID"
+    if [ -d "${LOCK%/*}" ]; then
+        : >"$LOCK"
+    fi
+}
+
+stop() {
+    echo "Stopping edgelet"
+    if loop_running; then
+        kill -TERM "$(cat "$LOOP_PID")"
+        _waited=0
+        while loop_running && [ "$_waited" -lt 5 ]; do
+            sleep 1
+            _waited=$((_waited + 1))
+        done
+    fi
+    rm -f "$LOOP_PID"
+    if daemon_running; then
+        "$SHUTDOWN"
+    fi
+    if daemon_running; then
+        _daemon=$(cat "$PIDFILE")
+        kill -TERM "$_daemon" 2>/dev/null
+        _waited=0
+        while daemon_running && [ "$_waited" -lt "$KILL_WAIT" ]; do
+            sleep 1
+            _waited=$((_waited + 1))
+        done
+        if daemon_running; then
+            kill -KILL "$_daemon"
         fi
-        start-stop-daemon --stop --pidfile "$PIDFILE" --retry TERM/${KILLTIMEOUT}/KILL/5
-        log_end_msg $?
-        ;;
-    restart|force-reload)
-        $0 stop
-        $0 start
-        ;;
-    status)
-        status_of_proc -p "$PIDFILE" "$DAEMON" edgelet
-        ;;
-    *)
-        echo "Usage: $0 {start|stop|restart|status}"
-        exit 1
-        ;;
+    fi
+    rm -f "$PIDFILE" "$LOCK"
+}
+
+# With BusyBox init, the shutdown script rcK stops the services. SysV init sets
+# RUNLEVEL, and the shutdown helper reads that.
+if tr '\0' ' ' 2>/dev/null <"/proc/$PPID/cmdline" | grep -q '/rcK\( \|$\)'; then
+    EDGELET_HOST_SHUTDOWN=1
+    export EDGELET_HOST_SHUTDOWN
+fi
+
+SELF=$0
+case $SELF in
+    /*) ;;
+    *) SELF=$PWD/$SELF ;;
 esac
 
-exit 0
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    restart | force-reload)
+        stop
+        start
+        ;;
+    status)
+        if daemon_running; then
+            echo "edgelet is running"
+        else
+            echo "edgelet is stopped"
+            exit 3
+        fi
+        ;;
+    loop) loop ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 2
+        ;;
+esac

@@ -15,7 +15,7 @@ error_log="/var/log/edgelet/daemon.log"
 shutdown="/usr/libexec/edgelet/edgelet-shutdown"
 
 depend() {
-    need net
+    after net
     after firewall
 %%EDGELET_ENGINE_NEED%%
 }

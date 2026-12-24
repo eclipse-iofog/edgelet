@@ -107,12 +107,12 @@ cli-docs-check: cli-docs ## Fail if docs/cli/ differs from committed generated o
 cli-help-check: ## Fail if CLI help regression tests fail
 	@go test ./internal/cli/cmd/ -run '^TestHelp_' -count=1
 
-install-scripts: ## Regenerate monolithic install.sh from authoring inputs
+install-scripts: ## Regenerate install.sh and uninstall.sh from authoring inputs
 	@chmod +x scripts/assemble-install.sh scripts/install/gen-embedded-block.sh scripts/install/gen-embedded-uninstall-block.sh scripts/install/gen-embedded-install-self-block.sh
 	@./scripts/assemble-install.sh
 
 install-scripts-check: install-scripts ## Fail if install.sh drift from assemble
-	@git diff --exit-code install.sh || (echo "ERROR: install.sh drift — run 'make install-scripts' and commit" && exit 1)
+	@git diff --exit-code install.sh uninstall.sh || (echo "ERROR: install script drift — run 'make install-scripts' and commit" && exit 1)
 	@echo "install.sh is up to date"
 	@echo "CLI help regression tests passed"
 

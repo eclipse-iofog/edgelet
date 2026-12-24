@@ -197,9 +197,10 @@ service_file_paths() {
             ;;
         procd | sysvinit) echo /etc/init.d/edgelet ;;
         upstart) echo /etc/init/edgelet.conf ;;
+        busybox) echo /etc/init.d/S99edgelet ;;
         s6)
-            echo /etc/s6/edgelet/run
-            echo /etc/s6/edgelet/finish
+            echo "$(s6_live)/edgelet/run"
+            echo "$(s6_live)/edgelet/finish"
             ;;
         runit)
             echo /etc/runit/edgelet/run
@@ -296,6 +297,13 @@ restore_service_files() {
         info "Kept the service files of the previous version."
         return 0
     fi
+    # The previous version can have had its service in another place.
+    _saved=false
+    for _f in $(service_file_paths "$1"); do
+        case "$_f" in */edgelet-shutdown) continue ;; esac
+        [ ! -f "${_save}${_f}" ] || _saved=true
+    done
+    [ "$_saved" = true ] || return 1
     for _f in $(service_file_paths "$1"); do
         if [ -f "${_save}${_f}" ]; then
             mkdir -p "$(dirname "$_f")"
@@ -333,7 +341,8 @@ start_edgelet_services() {
             initctl reload-configuration 2>/dev/null || true
             initctl start edgelet
             ;;
-        s6) s6-svc -u /var/run/s6/services/edgelet 2>/dev/null || true ;;
-        runit) sv up edgelet 2>/dev/null || true ;;
+        busybox) /etc/init.d/S99edgelet start ;;
+        s6) s6-svc -u "$(s6_live)/edgelet" 2>/dev/null || true ;;
+        runit) sv up "$(runit_live)/edgelet" >/dev/null 2>&1 || true ;;
     esac
 }
