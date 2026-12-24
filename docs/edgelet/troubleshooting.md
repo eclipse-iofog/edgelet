@@ -438,6 +438,43 @@ Checks:
 
 4. Last crash text for controller-managed workloads is in-memory. Restarting `edgelet` may drop it until the next failure.
 
+## No microservice starts after a power cut
+
+Symptoms (embedded `edgelet` engine): after a power cut shortly after an image download, every microservice stops again right after its start. A restart or an upgrade of Edgelet doesn't help.
+
+Cause: v1.1.5 and earlier record an image as ready before its files are written to disk. The power cut leaves empty files in the unpacked image. Later versions write the files first, but they don't repair images that are already damaged.
+
+Check for damaged images. On a healthy node this lists a few files at most:
+
+```bash
+sudo find /var/lib/edgelet-containerd/root/io.containerd.snapshotter.v1.overlayfs/snapshots -type f -size 0 | head
+```
+
+To repair the node, remove the image store. This also removes files that containers wrote outside of their volumes. Volumes, configuration and the registration with the Controller stay.
+
+1. Stop both services. This also stops the microservices:
+
+   ```bash
+   sudo systemctl stop edgelet edgelet-containerd
+   ```
+
+   On a node without `edgelet-containerd`, run `sudo edgelet shutdown --drain; sudo systemctl stop edgelet` instead.
+
+2. Make sure that nothing is mounted any more. This command must print nothing. Don't continue if it does:
+
+   ```bash
+   grep /var/lib/edgelet-containerd/ /proc/mounts
+   ```
+
+3. Remove the image store and start again:
+
+   ```bash
+   sudo rm -rf /var/lib/edgelet-containerd/root /var/lib/edgelet-containerd/state
+   sudo systemctl start edgelet-containerd edgelet
+   ```
+
+Edgelet downloads the images again. Load images from a local archive again with `edgelet image load`.
+
 ## Image will not download
 
 Symptoms: a service stays running after its image changes, or stays queued when nothing has started. `errorMessage` names a registry or pull error. Status is running or queued, not `FAILED`. This is not a crash loop.

@@ -316,3 +316,25 @@ func TestWriteFileAtomicallyAndLKGHelpers(t *testing.T) {
 		t.Fatalf("unexpected lkg content: got=%q want=%q", string(lkg), string(content))
 	}
 }
+
+// Unpacked images must be on disk before containerd records them as complete.
+// Edgelet pulls through the containerd client, which the CRI option alone does
+// not cover.
+func TestGenerateConfigSyncsUnpackedImages(t *testing.T) {
+	plugins, ok := generateConfig()["plugins"].(map[string]any)
+	if !ok {
+		t.Fatal("type assertion failed for plugins")
+	}
+	for plugin, option := range map[string]string{
+		"io.containerd.service.v1.diff-service": "sync_fs",
+		"io.containerd.cri.v1.images":           "image_pull_with_sync_fs",
+	} {
+		cfg, ok := plugins[plugin].(map[string]any)
+		if !ok {
+			t.Fatalf("expected %s plugin config", plugin)
+		}
+		if on, ok := cfg[option].(bool); !ok || !on {
+			t.Errorf("%s: %s = %v, want true", plugin, option, cfg[option])
+		}
+	}
+}
