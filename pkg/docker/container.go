@@ -580,8 +580,8 @@ func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models
 		return false
 	}
 
-	// Check port mappings
-	if !c.isPortMappingEqual(inspect, ms) {
+	// Check port mappings. They have no effect on the host network, and Podman drops them.
+	if !ms.HostNetworkMode && !c.isPortMappingEqual(inspect, ms) {
 		return false
 	}
 
@@ -653,6 +653,8 @@ func (c *Client) isPortMappingEqual(inspect container.InspectResponse, ms *model
 // isNetworkModeEqual compares if microservice network mode matches container network mode.
 // host-network microservice → container must have NetworkMode "host"
 // non-host-network microservice → container must be on the "edgelet" user-defined bridge
+// Podman reports the mode "bridge" for every bridge network, so the name of the network is
+// read from the network settings then.
 func (c *Client) isNetworkModeEqual(inspect container.InspectResponse, ms *models.Microservice) bool {
 	hostConfig := inspect.HostConfig
 	if hostConfig == nil {
@@ -666,6 +668,10 @@ func (c *Client) isNetworkModeEqual(inspect container.InspectResponse, ms *model
 	}
 
 	expectedNetwork := resolveIofogBridgeNetworkName(ms.ApplicationName, ms.HostNetworkMode)
+	if containerNetworkMode == network.NetworkBridge && inspect.NetworkSettings != nil {
+		_, attached := inspect.NetworkSettings.Networks[expectedNetwork]
+		return attached
+	}
 	return containerNetworkMode == expectedNetwork
 }
 
@@ -750,13 +756,24 @@ func (c *Client) getContainerPorts(inspect container.InspectResponse) []*models.
 	return portMappings
 }
 
-// sortPortMappings sorts port mappings by inside port, then outside port
+// sortPortMappings sorts port mappings by inside port, outside port and protocol. One port
+// number can be mapped for TCP and UDP.
 func sortPortMappings(ports []*models.PortMapping) {
 	slices.SortFunc(ports, func(a, b *models.PortMapping) int {
 		if c := cmp.Compare(a.Inside, b.Inside); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.Outside, b.Outside)
+		if c := cmp.Compare(a.Outside, b.Outside); c != 0 {
+			return c
+		}
+		switch {
+		case a.UDP == b.UDP:
+			return 0
+		case b.UDP:
+			return -1
+		default:
+			return 1
+		}
 	})
 }
 
