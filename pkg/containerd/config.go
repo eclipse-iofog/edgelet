@@ -253,6 +253,15 @@ func generateConfig() map[string]any {
 				"gid":     0,
 			},
 
+			// --- Diff service ---
+			// containerd records an unpacked layer as complete right away, but
+			// the kernel writes the files to disk up to 30 seconds later. Sync
+			// them first, so that a power cut can't leave empty files behind.
+			// This covers every client: pulls, local images and the sandbox image.
+			"io.containerd.service.v1.diff-service": map[string]any{
+				"sync_fs": true,
+			},
+
 			// --- CRI image plugin ---
 			"io.containerd.cri.v1.images": map[string]any{
 				"snapshotter":                  "overlayfs",
@@ -260,8 +269,9 @@ func generateConfig() map[string]any {
 				"discard_unpacked_layers":      false,
 				"max_concurrent_downloads":     3,
 				"image_pull_progress_timeout":  "2m0s",
-				"image_pull_with_sync_fs":      false,
-				"stats_collect_period":         120,
+				// Makes a pull through CRI use the diff service above.
+				"image_pull_with_sync_fs": true,
+				"stats_collect_period":    120,
 				"pinned_images": map[string]any{
 					"sandbox": constants.EdgeletSandboxImage,
 				},
