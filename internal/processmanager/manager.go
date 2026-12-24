@@ -1200,9 +1200,20 @@ func (pm *ProcessManager) checkTasks() {
 			return
 		}
 
-		if err := pm.executeTask(task); err != nil {
-			pm.finishTask(task, err)
-		}
+		pm.runTask(task)
+	}
+}
+
+func (pm *ProcessManager) runTask(task *ContainerTask) {
+	if err := pm.executeTask(task); err != nil {
+		pm.finishTask(task, err)
+	} else if task.createsContainer() {
+		// An older attempt that still waits would recreate the new container.
+		GetRestartStuckChecker().DropParkedTask(task.MicroserviceUUID)
+	}
+	// A change that arrived while the task was running is applied now.
+	if pm.taskQueue.Done(task) {
+		pm.markReconcile(task.MicroserviceUUID)
 	}
 }
 
@@ -1229,7 +1240,7 @@ func (pm *ProcessManager) finishTask(task *ContainerTask, err error) {
 	}
 	if isImagePullMiss(err) {
 		pm.logger.Warnf("image pull failed for %s: %v", task.MicroserviceUUID, err)
-		pm.noteImagePullMiss(task.MicroserviceUUID, err)
+		pm.noteImagePullMiss(task.MicroserviceUUID, task.image, err)
 		return
 	}
 	pm.logger.Errorf("Error executing task %s for microservice %s: %v", task.Action, task.MicroserviceUUID, err)
@@ -1254,21 +1265,28 @@ func (pm *ProcessManager) retryTask(task *ContainerTask) {
 	pm.emitTaskRetry(task)
 	checker := GetRestartStuckChecker()
 	delay := checker.ArmFailure(task.MicroserviceUUID)
-	if delay <= 0 {
-		pm.taskQueue.Add(task)
-		return
-	}
 	checker.ParkTask(task)
 	pm.armReconcileDeadline(task.MicroserviceUUID, delay)
 }
 
-func (pm *ProcessManager) enqueueDueRetries() {
+// enqueueDueRetries queues the retries whose wait has elapsed and returns the
+// microservices that they update. A retry for a deleted microservice is dropped.
+func (pm *ProcessManager) enqueueDueRetries() []string {
+	var queued []string
 	for _, task := range GetRestartStuckChecker().TakeDueTasks() {
 		if task == nil {
 			continue
 		}
-		pm.addTask(task)
+		if task.createsContainer() && pm.microserviceManager != nil {
+			if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil && ms.Delete {
+				continue
+			}
+		}
+		if pm.addTask(task) && task.createsContainer() {
+			queued = append(queued, task.MicroserviceUUID)
+		}
 	}
+	return queued
 }
 
 func (pm *ProcessManager) emitTaskRetry(task *ContainerTask) {
@@ -1350,6 +1368,9 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 	pm.logger.Debugf("Executing task %s for microservice %s", task.Action, task.MicroserviceUUID)
 
 	ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID)
+	if ms != nil {
+		task.image = ms.ImageName
+	}
 
 	var err error
 	switch task.Action {
@@ -1397,15 +1418,16 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 }
 
 // addTask adds a task to the queue and emits a structured enqueue audit event.
-func (pm *ProcessManager) addTask(task *ContainerTask) {
+// It reports whether the task was added.
+func (pm *ProcessManager) addTask(task *ContainerTask) bool {
 	if task.OperationID == "" {
 		task.OperationID = uuid.NewString()
 	}
-	pm.taskQueue.Add(task)
-	queueDepth := 0
-	if pm.taskQueue != nil {
-		queueDepth = pm.taskQueue.Size()
+	if !pm.taskQueue.Add(task) {
+		pm.logger.Debugf("Task %s for microservice %s not queued", task.Action, task.MicroserviceUUID)
+		return false
 	}
+	queueDepth := pm.taskQueue.Size()
 	runtimeops.Emit(pm.ctx, runtimeops.RuntimeEvent{
 		Event:       runtimeops.EventTaskEnqueued,
 		Level:       runtimeops.LevelInfo,
@@ -1420,6 +1442,7 @@ func (pm *ProcessManager) addTask(task *ContainerTask) {
 			"queueDepth": queueDepth,
 		},
 	})
+	return true
 }
 
 // handleLatestMicroservices is the core reconciliation loop.
@@ -1458,6 +1481,12 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		// IsUpdating is set before enqueueing and cleared when the task finishes,
 		// ensuring we never flood the queue with duplicate tasks.
 		if ms.GetIsUpdating() {
+			continue
+		}
+		// A new list from the Controller has new objects without the flag. The task in
+		// flight is found by UUID, and the microservice is reconciled again after it.
+		// A delete does not wait for the task.
+		if pm.taskQueue.SkipInFlight(ms.MicroserviceUUID) && !ms.Delete {
 			continue
 		}
 		if holdReconcile() {

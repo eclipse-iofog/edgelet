@@ -22,6 +22,7 @@ type ContainerTask struct {
 	Retries          int
 	Command          []string
 	ExecID           string
+	image            string // image of the microservice when the task ran
 	// Callback for exec sessions (will be implemented when we add exec support)
 	// Callback ExecSessionCallback
 }
@@ -48,4 +49,9 @@ func NewContainerTaskWithExec(action TaskAction, microserviceUUID string, comman
 // IncrementRetries increments the retry count
 func (t *ContainerTask) IncrementRetries() {
 	t.Retries++
+}
+
+// createsContainer reports whether the task creates the container of its microservice.
+func (t *ContainerTask) createsContainer() bool {
+	return t.Action == TaskActionAdd || t.Action == TaskActionUpdate
 }

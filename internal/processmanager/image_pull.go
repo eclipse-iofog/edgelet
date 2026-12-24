@@ -83,11 +83,11 @@ func clearImagePullFailure(uuid string) {
 	GetRestartStuckChecker().ClearPullWait(uuid)
 }
 
-func (pm *ProcessManager) noteImagePullMiss(uuid string, cause error) {
-	image := ""
+// noteImagePullMiss records the miss for the image that was pulled. The latest list can
+// already have another one, which must not wait.
+func (pm *ProcessManager) noteImagePullMiss(uuid, image string, cause error) {
 	if pm != nil && pm.microserviceManager != nil {
 		if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(uuid); ms != nil {
-			image = ms.ImageName
 			ms.SetIsUpdating(false)
 		}
 	}
