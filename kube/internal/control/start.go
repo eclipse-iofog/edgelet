@@ -56,30 +56,54 @@ type Runtime struct {
 	// Kubeconfig is the admin client file.
 	Kubeconfig string
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// cancel stops all processes except the API server, and stopAPI stops that.
+	cancel  context.CancelFunc
+	stopAPI context.CancelFunc
+	// clients are all processes except the API server.
+	clients sync.WaitGroup
+	api     sync.WaitGroup
 
 	mu      sync.Mutex
 	running map[string]struct{}
 }
 
-// Stop asks the API processes to exit and waits for them to return.
+const (
+	// stopTimeout limits a stop.
+	stopTimeout = 20 * time.Second
+	// clientsStopTimeout is the part of it before the API server stops.
+	clientsStopTimeout = 10 * time.Second
+)
+
+// Stop asks the API processes to exit and waits for them to return. The API
+// server stops last: kube-controller-manager ends this process when it cannot
+// reach the API server while it creates its controllers.
 func (r *Runtime) Stop() {
 	if r == nil || r.cancel == nil {
 		return
 	}
+	deadline := time.Now().Add(stopTimeout)
 	r.cancel()
+	returned(&r.clients, clientsStopTimeout)
+	r.stopAPI()
+	if !returned(&r.api, time.Until(deadline)) || !returned(&r.clients, time.Until(deadline)) {
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: still running after %s, stopping anyway: %s\n", stopTimeout, strings.Join(r.active(), ", "))
+	}
+	r.cancel = nil
+}
+
+// returned waits for the group and reports whether it ended within limit.
+func returned(group *sync.WaitGroup, limit time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
-		r.wg.Wait()
+		group.Wait()
 		close(done)
 	}()
 	select {
 	case <-done:
-	case <-time.After(20 * time.Second):
-		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: still running after 20s, stopping anyway: %s\n", strings.Join(r.active(), ", "))
+		return true
+	case <-time.After(limit):
+		return false
 	}
-	r.cancel = nil
 }
 
 // Start runs kube-apiserver against the open datastore, writes the bridge
@@ -100,6 +124,8 @@ func (r *Runtime) Stop() {
 // The cluster issuers are applied after the chart objects and retry until
 // cert-manager serves its CRDs. selfsigned is written whenever cert-manager
 // is staged. An empty email writes no letsencrypt-prod.
+// The end of ctx does not stop kube-apiserver. The caller calls Stop, and
+// Start itself stops everything when it returns an error.
 func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err := CheckSELinux(cfg.Server.SELinux); err != nil {
 		return nil, err
@@ -138,15 +164,15 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	apiCtx, stopAPI := context.WithCancel(context.WithoutCancel(ctx))
 	ctx, cancel := context.WithCancel(ctx)
-	rt := &Runtime{Kubeconfig: paths.AdminKubeconfig, cancel: cancel}
+	rt := &Runtime{Kubeconfig: paths.AdminKubeconfig, cancel: cancel, stopAPI: stopAPI}
 	errCh := make(chan error, 9)
 	stop := func(err error) (*Runtime, error) {
-		cancel()
 		rt.Stop()
 		return nil, err
 	}
-	rt.launch(ctx, "kube-apiserver", errCh, func(ctx context.Context) error {
+	rt.launchIn(apiCtx, &rt.api, "kube-apiserver", errCh, func(ctx context.Context) error {
 		return runAPIServer(ctx, thisNode, apiServerArgs(cfg.Server, cfg.Store.Endpoint, advertise, encPath, paths))
 	})
 	write := cfg.PodNetwork
@@ -239,7 +265,11 @@ func (r *Runtime) active() []string {
 }
 
 func (r *Runtime) launch(ctx context.Context, name string, errCh chan<- error, run func(context.Context) error) {
-	r.wg.Add(1)
+	r.launchIn(ctx, &r.clients, name, errCh, run)
+}
+
+func (r *Runtime) launchIn(ctx context.Context, group *sync.WaitGroup, name string, errCh chan<- error, run func(context.Context) error) {
+	group.Add(1)
 	r.mu.Lock()
 	if r.running == nil {
 		r.running = map[string]struct{}{}
@@ -247,7 +277,7 @@ func (r *Runtime) launch(ctx context.Context, name string, errCh chan<- error, r
 	r.running[name] = struct{}{}
 	r.mu.Unlock()
 	go func() {
-		defer r.wg.Done()
+		defer group.Done()
 		defer func() {
 			r.mu.Lock()
 			delete(r.running, name)
