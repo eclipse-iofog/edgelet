@@ -42,18 +42,31 @@ func ExtractBundle(dataDir string) (string, error) {
 	return extract(dataDir)
 }
 
+// lockBundles waits until no other process prepares the runtime files, and
+// returns the function that lets the next one in.
+func lockBundles(dataDir string) (func(), error) {
+	root, err := datadir.BundleRoot(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(root, 0755); err != nil {
+		return nil, fmt.Errorf("mkdir data root: %w", err)
+	}
+	lockFile := filepath.Join(root, ".lock")
+	dataLogger.Debugf("Acquiring lock file %s", lockFile)
+	lock, err := flock.Acquire(lockFile)
+	if err != nil {
+		return nil, fmt.Errorf("acquire extract lock: %w", err)
+	}
+	return func() { _ = flock.Release(lock) }, nil
+}
+
 // EnsureExtracted unpacks the embedded zstd bundle (if needed), verifies bin/,
 // installs runtime auxiliaries to stable paths, and prepares CNI + pause image.
 func EnsureExtracted() error {
-	dir, err := extract("")
+	dir, err := prepareRuntimeFiles("", "/")
 	if err != nil {
 		return err
-	}
-	if err := installFromBundle(dir); err != nil {
-		return err
-	}
-	if err := pinLegacyIptablesAux(filepath.Join(dir, "bin")); err != nil {
-		return fmt.Errorf("pin legacy iptables aux: %w", err)
 	}
 	if err := prependRuntimePath(dir); err != nil {
 		return fmt.Errorf("prepend runtime PATH: %w", err)
@@ -63,6 +76,29 @@ func EnsureExtracted() error {
 	}
 	pruneStaleBundles("")
 	return nil
+}
+
+// prepareRuntimeFiles extracts the bundle and installs its files below
+// hostRoot. The daemon and the data-plane service do this at the same time
+// when they start together, so one waits for the other.
+func prepareRuntimeFiles(dataDir, hostRoot string) (string, error) {
+	unlock, err := lockBundles(dataDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
+	dir, err := extractLocked(dataDir)
+	if err != nil {
+		return "", err
+	}
+	if err := installFromBundle(dir, hostRoot); err != nil {
+		return "", err
+	}
+	if err := pinLegacyIptablesAux(filepath.Join(dir, "bin")); err != nil {
+		return "", fmt.Errorf("pin legacy iptables aux: %w", err)
+	}
+	return dir, nil
 }
 
 // getAssetAndDir returns the embedded zstd asset name and the authoritative bundle
@@ -181,9 +217,19 @@ func tryUseAuthoritativeBundle(dataDir, wantHash, dir string) (string, bool, err
 	return dir, true, nil
 }
 
-// extract unpacks the embedded bundle when needed. Selection: the running thin
-// binary's embed hash names the authoritative directory; data/current is updated on promote only.
+// extract is extractLocked for a caller that does not hold the lock.
 func extract(dataDir string) (string, error) {
+	unlock, err := lockBundles(dataDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	return extractLocked(dataDir)
+}
+
+// extractLocked unpacks the embedded bundle when needed. Selection: the running thin
+// binary's embed hash names the authoritative directory; data/current is updated on promote only.
+func extractLocked(dataDir string) (string, error) {
 	wantHash := EmbeddedBundleHash()
 	if wantHash == "" {
 		if dir, err := resolveCurrentBundle(dataDir); err == nil {
@@ -211,23 +257,6 @@ func extract(dataDir string) (string, error) {
 	root, err := datadir.BundleRoot(dataDir)
 	if err != nil {
 		return "", err
-	}
-	if err := os.MkdirAll(root, 0755); err != nil {
-		return "", fmt.Errorf("mkdir data root: %w", err)
-	}
-
-	lockFile := filepath.Join(root, ".lock")
-	dataLogger.Infof("Acquiring lock file %s", lockFile)
-	lock, err := flock.Acquire(lockFile)
-	if err != nil {
-		return "", fmt.Errorf("acquire extract lock: %w", err)
-	}
-	defer flock.Release(lock)
-
-	if bundleDir, ok, err := tryUseAuthoritativeBundle(dataDir, wantHash, dir); err != nil {
-		return "", err
-	} else if ok {
-		return bundleDir, nil
 	}
 
 	dataLogger.Infof("Preparing data dir %s", dir)
@@ -374,9 +403,10 @@ func setupStableCNIDir(root, dir string) error {
 	return nil
 }
 
-func installFromBundle(dir string) error {
+func installFromBundle(dir, hostRoot string) error {
 	binDir := filepath.Join(dir, "bin")
-	if err := os.MkdirAll(constants.EdgeletContainerdBinDir, 0755); err != nil {
+	installDir := filepath.Join(hostRoot, constants.EdgeletContainerdBinDir)
+	if err := os.MkdirAll(installDir, 0755); err != nil {
 		return fmt.Errorf("create bin dir: %w", err)
 	}
 
@@ -389,32 +419,32 @@ func installFromBundle(dir string) error {
 	}
 	for _, b := range binaries {
 		src := filepath.Join(binDir, b.name)
-		dest := filepath.Join(constants.EdgeletContainerdBinDir, b.name)
+		dest := filepath.Join(installDir, b.name)
 		if err := installBinary(src, dest); err != nil {
 			return fmt.Errorf("install %s: %w", b.name, err)
 		}
 		if b.symlink {
-			symlinkShimToPath(dest, b.name)
+			symlinkShimToPath(dest, filepath.Join(hostRoot, "/usr/local/bin", b.name))
 		}
 	}
 
-	if err := installCNIPlugins(binDir); err != nil {
+	if err := installCNIPlugins(binDir, filepath.Join(hostRoot, constants.EdgeletCNIPluginsDir)); err != nil {
 		return err
 	}
-	if err := loadCNIConfig(); err != nil {
+	if err := loadCNIConfig(hostRoot); err != nil {
 		return err
 	}
-	return installPauseImage(dir)
+	return installPauseImage(dir, filepath.Join(hostRoot, constants.EdgeletContainerdImagesDir))
 }
 
-func installCNIPlugins(binDir string) error {
-	if err := os.MkdirAll(constants.EdgeletCNIPluginsDir, 0755); err != nil {
+func installCNIPlugins(binDir, pluginsDir string) error {
+	if err := os.MkdirAll(pluginsDir, 0755); err != nil {
 		return fmt.Errorf("create CNI plugins dir: %w", err)
 	}
 	plugins := []string{"bridge", "host-local", "portmap", "loopback"}
 	for _, name := range plugins {
 		src := filepath.Join(binDir, name)
-		dest := filepath.Join(constants.EdgeletCNIPluginsDir, name)
+		dest := filepath.Join(pluginsDir, name)
 		if err := installPluginLink(src, dest); err != nil {
 			return fmt.Errorf("install CNI plugin %s: %w", name, err)
 		}
@@ -427,10 +457,11 @@ func installPluginLink(src, dest string) error {
 	return os.Symlink(src, dest)
 }
 
-func loadCNIConfig() error {
+func loadCNIConfig(hostRoot string) error {
+	systemDir := filepath.Join(hostRoot, constants.DefaultSystemCNIConfDir)
 	for _, dir := range []string{
-		constants.EdgeletCNIConfDir,
-		constants.DefaultSystemCNIConfDir,
+		filepath.Join(hostRoot, constants.EdgeletCNIConfDir),
+		systemDir,
 	} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return fmt.Errorf("create CNI conf dir %s: %w", dir, err)
@@ -438,8 +469,8 @@ func loadCNIConfig() error {
 	}
 	if err := writeAndSymlinkCNIConfig(
 		generateManagedCNIConfig(),
-		constants.EdgeletCNIConfigFile,
-		filepath.Join(constants.DefaultSystemCNIConfDir, constants.DefaultCNIConfigName),
+		filepath.Join(hostRoot, constants.EdgeletCNIConfigFile),
+		filepath.Join(systemDir, constants.DefaultCNIConfigName),
 	); err != nil {
 		return err
 	}
@@ -464,7 +495,7 @@ func writeAndSymlinkCNIConfig(cfg map[string]any, targetPath, systemLink string)
 	return nil
 }
 
-func installPauseImage(dir string) error {
+func installPauseImage(dir, imagesDir string) error {
 	src := filepath.Join(dir, "images", "pause.tar.gz")
 	if _, err := os.Stat(src); err != nil {
 		if os.IsNotExist(err) {
@@ -472,10 +503,10 @@ func installPauseImage(dir string) error {
 		}
 		return fmt.Errorf("stat pause image: %w", err)
 	}
-	if err := os.MkdirAll(constants.EdgeletContainerdImagesDir, 0755); err != nil {
+	if err := os.MkdirAll(imagesDir, 0755); err != nil {
 		return fmt.Errorf("create images dir: %w", err)
 	}
-	dest := filepath.Join(constants.EdgeletContainerdImagesDir, "pause.tar.gz")
+	dest := filepath.Join(imagesDir, "pause.tar.gz")
 	return copyFileIfChanged(src, dest, 0644)
 }
 
@@ -487,12 +518,10 @@ func installBinary(src, dest string) error {
 	return extractBinary(data, dest)
 }
 
-func symlinkShimToPath(src, name string) {
-	const pathDir = "/usr/local/bin"
-	link := filepath.Join(pathDir, name)
+func symlinkShimToPath(src, link string) {
 	_ = os.Remove(link)
 	if err := os.Symlink(src, link); err != nil {
-		dataLogger.Warnf("Could not symlink %s to %s (non-fatal): %v", name, pathDir, err)
+		dataLogger.Warnf("Could not symlink %s to %s (non-fatal): %v", link, src, err)
 	} else {
 		dataLogger.Debugf("Linked %s -> %s", link, src)
 	}
