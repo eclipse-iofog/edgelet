@@ -70,6 +70,9 @@ type FieldAgent struct {
 	containerConfigMap map[string]string // microserviceUUID -> config JSON string
 	containerConfigMu  sync.RWMutex
 
+	// clientRefreshMu serializes the creation and replacement of apiClient.
+	clientRefreshMu sync.Mutex
+
 	// bootstrapMu guards bootstrapCacheLoaded (SQLite-first boot sync).
 	bootstrapMu          sync.RWMutex
 	bootstrapCacheLoaded bool
@@ -160,13 +163,24 @@ func (fa *FieldAgent) setAPIClient(client *APIClient) {
 	fa.mu.Unlock()
 }
 
-func (fa *FieldAgent) replaceAPIClient(client *APIClient) {
+// refreshAPIClient replaces the client with one for the Controller URL, secure mode
+// and certificate in the current config. The client keeps these from its creation.
+// The lock covers the creation too, so an older client never replaces a newer one.
+func (fa *FieldAgent) refreshAPIClient() (*APIClient, error) {
+	fa.clientRefreshMu.Lock()
+	defer fa.clientRefreshMu.Unlock()
+
+	client, err := NewAPIClient()
+	if err != nil {
+		return nil, err
+	}
 	fa.mu.Lock()
 	fa.apiClient = client
 	if fa.orchestrator != nil {
 		fa.orchestrator = NewOrchestrator(client)
 	}
 	fa.mu.Unlock()
+	return client, nil
 }
 
 // Start starts the FieldAgent and all background workers
@@ -661,13 +675,11 @@ func (fa *FieldAgent) Provision(key string) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 
-	// Initialize apiClient if nil (CLI mode - Start() hasn't been called)
-	if fa.getAPIClient() == nil {
-		apiClient, err := NewAPIClient()
-		if err != nil {
-			return fmt.Errorf("failed to initialize API client: %w", err)
-		}
-		fa.setAPIClient(apiClient)
+	// The key belongs to the Controller in the current config, so don't rely on the
+	// client that is there. In CLI mode there is none yet.
+	apiClient, err := fa.refreshAPIClient()
+	if err != nil {
+		return fmt.Errorf("failed to initialize API client: %w", err)
 	}
 
 	body, err := buildProvisionRequestBody(key)
@@ -675,10 +687,6 @@ func (fa *FieldAgent) Provision(key string) error {
 		return err
 	}
 
-	apiClient := fa.getAPIClient()
-	if apiClient == nil {
-		return errors.New("api client is not initialized")
-	}
 	result, err := apiClient.Request(ctx, "provision", POST, nil, body)
 	if err != nil {
 		return fmt.Errorf("provisioning failed: %w", err)
@@ -743,12 +751,10 @@ func (fa *FieldAgent) Provision(key string) error {
 
 	// Recreate API client with new credentials
 	// This is critical because the API client was created before provisioning (without UUID/privateKey)
-	newAPIClient, err := NewAPIClient()
-	if err != nil {
+	if _, err := fa.refreshAPIClient(); err != nil {
 		logging.LogError(moduleName, "Failed to recreate API client after provisioning", err)
 		return fmt.Errorf("provisioning succeeded but failed to recreate API client: %w", err)
 	}
-	fa.replaceAPIClient(newAPIClient)
 
 	// Test JWT generation to ensure it works
 	if _, testErr := auth.GetJWTManager().GenerateJWT(); testErr != nil {
@@ -762,7 +768,7 @@ func (fa *FieldAgent) Provision(key string) error {
 
 	// If daemon is running (ctx is set), load controller data and post config.
 	// API client and JWT were already refreshed synchronously above; do not call Update()
-	// here — its async client swap races with postFogConfig and duplicates work.
+	// here: it would post the fog config a second time.
 	if fa.ctx != nil {
 		fa.loadInitialControllerData(true)
 
@@ -1133,8 +1139,9 @@ func (fa *FieldAgent) clearLiteRuntimeArtifactsOnDeprovision(preserveLocal bool,
 // Update updates the FieldAgent when configuration changes.
 // Most workers re-read config on every tick; upgradeScanWorker is notified
 // explicitly when upgradeScanFrequency changes so its timer is reset immediately.
-// NewAPIClient() is moved into the background goroutine so the SIGHUP handler
-// goroutine is never blocked by DNS resolution for the new controller URL.
+// The API client is replaced before Update returns, so the next request goes to the
+// Controller in the new config. This needs no network access. postFogConfig does,
+// so it runs in the background.
 func (fa *FieldAgent) Update() error {
 	logging.LogDebug(moduleName, "Updating Field Agent due to config change")
 
@@ -1146,7 +1153,7 @@ func (fa *FieldAgent) Update() error {
 	}
 
 	// Reset JWT so it is reloaded from the updated credentials on next use.
-	// Only the Reset itself needs the lock; client creation is done async.
+	// Only the Reset itself needs the lock.
 	fa.mu.Lock()
 	auth.GetJWTManager().Reset()
 	fa.mu.Unlock()
@@ -1155,17 +1162,14 @@ func (fa *FieldAgent) Update() error {
 		return fmt.Errorf("failed to reconcile edgelet-api JWT token during update: %w", err)
 	}
 
-	// Recreate the API client and post fog config asynchronously so that the
-	// SIGHUP handler goroutine returns immediately (no DNS / TLS blocking).
-	go func() {
-		logging.LogDebug(moduleName, "Recreating API client after config change")
-		apiClient, err := NewAPIClient()
-		if err != nil {
-			logging.LogError(moduleName, fmt.Sprintf("Failed to recreate API client: %v", err), err)
-			return
-		}
-		fa.replaceAPIClient(apiClient)
+	if _, err := fa.refreshAPIClient(); err != nil {
+		logging.LogError(moduleName, "Failed to recreate API client after config change", err)
+		return fmt.Errorf("failed to recreate API client during update: %w", err)
+	}
 
+	// Post the fog config asynchronously so that the caller does not wait for DNS,
+	// TLS or the Controller.
+	go func() {
 		if !fa.shouldPostFogConfigAfterUpdate() {
 			logging.LogWarn(moduleName, "Skipping postFogConfig because last config reload was rejected")
 			return
