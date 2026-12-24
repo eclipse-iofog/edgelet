@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# A restart signals the server process only. Pods keep running.
+
+name="edgelet-kube"
+description="Edgelet Kubernetes"
+supervisor="supervise-daemon"
+command="/usr/local/bin/edgelet-kube"
+command_args="server"
+respawn_delay=5
+respawn_max=0
+# The server needs up to 25 s to stop.
+retry="TERM/40/KILL/5"
+output_log="/var/log/edgelet-kube.log"
+error_log="/var/log/edgelet-kube.log"
+# The pods started in this group. Set to YES in rc.conf, a restart would end them.
+rc_cgroup_cleanup="NO"
+
+depend() {
+	want cgroups
+	after net firewall
+}
+
+stop_post() {
+	# OpenRC does not stop pods. At a host shutdown they get their grace period here.
+	if yesno "${RC_GOINGDOWN:-no}" || [ "${RC_RUNLEVEL:-}" = shutdown ]; then
+		ebegin "Stopping pods"
+		"$command" stop-pods >>"$output_log" 2>&1
+		eend $? "Some pods did not stop"
+	fi
+	# A pod that does not stop must not hold up the shutdown.
+	return 0
+}

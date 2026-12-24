@@ -20,10 +20,8 @@ TasksMax=infinity
 TimeoutStartSec=0
 Restart=always
 RestartSec=5s
-# Loads br_netfilter and sets net.ipv4.ip_forward=1 and
-# net.bridge.bridge-nf-call-iptables=1 when protect-kernel-defaults is false.
-# When that setting is true, the program does not change sysctls.
-ExecStartPre=/usr/libexec/edgelet-kube/prepare-kernel
+# The server needs up to 25 s to stop.
+TimeoutStopSec=40s
 ExecStart=/usr/local/bin/edgelet-kube server
 StandardOutput=journal
 StandardError=journal

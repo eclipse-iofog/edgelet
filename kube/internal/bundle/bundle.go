@@ -16,7 +16,21 @@ const (
 
 	// ServerCommand extracts the bundle and runs the fat runtime.
 	ServerCommand = "server"
+	// StopPodsCommand stops all pods while the server is stopped.
+	StopPodsCommand = "stop-pods"
+	// CleanupCommand removes all pods and what they leave on the host.
+	CleanupCommand = "cleanup"
 )
+
+// Runtime reports whether name is a command of the fat runtime itself.
+func Runtime(name string) bool {
+	switch name {
+	case ServerCommand, StopPodsCommand, CleanupCommand:
+		return true
+	default:
+		return false
+	}
+}
 
 // Client reports whether name is a multicall tool dispatched to the fat runtime.
 func Client(name string) bool {

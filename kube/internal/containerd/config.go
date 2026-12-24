@@ -340,6 +340,10 @@ func configMap(s Settings, auths map[string]registries.Auth) map[string]any {
 				"uid":     os.Getuid(),
 				"gid":     os.Getgid(),
 			},
+			// The default is /opt/containerd, which every containerd shares.
+			"io.containerd.internal.v1.opt": map[string]any{
+				"path": filepath.Join(s.Root, "opt"),
+			},
 			"io.containerd.nri.v1.nri": map[string]any{
 				"disable": true,
 			},
