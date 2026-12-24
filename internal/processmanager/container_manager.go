@@ -134,7 +134,10 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 			},
 		}
 		pullStart := time.Now()
-		if err := cm.engine.PullImage(pullRef, registry, opts); err != nil {
+		if err := pullImageUntilStop(ctx, cm.engine, pullRef, registry, opts); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return err
+			}
 			pullErr = err
 			cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 				Event:      runtimeops.EventContainerPullCompleted,
@@ -538,7 +541,7 @@ func (cm *ContainerManager) RecreateContainer(ctx context.Context, ms *models.Mi
 	if err != nil {
 		return "", err
 	}
-	if err := cm.ensureImageLocal(ms, opts.PullImage); err != nil {
+	if err := cm.ensureImageLocal(ctx, ms, opts.PullImage); err != nil {
 		return "", err
 	}
 	if container != nil {
@@ -603,7 +606,10 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 			},
 		}
 		pullStart := time.Now()
-		if err := cm.engine.PullImage(pullRef, registry, opts); err != nil {
+		if err := pullImageUntilStop(ctx, cm.engine, pullRef, registry, opts); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return err
+			}
 			cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 				Event:      runtimeops.EventContainerPullCompleted,
 				Level:      runtimeops.LevelWarn,
@@ -815,7 +821,7 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 
 // ensureImageLocal pulls when asked, then requires the image to be on disk.
 // The current container is left running when the image is still absent.
-func (cm *ContainerManager) ensureImageLocal(ms *models.Microservice, pull bool) error {
+func (cm *ContainerManager) ensureImageLocal(ctx context.Context, ms *models.Microservice, pull bool) error {
 	if ms == nil {
 		return errors.New("microservice is nil")
 	}
@@ -829,7 +835,10 @@ func (cm *ContainerManager) ensureImageLocal(ms *models.Microservice, pull bool)
 	if pull && !fromCache {
 		clearImagePullStatus(ms.MicroserviceUUID)
 		opts := &engine.PullImageOptions{Platform: cm.platformForPull(ms)}
-		if err := cm.engine.PullImage(pullRef, registry, opts); err != nil {
+		if err := pullImageUntilStop(ctx, cm.engine, pullRef, registry, opts); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return err
+			}
 			pullErr = err
 			cm.logger.Warnf("Unable to pull \"%s\" from registry. Trying local cache: %v", pullRef, err)
 		} else {

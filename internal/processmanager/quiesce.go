@@ -36,6 +36,13 @@ func IsQuiesced() bool {
 	return quiesced
 }
 
+// holdReconcile reports whether reconcile is paused. It also sees a data-plane
+// stop that began since the last tick.
+func holdReconcile() bool {
+	ObserveDataPlaneDrainHold()
+	return IsQuiesced()
+}
+
 // RuntimeEngineAvailable reports whether the process manager has a wired container engine.
 func RuntimeEngineAvailable() bool {
 	pm := GetInstance()

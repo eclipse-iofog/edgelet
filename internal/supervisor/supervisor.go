@@ -503,6 +503,10 @@ func (s *Supervisor) Stop() error {
 		s.fieldAgent.PrepareStop()
 	}
 
+	if s.processManager != nil {
+		s.processManager.PrepareStop()
+	}
+
 	// Stop Edgelet API monitor
 	if s.localAPIMonitorTicker != nil {
 		s.localAPIMonitorTicker.Stop()

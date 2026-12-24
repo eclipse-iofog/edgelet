@@ -45,6 +45,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/containerapply"
 	"github.com/eclipse-iofog/edgelet/internal/containerexec"
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/processmanager"
 	"github.com/eclipse-iofog/edgelet/internal/runtimeops"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
@@ -894,6 +895,9 @@ func (e *Engine) PullImage(imageRef string, registry *models.Registry, opts *eng
 	var cb func(float32)
 	var platform string
 	if opts != nil {
+		if opts.Ctx != nil {
+			ctx = namespaces.WithNamespace(opts.Ctx, constants.EdgeletContainerdNamespace)
+		}
 		cb = opts.ProgressCallback
 		platform = opts.Platform
 	}
@@ -912,6 +916,11 @@ func (e *Engine) PullImage(imageRef string, registry *models.Registry, opts *eng
 	}
 	if platform != "" {
 		remoteOpts = append(remoteOpts, client.WithPlatform(platform))
+	}
+
+	// A pull that starts now would wait for containerd until it is back.
+	if err := processmanager.ErrIfDataPlaneDrainHold(); err != nil {
+		return err
 	}
 
 	stopProgress := make(chan struct{})

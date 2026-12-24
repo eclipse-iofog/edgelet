@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/models"
@@ -12,6 +13,15 @@ import (
 // localLaunchInFlightStaleTimeout allows reconcile to retry a launch when a prior
 // attempt (CLI apply or reconcile) appears stuck without observing the generation.
 const localLaunchInFlightStaleTimeout = 30 * time.Minute
+
+// processManagerStartedAt is the Unix time of the last ProcessManager start.
+var processManagerStartedAt atomic.Int64
+
+// launchFromEarlierRun reports whether a launch began before this start of
+// Edgelet. Such a launch ended with that process and is not in flight.
+func launchFromEarlierRun(launchedAt int64) bool {
+	return launchedAt > 0 && launchedAt < processManagerStartedAt.Load()
+}
 
 // localDeploymentLaunchInFlight reports whether a local deployment record indicates
 // an active launch owned by ApplyLocalManifest (starting, generation not yet observed).
@@ -28,6 +38,9 @@ func localDeploymentLaunchInFlight(item *models.LocalDeployedMicroservice, now i
 	startedAt := item.LastStartAttemptAt
 	if startedAt <= 0 {
 		startedAt = item.LastTransitionAt
+	}
+	if launchFromEarlierRun(startedAt) {
+		return false
 	}
 	if startedAt > 0 && now-startedAt > int64(localLaunchInFlightStaleTimeout.Seconds()) {
 		return false

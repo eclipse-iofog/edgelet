@@ -101,11 +101,13 @@ func (e *Engine) RemoveContainer(containerID string, removeVolumes bool) error {
 func (e *Engine) PullImage(imageRef string, registry *models.Registry, opts *engine.PullImageOptions) error {
 	var cb func(float32)
 	var platform string
+	var ctx context.Context
 	if opts != nil {
+		ctx = opts.Ctx
 		cb = opts.ProgressCallback
 		platform = opts.Platform
 	}
-	return e.client.PullImage(imageRef, "", platform, registry, cb)
+	return e.client.PullImage(ctx, imageRef, "", platform, registry, cb)
 }
 
 func (e *Engine) FindLocalImage(imageRef, _ string, _ bool) (bool, error) {

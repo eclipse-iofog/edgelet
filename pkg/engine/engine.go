@@ -146,6 +146,8 @@ type ExecOrphanSweeper interface {
 
 // PullImageOptions allows optional progress reporting. If nil, no progress is reported.
 type PullImageOptions struct {
+	// Ctx ends the pull when it is done. Nil means the pull runs to its end.
+	Ctx              context.Context
 	Out              io.Writer
 	ProgressCallback func(float32)
 	// Platform is an optional OCI platform selector (e.g. linux/amd64).
