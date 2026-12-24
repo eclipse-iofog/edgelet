@@ -12,11 +12,18 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/pkg/imageref"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
 	mobyclient "github.com/moby/moby/client"
 )
 
 // inspectClient returns a client whose engine reports one container for every ID.
 func inspectClient(t *testing.T, inspect container.InspectResponse) *Client {
+	t.Helper()
+	return jsonClient(t, inspect)
+}
+
+// jsonClient returns a client whose engine gives the same answer to every request.
+func jsonClient(t *testing.T, answer any) *Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -24,7 +31,7 @@ func inspectClient(t *testing.T, inspect container.InspectResponse) *Client {
 			w.Header().Set("Api-Version", "1.44")
 			return
 		}
-		if err := json.NewEncoder(w).Encode(inspect); err != nil {
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			t.Error(err)
 		}
 	}))
@@ -38,10 +45,15 @@ func inspectClient(t *testing.T, inspect container.InspectResponse) *Client {
 }
 
 // createdContainer is a running container that this version created from image.
-func createdContainer(image string) container.InspectResponse {
-	ms := models.NewMicroservice("ms-image", image)
+func createdContainer(imageName string) container.InspectResponse {
+	return createdContainerFrom(imageName, "", "")
+}
+
+func createdContainerFrom(imageName, local, source string) container.InspectResponse {
+	ms := models.NewMicroservice("ms-image", imageName)
+	ms.RunImage, ms.SourceImage = local, source
 	ms.HostNetworkMode = true
-	cfg := &container.Config{Image: image}
+	cfg := &container.Config{Image: ms.ContainerImage()}
 	hostConfig := &container.HostConfig{NetworkMode: "host"}
 	applyWorkloadCreateConfig(cfg, hostConfig, ms, "")
 	return container.InspectResponse{ID: "cid", Config: cfg, HostConfig: hostConfig}
@@ -93,18 +105,50 @@ func TestAreMicroserviceAndContainerEqualWithoutLabelOrRegistry(t *testing.T) {
 	}
 }
 
-// Every name that Edgelet creates a container from must match afterwards, or the container
-// would be recreated again and again.
+// Every local name that Edgelet creates a container from must match afterwards, or the
+// container would be recreated again and again. That includes the Docker Hub names that are
+// used when a private registry is offline.
 func TestImageMatchesAfterCreate(t *testing.T) {
 	for _, registry := range []string{"docker.io", "https://docker.io/", "https://index.docker.io/v1/", "quay.io", "registry.local:5000", "from_cache"} {
-		for _, image := range []string{"app", "app:1", "org/app", "org/app:1", "ghcr.io/org/app:1", "docker.io/library/app:1", "docker.io/org/app:1", "localhost/app:1"} {
-			pullRef, localRefs, _ := imageref.ResolveForRegistry(image, registry)
-			ms := models.NewMicroservice("ms-image", image)
-			for _, created := range append(localRefs, pullRef) {
-				if !isImageEqual(createdContainer(created), ms, &models.Registry{URL: registry}) {
-					t.Errorf("registry %s: container from %s does not match %s", registry, created, image)
+		for _, name := range []string{"app", "app:1", "library/app:1", "org/app", "org/app:1", "ghcr.io/org/app:1", "docker.io/library/app:1", "docker.io/org/app:1", "index.docker.io/org/app:1", "localhost/app:1"} {
+			pullRef, localRefs, _ := imageref.ResolveForRegistry(name, registry)
+			ms := models.NewMicroservice("ms-image", name)
+			for _, local := range localRefs {
+				created := createdContainerFrom(name, local, pullRef)
+				if !isImageEqual(created, ms, &models.Registry{URL: registry}) {
+					t.Errorf("registry %s: container from %s does not match %s", registry, local, name)
 				}
 			}
+		}
+	}
+}
+
+// The same name in another registry is another image.
+func TestImageDiffersInAnotherRegistry(t *testing.T) {
+	created := createdContainerFrom("org/app:1", "org/app:1", "docker.io/org/app:1")
+	ms := models.NewMicroservice("ms-image", "org/app:1")
+	if isImageEqual(created, ms, &models.Registry{URL: "quay.io"}) {
+		t.Fatal("the change of the registry is not noticed")
+	}
+}
+
+func TestFindLocalImage(t *testing.T) {
+	const digest = "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const otherDigest = "@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	c := jsonClient(t, []image.Summary{
+		{RepoTags: []string{"org/app:1"}},
+		{RepoDigests: []string{"registry.local:5000/app" + digest}},
+	})
+	for name, want := range map[string]bool{
+		"org/app:1":                             true,
+		"org/app":                               false,
+		"org/app:2":                             false,
+		"registry.local:5000/app" + digest:      true,
+		"registry.local:5000/app" + otherDigest: false,
+		"org/app" + digest:                      false,
+	} {
+		if got, err := c.FindLocalImage(name); err != nil || got != want {
+			t.Errorf("FindLocalImage(%s) = %v, %v, want %v", name, got, err, want)
 		}
 	}
 }

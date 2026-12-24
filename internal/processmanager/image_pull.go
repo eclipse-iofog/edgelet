@@ -245,6 +245,7 @@ func (pm *ProcessManager) ensureControllerImage(ms *models.Microservice, registr
 		return err
 	}
 	pullRef, lookupRefs, fromCache := imageref.ResolveForRegistry(ms.ImageName, registry.URL)
+	ms.SourceImage = pullRef
 	var pullErr error
 	pullSucceeded := false
 	if !fromCache {
@@ -281,10 +282,10 @@ func (pm *ProcessManager) ensureControllerImage(ms *models.Microservice, registr
 		return newImagePullMiss(pullRef, pullErr)
 	}
 	if pullSucceeded {
-		ms.ImageName = pullRef
+		ms.RunImage = pullRef
 		return nil
 	}
-	ms.ImageName = matched
+	ms.RunImage = matched
 	return nil
 }
 

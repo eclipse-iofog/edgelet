@@ -71,8 +71,30 @@ type Microservice struct {
 	IsStuckInRestart  bool         `json:"isStuckInRestart" yaml:"isStuckInRestart"`
 	Healthcheck       *Healthcheck `json:"healthcheck,omitempty" yaml:"healthcheck,omitempty"`
 
+	// RunImage is the local name that the container is created from. It can differ from
+	// ImageName, because each engine lists an image under its own name.
+	RunImage string `json:"-" yaml:"-"`
+	// SourceImage is ImageName with its registry. It is stored on the container.
+	SourceImage string `json:"-" yaml:"-"`
+
 	// Mutex for thread-safe access to IsUpdating
 	mu sync.RWMutex
+}
+
+// ContainerImage returns the name that the container is created from.
+func (m *Microservice) ContainerImage() string {
+	if m.RunImage != "" {
+		return m.RunImage
+	}
+	return m.ImageName
+}
+
+// ContainerSourceImage returns the image reference that is stored on the container.
+func (m *Microservice) ContainerSourceImage() string {
+	if m.SourceImage != "" {
+		return m.SourceImage
+	}
+	return m.ImageName
 }
 
 // NewMicroservice creates a new Microservice with required fields

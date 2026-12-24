@@ -1,6 +1,9 @@
 package imageref
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestSanitizeRegistryHost(t *testing.T) {
 	tests := map[string]string{
@@ -10,6 +13,8 @@ func TestSanitizeRegistryHost(t *testing.T) {
 		"  ghcr.io  ":                   "ghcr.io",
 		"from_cache":                    "from_cache",
 		"":                              "",
+		"https://index.docker.io/v1/":   "docker.io",
+		"registry-1.docker.io":          "docker.io",
 	}
 	for in, want := range tests {
 		if got := SanitizeRegistryHost(in); got != want {
@@ -80,5 +85,35 @@ func TestResolveDockerHubFullyQualifiedIncludesShortAlias(t *testing.T) {
 	}
 	if !foundShort {
 		t.Fatalf("expected short docker hub alias alpine:3.19 in lookup, got %v", lookup)
+	}
+}
+
+func TestResolvePullRef(t *testing.T) {
+	for _, tt := range []struct{ image, registry, want string }{
+		{"alpine:3", "docker.io", "docker.io/library/alpine:3"},
+		{"library/alpine:3", "https://index.docker.io/v1/", "docker.io/library/alpine:3"},
+		{"org/app:1", "index.docker.io", "docker.io/org/app:1"},
+		{"index.docker.io/library/alpine:3", "quay.io", "docker.io/library/alpine:3"},
+		{"docker.io/alpine:3", "docker.io", "docker.io/library/alpine:3"},
+		{"alpine@sha256:ab", "docker.io", "docker.io/library/alpine@sha256:ab"},
+		{"org/app:1@sha256:ab", "docker.io", "docker.io/org/app@sha256:ab"},
+		{"registry.local:5000/app:1@sha256:ab", "docker.io", "registry.local:5000/app@sha256:ab"},
+		{"alpine:3", "https://Docker.io", "docker.io/library/alpine:3"},
+		{"app:1", "registry.local:5000", "registry.local:5000/app:1"},
+	} {
+		pullRef, lookup := Resolve(tt.image, tt.registry, false)
+		if pullRef != tt.want || lookup[0] != tt.want {
+			t.Errorf("Resolve(%s, %s) = %s, lookup %v, want %s first", tt.image, tt.registry, pullRef, lookup, tt.want)
+		}
+	}
+}
+
+// Docker lists an official image under its short name only.
+func TestResolveOfficialImageIncludesShortName(t *testing.T) {
+	for _, image := range []string{"alpine:3", "library/alpine:3", "docker.io/library/alpine:3", "index.docker.io/library/alpine:3"} {
+		_, lookup := Resolve(image, "index.docker.io", false)
+		if !slices.Contains(lookup, "alpine:3") {
+			t.Errorf("%s: no short name in %v", image, lookup)
+		}
 	}
 }

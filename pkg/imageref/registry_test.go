@@ -54,3 +54,26 @@ func TestResolveForRegistry_FromCacheKeepsShortPullRef(t *testing.T) {
 		t.Fatalf("from_cache pullRef=%q want org/app:v1", pullRef)
 	}
 }
+
+func TestMatchSource(t *testing.T) {
+	for _, tt := range []struct {
+		source, image, registry string
+		want                    bool
+	}{
+		{"docker.io/library/alpine:3", "alpine:3", "docker.io", true},
+		{"docker.io/library/alpine:3", "library/alpine:3", "https://Index.Docker.io/v1/", true},
+		{"registry.local:5000/org/app:1", "org/app:1", "registry.local:5000", true},
+		{"registry.local:5000/org/app:1", "org/app:1", "docker.io", false},
+		{"registry.local:5000/org/app:1", "org/app:1", "from_cache", false},
+		{"docker.io/org/app:1", "org/app:1", "registry.local:5000", false},
+		{"org/app:1", "org/app:1", "from_cache", true},
+		{"org/app:1", "org/app:1", "", true},
+		{"org/app:1", "org/app:1", "registry.local:5000", false},
+		{"docker.io/org/app@sha256:ab", "org/app:1@sha256:ab", "docker.io", true},
+		{"docker.io/org/app@sha256:ab", "org/app:1@sha256:cd", "docker.io", false},
+	} {
+		if got := MatchSource(tt.source, tt.image, tt.registry); got != tt.want {
+			t.Errorf("MatchSource(%s, %s, %s) = %v, want %v", tt.source, tt.image, tt.registry, got, tt.want)
+		}
+	}
+}

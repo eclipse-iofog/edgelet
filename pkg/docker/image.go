@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/eclipse-iofog/edgelet/internal/models"
@@ -102,7 +103,7 @@ func (c *Client) PullImage(ctx context.Context, imageName, _ string, platform st
 	return nil
 }
 
-// FindLocalImage checks if an image exists locally
+// FindLocalImage checks if an image exists locally under this name, with a tag or a digest.
 func (c *Client) FindLocalImage(imageName string) (bool, error) {
 	cli := c.GetClient()
 	if cli == nil {
@@ -116,10 +117,8 @@ func (c *Client) FindLocalImage(imageName string) (bool, error) {
 	}
 
 	for _, img := range listResult.Items {
-		for _, tag := range img.RepoTags {
-			if tag == imageName || strings.HasPrefix(tag, imageName+":") {
-				return true, nil
-			}
+		if slices.Contains(img.RepoTags, imageName) || slices.Contains(img.RepoDigests, imageName) {
+			return true, nil
 		}
 	}
 

@@ -353,6 +353,9 @@ func (m *Manager) getUnwantedImagesList(ctx context.Context, eng engine.Containe
 	tagToID := make(map[string]string, len(allImages))
 	for _, img := range allImages {
 		tagToID[img.ID] = img.ID
+		if img.Digest != "" {
+			tagToID[img.Digest] = img.ID
+		}
 		for _, tag := range img.RepoTags {
 			tagToID[tag] = img.ID
 		}
