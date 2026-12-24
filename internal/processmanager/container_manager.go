@@ -184,7 +184,15 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 	}
 	effectiveRunRef := matchedRef
 	if pullSucceeded {
-		effectiveRunRef = pullRef
+		// Docker and Podman can list the pulled image under another name only. The create
+		// step looks it up again, after the old container is gone.
+		_, listed, err := cm.findFirstLocalImageRef([]string{pullRef}, registry)
+		if err != nil {
+			return err
+		}
+		if listed {
+			effectiveRunRef = pullRef
+		}
 	}
 
 	// Step 2: Now stop and remove old container (releases ports)
