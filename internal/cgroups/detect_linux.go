@@ -412,9 +412,7 @@ func prepareMachineRootStagingCgroup(policy *CgroupPolicy) error {
 }
 
 // prepareMachineRootDelegation enables cgroup v2 delegation on LXC/VM machine roots
-// (Moby/dind-style reparent at unified root and /.lxc). Primary path is openrc
-// edgelet-cgroup-prep at sysinit; this is a runtime fallback when prep already ran
-// or on hosts that allow late reparent.
+// (Moby/dind-style reparent at unified root and /.lxc).
 func prepareMachineRootDelegation(policy *CgroupPolicy) error {
 	mount := policy.UnifiedMountpoint
 	if mount == "" {
@@ -436,8 +434,8 @@ func prepareMachineRootDelegation(policy *CgroupPolicy) error {
 	return nil
 }
 
-// machineRootDelegationSatisfied reports whether sysinit edgelet-cgroup-prep (or a prior
-// bootstrap) already delegated cpu/memory/pids at the unified root and /.lxc when present.
+// machineRootDelegationSatisfied reports whether a prior bootstrap already delegated
+// cpu/memory/pids at the unified root and /.lxc when present.
 func machineRootDelegationSatisfied(mount string) bool {
 	if !subtreeControlHasRequired(mount, "") {
 		return false

@@ -22,6 +22,7 @@ start_edgelet_service() { echo "start service"; touch "$ROOT/started"; }
 sleep() { :; }
 [ -f "$ROOT/services" ] || remove_init_service() { echo "remove service"; }
 remove_bridge() { :; }
+kill() { echo "kill $1"; [ ! -f "$ROOT/killable" ] || rm -f "$ROOT/running"; }
 microservice_pids() { [ ! -f "$ROOT/running" ] || echo 1; }
 umount() { echo "umount $2"; [ -f "$ROOT/busy" ] || : >/proc/mounts; }
 `
@@ -162,6 +163,39 @@ func TestUninstallKeepsSocketOfContainerdService(t *testing.T) {
 			t.Errorf("containerd service = %v: socket kept = %v, service started = %v",
 				bootstrap, exists(socket), exists(filepath.Join(root, "started")))
 		}
+	}
+}
+
+// Edgelet v1.1.5 has no "reap-orphans --force".
+func TestUninstallStopsMicroservicesOfOldVersion(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		file   string
+		signal bool
+		done   bool
+	}{
+		{"microservices end", "killable", true, true},
+		{"microservices do not end", "", true, false},
+		{"containerd still runs", "bootstrap", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			data := filepath.Join(root, "var/lib/edgelet/file")
+			for _, name := range []string{"proc/mounts", "running", "var/lib/edgelet/file"} {
+				writeAt(t, filepath.Join(root, name), "")
+			}
+			writeAt(t, filepath.Join(root, "usr/local/bin/edgelet"), "#!/bin/sh\nexit 1\n")
+			if tt.file != "" {
+				writeAt(t, filepath.Join(root, tt.file), "")
+			}
+			out, err := runUninstall(t, root, "--remove-data")
+			if strings.Contains(out, "kill -TERM") != tt.signal {
+				t.Errorf("signal sent = %v, want %v\n%s", !tt.signal, tt.signal, out)
+			}
+			if (err == nil) != tt.done || exists(data) == tt.done {
+				t.Errorf("err = %v, data exists = %v\n%s", err, exists(data), out)
+			}
+		})
 	}
 }
 

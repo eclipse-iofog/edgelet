@@ -68,7 +68,7 @@ func TestErrDelegationNestedMessage(t *testing.T) {
 
 func TestErrDelegationMachineRootMessage(t *testing.T) {
 	err := &ErrDelegation{Controller: "cpu", MachineRoot: true, Mode: ModeV2}
-	if err.Error() == "" || !stringsContainsFold(err.Error(), "edgelet-cgroup-prep") {
+	if err.Error() == "" || !stringsContainsFold(err.Error(), "machine root") {
 		t.Fatalf("unexpected error message: %q", err.Error())
 	}
 }

@@ -83,26 +83,23 @@ Checks:
 
 5. Non-systemd init (openrc, sysvinit, s6): edgelet uses the cgroupfs driver automatically. Ensure `/sys/fs/cgroup` is writable and controllers are mounted.
 
-6. LXC/VM machine root (`/.lxc`, OpenRC on OrbStack Alpine): error mentions `edgelet-cgroup-prep` or empty `/.lxc/cgroup.controllers` after cold boot:
+6. LXC/VM machine root (`/.lxc`, for example Alpine on OrbStack): the error says `LXC/VM machine root lacks delegated cgroup controllers`. The daemon enables the controllers at each start, but only those that the host gives to the machine. `cpu`, `memory` and `pids` must be in both lists:
 
    ```bash
-   rc-status | grep edgelet-cgroup-prep
-   cat /proc/self/cgroup
+   cat /sys/fs/cgroup/cgroup.controllers
    cat /sys/fs/cgroup/.lxc/cgroup.controllers
    ```
 
-   Reinstall edgelet so `install.sh` registers `edgelet-cgroup-prep` in sysinit, then reboot:
+   If one is missing in the first list, enable it for this machine on the host, then restart the machine.
+
+7. OpenRC, `cgroup mode could not be detected`: the cgroup filesystem is not mounted. The `edgelet` service starts OpenRC's `cgroups` service first. If the message stays, check that service:
 
    ```bash
-   sudo ./install.sh --version=<tag>
-   sudo reboot
+   sudo rc-service cgroups start
+   ls /sys/fs/cgroup
    ```
 
-   After reboot, `edgelet cgroup-preflight` should pass and `rc-service edgelet start` should succeed without manual cgroup commands.
-
-   If `edgelet` fails after a prior successful start with `preparing machine-root cgroup delegation` or immediate spawn failure in `/var/log/edgelet/daemon.log`, upgrade to a current beta.2 build (skips reparent when prep already ran and prepares OpenRC staging + `/edgelet` cgroups). Do not run manual Moby reparent commands if `edgelet-cgroup-prep` already ran at sysinit.
-
-7. `RunPodSandbox` / `sd-bus call: Invalid unit name or type`: crun with `SystemdCgroup=true` (manual [`config.d` override](container-engine.md#customise-containerd) or an old edgelet build). Reinstall the current edgelet build: generated config must have `SystemdCgroup = false` for crun; systemd bare-metal hosts must stay in `edgelet.service` with no `cgroup.path`. Verify:
+8. `RunPodSandbox` / `sd-bus call: Invalid unit name or type`: crun with `SystemdCgroup=true` (manual [`config.d` override](container-engine.md#customise-containerd) or an old edgelet build). Reinstall the current edgelet build: generated config must have `SystemdCgroup = false` for crun; systemd bare-metal hosts must stay in `edgelet.service` with no `cgroup.path`. Verify:
 
    ```bash
    edgelet system status -o json | jq '{cgroupDriver,cgroupContainerdPath}'
@@ -110,7 +107,7 @@ Checks:
    cat /proc/$(systemctl show edgelet -p MainPID --value)/cgroup
    ```
 
-8. `bpf pin to /sys/fs/bpf/crun/k8s_io/...`: often appears when `SystemdCgroup=true` was enabled for crun. Use a current edgelet build (`SystemdCgroup = false`). If BPF is still required on your host, ensure `/sys/fs/bpf` is mounted and `/sys/fs/bpf/crun/k8s_io` exists (see [Edgelet cgroups](cgroups.md)).
+9. `bpf pin to /sys/fs/bpf/crun/k8s_io/...`: often appears when `SystemdCgroup=true` was enabled for crun. Use a current edgelet build (`SystemdCgroup = false`). If BPF is still required on your host, ensure `/sys/fs/bpf` is mounted and `/sys/fs/bpf/crun/k8s_io` exists (see [Edgelet cgroups](cgroups.md)).
 
 See [Edgelet cgroups](cgroups.md) for the full matrix.
 

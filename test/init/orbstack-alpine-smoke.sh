@@ -17,7 +17,7 @@
 set -euo pipefail
 
 echo "=== OrbStack Alpine openrc smoke (manual) ==="
-rc-status | grep -E 'edgelet-cgroup-prep|edgelet-containerd|edgelet' || true
+rc-status | grep -E 'edgelet' || true
 edgelet cgroup-preflight
 rc-service edgelet-containerd start
 rc-service edgelet start

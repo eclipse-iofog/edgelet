@@ -76,11 +76,6 @@ heredoc_writer write_openrc_edgelet_init \
     "${ROOT}/packaging/init/openrc/edgelet.init" \
     EDGELET_OPENRC_EDGELET_INIT_EOF 755
 
-heredoc_writer write_openrc_edgelet_cgroup_prep_init \
-    /etc/init.d/edgelet-cgroup-prep \
-    "${ROOT}/packaging/init/openrc/edgelet-cgroup-prep.init" \
-    EDGELET_OPENRC_EDGELET_CGROUP_PREP_INIT_EOF 755
-
 heredoc_writer write_procd_edgelet \
     /etc/init.d/edgelet \
     "${ROOT}/packaging/init/procd/edgelet" \
@@ -228,15 +223,10 @@ install_init_unit() {
         openrc)
             if [ -n "${_root}" ]; then
                 install_file 755 "${_root}/openrc/edgelet.init" /etc/init.d/edgelet
-                if [ -f "${_root}/openrc/edgelet-cgroup-prep.init" ]; then
-                    install_file 755 "${_root}/openrc/edgelet-cgroup-prep.init" /etc/init.d/edgelet-cgroup-prep
-                    rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
-                fi
             else
                 write_openrc_edgelet_init
-                write_openrc_edgelet_cgroup_prep_init
-                rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
             fi
+            retire_cgroup_prep
             apply_openrc_engine_deps "${_eng}" /etc/init.d/edgelet
             chmod 755 /etc/init.d/edgelet
             rc-update add edgelet default 2>/dev/null || true

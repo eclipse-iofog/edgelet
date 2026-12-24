@@ -19,7 +19,7 @@ func (e *ErrDelegation) Error() string {
 		return base + ": nested edgelet container requires `docker run --privileged` so cpu/memory/pids controllers are delegated; see docs/edgelet/cgroups.md"
 	}
 	if e.MachineRoot {
-		return base + ": LXC/VM machine root lacks delegated cgroup controllers; on OpenRC ensure edgelet-cgroup-prep runs at sysinit (reinstall edgelet); see docs/edgelet/troubleshooting.md"
+		return base + ": LXC/VM machine root lacks delegated cgroup controllers; check that the host delegates cpu/memory/pids to this machine; see docs/edgelet/troubleshooting.md"
 	}
 	switch e.Mode {
 	case ModeHybrid:
