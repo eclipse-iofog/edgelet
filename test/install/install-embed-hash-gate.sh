@@ -282,11 +282,12 @@ stop_edgelet_containerd_unit() { echo stopped-dp > "${WORK}/stopped-dp"; }
 stop_edgelet_service() { echo stopped-control > "${WORK}/stopped-control"; }
 install_binary_file() { echo replaced > "${REPLACED}"; cp "$1" "$2"; }
 
+RUN_DIR="${WORK}/run"
 eval "$(awk '
-    /^replace_staged_edgelet_binary\(\)/ { found=1 }
+    /^keeps_workloads\(\)/ || /^daemon_runs_containerd\(\)/ || /^replace_staged_edgelet_binary\(\)/ { found=1 }
     found { print }
-    found && $0 == "}" { exit }
-' "${INSTALL_SH}")"
+    found && $0 == "}" { found=0; if (++n == 3) exit }
+' "${INSTALL_SH}" | sed "s#/run/edgelet#${RUN_DIR}#g")"
 
 set +e
 (
@@ -299,6 +300,30 @@ set -e
 [[ ! -f "${REPLACED}" ]] || fail "verify failure replaced the binary"
 grep -q 'original-binary' "${INSTALLED}" || fail "installed binary changed after verify failure"
 [[ ! -f "${WORK}/stopped-dp" ]] || fail "verify failure stopped the data plane"
+
+echo ">>> two binaries with hand-over keep microservices running"
+cat > "${BIN_DIR}/edgelet" << 'EOF'
+#!/bin/sh
+if [ "$1" = "version" ]; then
+    printf '%s\n' "  embed hash: bbbb2222bbbb2222" "  workload handover: yes"
+    exit 0
+fi
+exit 1
+EOF
+cp "${BIN_DIR}/edgelet" "${INSTALLED}"
+chmod 755 "${BIN_DIR}/edgelet" "${INSTALLED}"
+stop_edgelet_containerd_unit() { cp "${RUN_DIR}/hand-over" "${WORK}/stopped-dp"; }
+replace_staged_edgelet_binary "${BIN_DIR}/edgelet"
+[[ -f "${WORK}/stopped-dp" ]] || fail "the data plane was not stopped with a hand-over request"
+[[ -f "${REPLACED}" ]] || fail "hand-over did not install the binary"
+[[ ! -f "${RUN_DIR}/hand-over" ]] || fail "the hand-over request was left behind"
+[[ -f "${WORK}/stopped-control" ]] || fail "one service: the daemon that runs containerd was not stopped"
+
+rm -f "${WORK}/stopped-dp" "${WORK}/stopped-control"
+daemon_runs_containerd() { return 1; }
+replace_staged_edgelet_binary "${BIN_DIR}/edgelet"
+[[ -f "${WORK}/stopped-dp" ]] || fail "two services: the data plane was not stopped"
+[[ ! -f "${WORK}/stopped-control" ]] || fail "two services: the daemon was stopped"
 
 echo ">>> matching hash does not stop containerd; docker does not either"
 rm -f "${REPLACED}" "${WORK}/stopped-dp" "${WORK}/stopped-control"

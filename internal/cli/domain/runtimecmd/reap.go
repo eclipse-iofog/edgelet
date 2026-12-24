@@ -7,7 +7,10 @@ import (
 	"github.com/eclipse-iofog/edgelet/pkg/containerd"
 )
 
-var reapManagedShimsUntilClear = containerd.ReapManagedShimsUntilClear
+var (
+	reapManagedShimsUntilClear = containerd.ReapManagedShimsUntilClear
+	embeddedContainerdPID      = containerd.EmbeddedContainerdPID
+)
 
 // ReapOrphansResult carries the outcome of a local data-plane orphan reap.
 type ReapOrphansResult struct {
@@ -17,8 +20,11 @@ type ReapOrphansResult struct {
 
 // ReapOrphans stops edgelet-scoped containerd shims and orphaned embedded containerd children
 // after a verified data-plane drain. Incomplete drain must not reap shims.
-func ReapOrphans() (*ReapOrphansResult, error) {
-	if !containerd.HasDrainVerifiedMarker() {
+//
+// With force it also runs without a verified drain, and stops containers that
+// containerd no longer knows. It refuses while Edgelet runs containerd.
+func ReapOrphans(force bool) (*ReapOrphansResult, error) {
+	if !force && !containerd.HasDrainVerifiedMarker() {
 		data := map[string]any{
 			"socket":  constants.EdgeletContainerdSocket,
 			"status":  "skipped",
@@ -28,6 +34,15 @@ func ReapOrphans() (*ReapOrphansResult, error) {
 			Human: "Data-plane orphan reap skipped (drain did not verify).",
 			Data:  data,
 		}, nil
+	}
+	if force {
+		pid, err := embeddedContainerdPID()
+		if err != nil {
+			return nil, fmt.Errorf("look for a running containerd: %w", err)
+		}
+		if pid > 0 {
+			return nil, fmt.Errorf("containerd (pid %d) is running; stop Edgelet first", pid)
+		}
 	}
 	if err := reapManagedShimsUntilClear(constants.EdgeletContainerdSocket, containerd.DefaultShimReapBudgetCap); err != nil {
 		return nil, err

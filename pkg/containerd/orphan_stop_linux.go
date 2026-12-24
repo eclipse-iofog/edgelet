@@ -5,6 +5,7 @@ package containerd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -130,4 +131,28 @@ func findContainerdChildPIDs() ([]int, error) {
 		}
 	}
 	return pids, nil
+}
+
+// EmbeddedContainerdPID returns the containerd that a running Edgelet process
+// has started, or 0. A containerd whose Edgelet process has ended is left out.
+func EmbeddedContainerdPID() (int, error) {
+	pids, err := findContainerdChildPIDsForReap()
+	if err != nil {
+		return 0, err
+	}
+	for _, pid := range pids {
+		parent, alive := processParent(readProcFile(pid, "stat"))
+		if alive && runsContainerd(readProcFile(parent, "cmdline")) {
+			return pid, nil
+		}
+	}
+	return 0, nil
+}
+
+// runsContainerd reports whether a /proc/<pid>/cmdline file belongs to an
+// Edgelet process that can own containerd.
+func runsContainerd(cmdline []byte) bool {
+	args := strings.Split(string(cmdline), "\x00")
+	return len(args) > 1 && strings.HasPrefix(filepath.Base(args[0]), "edgelet") &&
+		(args[1] == "daemon" || args[1] == "runtime-bootstrap")
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/resourceconsumption"
 	"github.com/eclipse-iofog/edgelet/internal/runtimestate"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
+	"github.com/eclipse-iofog/edgelet/internal/stopintent"
 	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
@@ -44,8 +45,8 @@ var requestDaemonRestart = func(reason string, cause error) {
 	}
 }
 
-var setContainerdUnexpectedExitHandler = func(svc *containerd.Service, handler func(error)) {
-	svc.SetUnexpectedExitHandler(handler)
+var keepContainerdRunning = func(svc *containerd.Service, giveUp func(error)) {
+	svc.KeepRunning(giveUp)
 }
 
 var (
@@ -178,7 +179,7 @@ func (s *Supervisor) Start() error {
 			return fmt.Errorf("embedded containerd must be prestarted before Supervisor when containerEngine=%q", constants.EngineEdgelet)
 		}
 		logging.LogInfo(moduleName, "Using embedded containerd started before Supervisor")
-		s.configureContainerdFailFastHandler()
+		s.keepContainerdUp()
 
 		// Watchdog for embedded containerd socket liveness.
 		s.wg.Add(1)
@@ -318,12 +319,12 @@ func (s *Supervisor) Start() error {
 	return nil
 }
 
-func (s *Supervisor) configureContainerdFailFastHandler() {
-	if s.containerdSvc == nil {
+func (s *Supervisor) keepContainerdUp() {
+	if s.containerdSvc == nil || s.containerdAttachOnly {
 		return
 	}
-	setContainerdUnexpectedExitHandler(s.containerdSvc, func(err error) {
-		requestDaemonRestart("Embedded containerd exited unexpectedly after readiness; requesting immediate daemon restart", err)
+	keepContainerdRunning(s.containerdSvc, func(err error) {
+		requestDaemonRestart("Embedded containerd can't be kept running; requesting daemon restart", err)
 	})
 }
 
@@ -539,9 +540,11 @@ func (s *Supervisor) Stop() error {
 		}
 	}
 
+	drained := false
 	if s.processManager != nil {
 		processmanager.SetQuiesced(true)
-		if s.shouldDrainRuntimeOnControlStop() {
+		drained = s.shouldDrainRuntimeOnControlStop()
+		if drained {
 			drainTimeout := time.Duration(s.config.ShutdownDrainTimeout()) * time.Second
 			if err := s.processManager.DrainRuntimeForShutdown(drainTimeout); err != nil {
 				logging.LogError(moduleName, "Runtime drain during shutdown timed out", err)
@@ -576,6 +579,12 @@ func (s *Supervisor) Stop() error {
 	if s.containerdSvc != nil && !s.containerdAttachOnly {
 		logging.LogInfo(moduleName, "Stopping embedded containerd")
 		s.containerdSvc.Stop()
+		if drained {
+			// Pod sandboxes and shims have nothing left to hold.
+			if err := containerd.ReapManagedShimsUntilClear(constants.EdgeletContainerdSocket, containerd.DefaultShimReapBudgetCap); err != nil {
+				logging.LogError(moduleName, "Runtime processes left after the drain", err)
+			}
+		}
 	} else if s.containerdSvc != nil && s.containerdAttachOnly {
 		logging.LogInfo(moduleName, "Leaving data-plane containerd running (runtime split attach-only)")
 	}
@@ -665,7 +674,9 @@ func containerdWatchdogInterval() time.Duration {
 	return 30 * time.Second
 }
 
-const containerdWatchdogFailureThreshold = 3
+// containerdWatchdogFailureThreshold gives 4 minutes. The containerd service
+// itself restarts a containerd that hangs for 2 minutes, so this is the last resort.
+const containerdWatchdogFailureThreshold = 8
 
 // containerdWatchdogShouldSkipEscalation reports whether intentional data-plane
 // downtime must not trigger a control-plane restart.
@@ -825,5 +836,14 @@ func (s *Supervisor) shouldDrainRuntimeOnControlStop() bool {
 	if s.containerdAttachOnly {
 		return false
 	}
-	return !config.GetInstance().LeaveRunningOnControlStop()
+	cfg := config.GetInstance()
+	if cfg.ContainerEngine == constants.EngineEdgelet {
+		if stopintent.Requested(stopintent.Drain) {
+			return true
+		}
+		if stopintent.Requested(stopintent.HandOver) {
+			return false
+		}
+	}
+	return !cfg.LeaveRunningOnControlStop()
 }

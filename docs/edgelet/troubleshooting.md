@@ -245,8 +245,10 @@ Recovery:
 2. Reap orphaned data-plane processes:
 
    ```bash
-   sudo edgelet runtime reap-orphans
+   sudo edgelet runtime reap-orphans --force
    ```
+
+   Without `--force`, the command does nothing unless a drain was verified. With it, containers left without containerd are stopped too. It refuses while containerd runs.
 
 3. Clear systemd start-limit if the data plane was crash-looping:
 

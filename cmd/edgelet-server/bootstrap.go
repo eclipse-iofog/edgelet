@@ -93,6 +93,13 @@ func startEmbeddedContainerdWithRetryDeps(deps bootstrapDeps) (containerdStarter
 			break
 		}
 
+		// Keep running microservices for the first retry. Clear everything only
+		// when containerd still does not start.
+		if attempt < containerdBootstrapMaxAttempts-1 {
+			deps.sleep(backoff)
+			backoff = min(backoff*2, containerdBootstrapMaxBackoff)
+			continue
+		}
 		if err := reapManagedShimsBeforeBootstrapCleanup(constants.EdgeletContainerdSocket, containerd.DefaultShimReapBudgetCap); err != nil {
 			logging.LogWarn("MAIN_DAEMON", fmt.Sprintf("deferring runtime artifact cleanup after incomplete shim reap: %v", err))
 		} else if err := deps.cleanupRuntime(); err != nil {

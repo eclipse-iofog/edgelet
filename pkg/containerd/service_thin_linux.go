@@ -27,6 +27,9 @@ func (s *Service) Stop() {}
 // SetUnexpectedExitHandler is a no-op on thin linux builds.
 func (s *Service) SetUnexpectedExitHandler(_ func(error)) {}
 
+// KeepRunning is a no-op on thin linux builds.
+func (s *Service) KeepRunning(_ func(error)) {}
+
 // StopGraceful always returns an error on thin linux builds.
 func (s *Service) StopGraceful() error {
 	return errors.New("embedded containerd is only available in the fat linux runtime")

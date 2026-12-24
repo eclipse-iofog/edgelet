@@ -14,7 +14,8 @@ edgelet runtime reap-orphans [flags]
 ### Options
 
 ```
-  -h, --help   help for reap-orphans
+      --force   Stop containers left without containerd, also when no drain was verified
+  -h, --help    help for reap-orphans
 ```
 
 ### Options inherited from parent commands

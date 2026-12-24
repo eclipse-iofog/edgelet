@@ -96,8 +96,8 @@ func TestStartEmbeddedContainerdWithRetryDeps_SucceedsAfterRetry(t *testing.T) {
 	if prepareCalls != 2 {
 		t.Fatalf("expected bootstrap prepare before each attempt, got %d", prepareCalls)
 	}
-	if artifactCleanupCalls != 1 {
-		t.Fatalf("expected artifact cleanup once between retries, got %d", artifactCleanupCalls)
+	if artifactCleanupCalls != 0 {
+		t.Fatalf("the first retry must keep running microservices, got %d cleanups", artifactCleanupCalls)
 	}
 }
 
@@ -141,7 +141,7 @@ func TestStartEmbeddedContainerdWithRetryDeps_FailsAfterMaxAttempts(t *testing.T
 	if prepareCalls != containerdBootstrapMaxAttempts {
 		t.Fatalf("expected prepare calls=%d, got %d", containerdBootstrapMaxAttempts, prepareCalls)
 	}
-	expectedArtifactCleanupCalls := containerdBootstrapMaxAttempts - 1
+	expectedArtifactCleanupCalls := 1 // before the last attempt only
 	if artifactCleanupCalls != expectedArtifactCleanupCalls {
 		t.Fatalf("expected artifact cleanup calls=%d, got %d", expectedArtifactCleanupCalls, artifactCleanupCalls)
 	}
@@ -156,7 +156,7 @@ func TestStartEmbeddedContainerdWithRetryDeps_SkipsArtifactCleanupWhenShimsRemai
 		ensureDependencies: func() error { return nil },
 		newService: func() containerdStarter {
 			attempt++
-			if attempt < 2 {
+			if attempt < 3 {
 				return &fakeContainerdService{startErr: errors.New("transient startup failure")}
 			}
 			return &fakeContainerdService{}

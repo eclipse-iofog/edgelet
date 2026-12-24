@@ -12,15 +12,15 @@ func TestContainerdWatchdogShouldEscalateUnhealthy(t *testing.T) {
 	processmanager.BeginQuiesceForDataPlaneDrain()
 	t.Cleanup(func() { processmanager.SetQuiesced(false) })
 
-	if containerdWatchdogShouldEscalateUnhealthy(3) {
+	if containerdWatchdogShouldEscalateUnhealthy(containerdWatchdogFailureThreshold) {
 		t.Fatal("expected no escalation while data-plane drain quiesce is active")
 	}
 
 	processmanager.SetQuiesced(false)
-	if !containerdWatchdogShouldEscalateUnhealthy(3) {
+	if !containerdWatchdogShouldEscalateUnhealthy(containerdWatchdogFailureThreshold) {
 		t.Fatal("expected escalation after failure threshold when not in data-plane drain")
 	}
-	if containerdWatchdogShouldEscalateUnhealthy(2) {
+	if containerdWatchdogShouldEscalateUnhealthy(containerdWatchdogFailureThreshold - 1) {
 		t.Fatal("expected no escalation below failure threshold")
 	}
 }
@@ -56,7 +56,7 @@ func TestContainerdWatchdogShouldSkipEscalation_HoldFile(t *testing.T) {
 	if !containerdWatchdogShouldSkipEscalation(false) {
 		t.Fatal("expected skip while the drain hold file exists")
 	}
-	if containerdWatchdogShouldEscalateUnhealthy(3) {
+	if containerdWatchdogShouldEscalateUnhealthy(containerdWatchdogFailureThreshold) {
 		t.Fatal("expected no escalation while the drain hold file exists")
 	}
 }

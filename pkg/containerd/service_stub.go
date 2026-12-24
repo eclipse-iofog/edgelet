@@ -29,6 +29,9 @@ func (s *Service) Stop() {}
 // SetUnexpectedExitHandler is a no-op on non-Linux platforms.
 func (s *Service) SetUnexpectedExitHandler(_ func(error)) {}
 
+// KeepRunning is a no-op on non-Linux platforms.
+func (s *Service) KeepRunning(_ func(error)) {}
+
 // StopGraceful always returns an error on non-Linux platforms.
 func (s *Service) StopGraceful() error {
 	return errors.New("embedded containerd is only supported on Linux")
