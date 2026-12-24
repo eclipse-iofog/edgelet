@@ -112,15 +112,37 @@ func SyncDirIn(root *os.Root, name string) error {
 	if runtime.GOOS == windowsOS {
 		return nil
 	}
-	d, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	d, err := openDirIn(root, name)
 	if err != nil {
 		return err
 	}
+	return syncAndCloseDir(d)
+}
+
+// ReadDirIn returns up to limit entries of the directory name in root.
+func ReadDirIn(root *os.Root, name string, limit int) ([]fs.DirEntry, error) {
+	d, err := openDirIn(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = d.Close() }()
+	entries, err := d.ReadDir(limit)
+	if errors.Is(err, io.EOF) {
+		err = nil // an empty directory
+	}
+	return entries, err
+}
+
+func openDirIn(root *os.Root, name string) (*os.File, error) {
+	d, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
 	if info, err := d.Stat(); err != nil || !info.IsDir() {
 		_ = d.Close()
-		return errors.Join(err, fmt.Errorf("%s is not a directory", name))
+		return nil, errors.Join(err, fmt.Errorf("%s is not a directory", name))
 	}
-	return syncAndCloseDir(d)
+	return d, nil
 }
 
 func openRegularIn(root *os.Root, name string, flag int, mode os.FileMode) (*os.File, error) {

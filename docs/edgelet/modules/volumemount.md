@@ -58,7 +58,7 @@ Atomic update pattern uses `..data` symlink (see `dataSymlink` constant).
 `GetInstance()` on first use:
 
 1. `MkdirAll` volumes base
-2. `loadFromStore()`: hydrate from SQLite
+2. `loadFromStore()`: hydrate from SQLite, restore damaged files, and bring microservice copies that missed a change to the current version. Copies that are current are not touched
 3. `rebuildTypeCache()`
 
 Not a Supervisor `Module` with explicit Start: initialized lazily when first referenced.
@@ -68,6 +68,7 @@ Not a Supervisor `Module` with explicit Start: initialized lazily when first ref
 `ProcessVolumeMountChanges(records)`:
 
 - Upsert new/changed volume mounts from Controller
+- Bring the copies of all microservices to the new version. The copies are found on disk, so microservices that started before Edgelet are included
 - Remove deleted mounts
 - Update StatusReporter active mount count
 
