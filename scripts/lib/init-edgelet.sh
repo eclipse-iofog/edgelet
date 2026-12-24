@@ -125,10 +125,7 @@ install_init_unit() {
             install_file 755 "${_root}/openrc/edgelet.init" /etc/init.d/edgelet
             apply_openrc_engine_deps "${_eng}" /etc/init.d/edgelet
             chmod 755 /etc/init.d/edgelet
-            if [ -f "${_root}/openrc/edgelet-cgroup-prep.init" ]; then
-                install_file 755 "${_root}/openrc/edgelet-cgroup-prep.init" /etc/init.d/edgelet-cgroup-prep
-                rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
-            fi
+            retire_cgroup_prep
             rc-update add edgelet default 2>/dev/null || true
             rc-service edgelet restart 2>/dev/null || rc-service edgelet start
             info "OpenRC service edgelet installed (engine=${_eng})."

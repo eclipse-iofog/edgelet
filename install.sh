@@ -225,9 +225,10 @@ daemon_pids() {
 # engine, and the shims that hold the containers. A container can outlive its shim.
 microservice_pids() {
     for _proc in /proc/[0-9]*; do
-        case "$(command_line "${_proc#/proc/}")" in
-            *containerd-shim*/run/edgelet/containerd.sock*) echo "${_proc#/proc/}" ;;
-        esac
+        _line=$(command_line "${_proc#/proc/}")
+        # Only the program itself, not a command that names it.
+        case "${_line%% *}" in containerd-shim-* | */containerd-shim-*) ;; *) continue ;; esac
+        case "$_line" in *\ /run/edgelet/containerd.sock\ *) echo "${_proc#/proc/}" ;; esac
     done
     # The root file system of such a container is a snapshot of the engine.
     grep -ls '^[^ ]* [^ ]* [^ ]* [^ ]* / .*dir=/var/lib/edgelet-containerd/root/' /proc/[0-9]*/mountinfo 2>/dev/null \
@@ -447,6 +448,8 @@ error_log="/var/log/edgelet/daemon.log"
 shutdown="/usr/libexec/edgelet/edgelet-shutdown"
 
 depend() {
+    # Alpine does not mount the cgroup filesystem by itself.
+    want cgroups
     after net
     after firewall
 %%EDGELET_ENGINE_NEED%%
@@ -478,62 +481,6 @@ stop() {
 }
 EDGELET_OPENRC_EDGELET_INIT_EOF
     chmod 755 "/etc/init.d/edgelet"
-}
-write_openrc_edgelet_cgroup_prep_init() {
-    cat > "/etc/init.d/edgelet-cgroup-prep" << 'EDGELET_OPENRC_EDGELET_CGROUP_PREP_INIT_EOF'
-#!/sbin/openrc-run
-
-# Early cgroup v2 delegation for LXC/VM machine roots (OrbStack Alpine, etc.).
-# Moby/dind-style reparent before enabling subtree_control on root and /.lxc.
-name="edgelet-cgroup-prep"
-description="Edgelet cgroup delegation prep (machine root)"
-
-depend() {
-    before edgelet
-}
-
-cgroup_delegate_controllers() {
-    _dir="$1"
-    _ctrl="${_dir}/cgroup.controllers"
-    _sub="${_dir}/cgroup.subtree_control"
-    [ -f "${_ctrl}" ] || return 0
-    for _c in cpu memory pids; do
-        grep -qw "${_c}" "${_ctrl}" 2>/dev/null || continue
-        grep -qw "${_c}" "${_sub}" 2>/dev/null && continue
-        echo "+${_c}" >> "${_sub}" 2>/dev/null || true
-    done
-}
-
-cgroup_reparent_procs() {
-    _from="$1"
-    _to="$2"
-    [ -f "${_from}/cgroup.procs" ] || return 0
-    [ -s "${_from}/cgroup.procs" ] || return 0
-    mkdir -p "${_to}"
-    xargs -rn1 < "${_from}/cgroup.procs" > "${_to}/cgroup.procs" 2>/dev/null || true
-}
-
-start() {
-    # No-op on bare-metal / systemd VM layouts without LXC machine cgroup.
-    [ -d /sys/fs/cgroup/.lxc ] || return 0
-
-    ebegin "Preparing cgroup delegation for machine root"
-    _cg="/sys/fs/cgroup"
-
-    cgroup_reparent_procs "${_cg}" "${_cg}/init"
-    cgroup_delegate_controllers "${_cg}"
-
-    cgroup_reparent_procs "${_cg}/.lxc" "${_cg}/.lxc/init"
-    cgroup_delegate_controllers "${_cg}/.lxc"
-
-    eend 0
-}
-
-stop() {
-    return 0
-}
-EDGELET_OPENRC_EDGELET_CGROUP_PREP_INIT_EOF
-    chmod 755 "/etc/init.d/edgelet-cgroup-prep"
 }
 write_procd_edgelet() {
     cat > "/etc/init.d/edgelet" << 'EDGELET_PROCD_EDGELET_EOF'
@@ -1047,6 +994,13 @@ binary_embed_hash() {
         | head -1
 }
 
+# retire_cgroup_prep removes the boot service of earlier versions. Edgelet
+# prepares the cgroups of such hosts itself at each start.
+retire_cgroup_prep() {
+    rc-update del edgelet-cgroup-prep sysinit >/dev/null 2>&1 || true
+    rm -f /etc/init.d/edgelet-cgroup-prep
+}
+
 previous_service_dir() { echo "${SHARE_DIR}/previous-service"; }
 
 # keep_two_service_files saves the two service files that an older installer left.
@@ -1120,6 +1074,10 @@ start_edgelet_services() {
             if [ "$2" = edgelet ] && has_containerd_service openrc; then
                 rc-update add edgelet-containerd default 2>/dev/null || true
                 rc-service edgelet-containerd start
+            fi
+            # A rollback puts it back for a version that had it.
+            if [ -f /etc/init.d/edgelet-cgroup-prep ]; then
+                rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
             fi
             rc-update add edgelet default 2>/dev/null || true
             rc-service edgelet start
@@ -1237,15 +1195,10 @@ install_init_unit() {
         openrc)
             if [ -n "${_root}" ]; then
                 install_file 755 "${_root}/openrc/edgelet.init" /etc/init.d/edgelet
-                if [ -f "${_root}/openrc/edgelet-cgroup-prep.init" ]; then
-                    install_file 755 "${_root}/openrc/edgelet-cgroup-prep.init" /etc/init.d/edgelet-cgroup-prep
-                    rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
-                fi
             else
                 write_openrc_edgelet_init
-                write_openrc_edgelet_cgroup_prep_init
-                rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
             fi
+            retire_cgroup_prep
             apply_openrc_engine_deps "${_eng}" /etc/init.d/edgelet
             chmod 755 /etc/init.d/edgelet
             rc-update add edgelet default 2>/dev/null || true
@@ -1545,9 +1498,10 @@ daemon_pids() {
 # engine, and the shims that hold the containers. A container can outlive its shim.
 microservice_pids() {
     for _proc in /proc/[0-9]*; do
-        case "$(command_line "${_proc#/proc/}")" in
-            *containerd-shim*/run/edgelet/containerd.sock*) echo "${_proc#/proc/}" ;;
-        esac
+        _line=$(command_line "${_proc#/proc/}")
+        # Only the program itself, not a command that names it.
+        case "${_line%% *}" in containerd-shim-* | */containerd-shim-*) ;; *) continue ;; esac
+        case "$_line" in *\ /run/edgelet/containerd.sock\ *) echo "${_proc#/proc/}" ;; esac
     done
     # The root file system of such a container is a snapshot of the engine.
     grep -ls '^[^ ]* [^ ]* [^ ]* [^ ]* / .*dir=/var/lib/edgelet-containerd/root/' /proc/[0-9]*/mountinfo 2>/dev/null \
@@ -1834,11 +1788,30 @@ drain_microservices() {
         || info "Some microservices did not stop in time."
 }
 
+# kill_microservices gives the processes 10 s after SIGTERM, as Edgelet does.
+kill_microservices() {
+    # shellcheck disable=SC2046 # one argument per process
+    kill -TERM $(microservice_pids) 2>/dev/null || true
+    _waited=0
+    while [ -n "$(microservice_pids)" ] && [ "$_waited" -lt 10 ]; do
+        sleep 1
+        _waited=$((_waited + 1))
+    done
+    # shellcheck disable=SC2046
+    kill -KILL $(microservice_pids) 2>/dev/null || true
+    sleep 1
+}
+
 # stop_left_microservices is for microservices that no drain could stop.
 stop_left_microservices() {
     [ -n "$(microservice_pids)" ] || return 0
     info "Stopping microservices without containerd. Their network stays until a reboot."
-    "$BINARY_PATH" --quiet runtime reap-orphans --force || true
+    # Up to v1.1.5, this command has no --force. While containerd runs, the
+    # microservices are in use and stay.
+    if ! "$BINARY_PATH" --quiet runtime reap-orphans --force \
+        && ! pgrep -f '[e]dgelet runtime-bootstrap|[-]-edgelet-containerd-child' >/dev/null 2>&1; then
+        kill_microservices
+    fi
     if [ -n "$(microservice_pids)" ]; then
         echo "ERROR: microservices are still running, so the data was not deleted. Reboot, then run this script again." >&2
         exit 1
@@ -2193,9 +2166,10 @@ daemon_pids() {
 # engine, and the shims that hold the containers. A container can outlive its shim.
 microservice_pids() {
     for _proc in /proc/[0-9]*; do
-        case "$(command_line "${_proc#/proc/}")" in
-            *containerd-shim*/run/edgelet/containerd.sock*) echo "${_proc#/proc/}" ;;
-        esac
+        _line=$(command_line "${_proc#/proc/}")
+        # Only the program itself, not a command that names it.
+        case "${_line%% *}" in containerd-shim-* | */containerd-shim-*) ;; *) continue ;; esac
+        case "$_line" in *\ /run/edgelet/containerd.sock\ *) echo "${_proc#/proc/}" ;; esac
     done
     # The root file system of such a container is a snapshot of the engine.
     grep -ls '^[^ ]* [^ ]* [^ ]* [^ ]* / .*dir=/var/lib/edgelet-containerd/root/' /proc/[0-9]*/mountinfo 2>/dev/null \
@@ -2415,6 +2389,8 @@ error_log="/var/log/edgelet/daemon.log"
 shutdown="/usr/libexec/edgelet/edgelet-shutdown"
 
 depend() {
+    # Alpine does not mount the cgroup filesystem by itself.
+    want cgroups
     after net
     after firewall
 %%EDGELET_ENGINE_NEED%%
@@ -2446,62 +2422,6 @@ stop() {
 }
 EDGELET_OPENRC_EDGELET_INIT_EOF
     chmod 755 "/etc/init.d/edgelet"
-}
-write_openrc_edgelet_cgroup_prep_init() {
-    cat > "/etc/init.d/edgelet-cgroup-prep" << 'EDGELET_OPENRC_EDGELET_CGROUP_PREP_INIT_EOF'
-#!/sbin/openrc-run
-
-# Early cgroup v2 delegation for LXC/VM machine roots (OrbStack Alpine, etc.).
-# Moby/dind-style reparent before enabling subtree_control on root and /.lxc.
-name="edgelet-cgroup-prep"
-description="Edgelet cgroup delegation prep (machine root)"
-
-depend() {
-    before edgelet
-}
-
-cgroup_delegate_controllers() {
-    _dir="$1"
-    _ctrl="${_dir}/cgroup.controllers"
-    _sub="${_dir}/cgroup.subtree_control"
-    [ -f "${_ctrl}" ] || return 0
-    for _c in cpu memory pids; do
-        grep -qw "${_c}" "${_ctrl}" 2>/dev/null || continue
-        grep -qw "${_c}" "${_sub}" 2>/dev/null && continue
-        echo "+${_c}" >> "${_sub}" 2>/dev/null || true
-    done
-}
-
-cgroup_reparent_procs() {
-    _from="$1"
-    _to="$2"
-    [ -f "${_from}/cgroup.procs" ] || return 0
-    [ -s "${_from}/cgroup.procs" ] || return 0
-    mkdir -p "${_to}"
-    xargs -rn1 < "${_from}/cgroup.procs" > "${_to}/cgroup.procs" 2>/dev/null || true
-}
-
-start() {
-    # No-op on bare-metal / systemd VM layouts without LXC machine cgroup.
-    [ -d /sys/fs/cgroup/.lxc ] || return 0
-
-    ebegin "Preparing cgroup delegation for machine root"
-    _cg="/sys/fs/cgroup"
-
-    cgroup_reparent_procs "${_cg}" "${_cg}/init"
-    cgroup_delegate_controllers "${_cg}"
-
-    cgroup_reparent_procs "${_cg}/.lxc" "${_cg}/.lxc/init"
-    cgroup_delegate_controllers "${_cg}/.lxc"
-
-    eend 0
-}
-
-stop() {
-    return 0
-}
-EDGELET_OPENRC_EDGELET_CGROUP_PREP_INIT_EOF
-    chmod 755 "/etc/init.d/edgelet-cgroup-prep"
 }
 write_procd_edgelet() {
     cat > "/etc/init.d/edgelet" << 'EDGELET_PROCD_EDGELET_EOF'
@@ -3015,6 +2935,13 @@ binary_embed_hash() {
         | head -1
 }
 
+# retire_cgroup_prep removes the boot service of earlier versions. Edgelet
+# prepares the cgroups of such hosts itself at each start.
+retire_cgroup_prep() {
+    rc-update del edgelet-cgroup-prep sysinit >/dev/null 2>&1 || true
+    rm -f /etc/init.d/edgelet-cgroup-prep
+}
+
 previous_service_dir() { echo "${SHARE_DIR}/previous-service"; }
 
 # keep_two_service_files saves the two service files that an older installer left.
@@ -3088,6 +3015,10 @@ start_edgelet_services() {
             if [ "$2" = edgelet ] && has_containerd_service openrc; then
                 rc-update add edgelet-containerd default 2>/dev/null || true
                 rc-service edgelet-containerd start
+            fi
+            # A rollback puts it back for a version that had it.
+            if [ -f /etc/init.d/edgelet-cgroup-prep ]; then
+                rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
             fi
             rc-update add edgelet default 2>/dev/null || true
             rc-service edgelet start
@@ -3205,15 +3136,10 @@ install_init_unit() {
         openrc)
             if [ -n "${_root}" ]; then
                 install_file 755 "${_root}/openrc/edgelet.init" /etc/init.d/edgelet
-                if [ -f "${_root}/openrc/edgelet-cgroup-prep.init" ]; then
-                    install_file 755 "${_root}/openrc/edgelet-cgroup-prep.init" /etc/init.d/edgelet-cgroup-prep
-                    rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
-                fi
             else
                 write_openrc_edgelet_init
-                write_openrc_edgelet_cgroup_prep_init
-                rc-update add edgelet-cgroup-prep sysinit 2>/dev/null || true
             fi
+            retire_cgroup_prep
             apply_openrc_engine_deps "${_eng}" /etc/init.d/edgelet
             chmod 755 /etc/init.d/edgelet
             rc-update add edgelet default 2>/dev/null || true
@@ -3513,9 +3439,10 @@ daemon_pids() {
 # engine, and the shims that hold the containers. A container can outlive its shim.
 microservice_pids() {
     for _proc in /proc/[0-9]*; do
-        case "$(command_line "${_proc#/proc/}")" in
-            *containerd-shim*/run/edgelet/containerd.sock*) echo "${_proc#/proc/}" ;;
-        esac
+        _line=$(command_line "${_proc#/proc/}")
+        # Only the program itself, not a command that names it.
+        case "${_line%% *}" in containerd-shim-* | */containerd-shim-*) ;; *) continue ;; esac
+        case "$_line" in *\ /run/edgelet/containerd.sock\ *) echo "${_proc#/proc/}" ;; esac
     done
     # The root file system of such a container is a snapshot of the engine.
     grep -ls '^[^ ]* [^ ]* [^ ]* [^ ]* / .*dir=/var/lib/edgelet-containerd/root/' /proc/[0-9]*/mountinfo 2>/dev/null \
@@ -3802,11 +3729,30 @@ drain_microservices() {
         || info "Some microservices did not stop in time."
 }
 
+# kill_microservices gives the processes 10 s after SIGTERM, as Edgelet does.
+kill_microservices() {
+    # shellcheck disable=SC2046 # one argument per process
+    kill -TERM $(microservice_pids) 2>/dev/null || true
+    _waited=0
+    while [ -n "$(microservice_pids)" ] && [ "$_waited" -lt 10 ]; do
+        sleep 1
+        _waited=$((_waited + 1))
+    done
+    # shellcheck disable=SC2046
+    kill -KILL $(microservice_pids) 2>/dev/null || true
+    sleep 1
+}
+
 # stop_left_microservices is for microservices that no drain could stop.
 stop_left_microservices() {
     [ -n "$(microservice_pids)" ] || return 0
     info "Stopping microservices without containerd. Their network stays until a reboot."
-    "$BINARY_PATH" --quiet runtime reap-orphans --force || true
+    # Up to v1.1.5, this command has no --force. While containerd runs, the
+    # microservices are in use and stay.
+    if ! "$BINARY_PATH" --quiet runtime reap-orphans --force \
+        && ! pgrep -f '[e]dgelet runtime-bootstrap|[-]-edgelet-containerd-child' >/dev/null 2>&1; then
+        kill_microservices
+    fi
     if [ -n "$(microservice_pids)" ]; then
         echo "ERROR: microservices are still running, so the data was not deleted. Reboot, then run this script again." >&2
         exit 1
