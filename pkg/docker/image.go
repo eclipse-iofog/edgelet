@@ -3,6 +3,7 @@ package docker
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -32,14 +33,17 @@ func parsePullPlatform(platform string) (ocispec.Platform, error) {
 	}
 }
 
-// PullImage pulls an image from a registry with authentication
-func (c *Client) PullImage(imageName, _ string, platform string, registry *models.Registry, progressCallback func(float32)) error {
+// PullImage pulls an image from a registry with authentication. A nil ctx uses
+// the context of the client.
+func (c *Client) PullImage(ctx context.Context, imageName, _ string, platform string, registry *models.Registry, progressCallback func(float32)) error {
 	cli := c.GetClient()
 	if cli == nil {
 		return errors.New("docker client not initialized")
 	}
 
-	ctx := c.GetContext()
+	if ctx == nil {
+		ctx = c.GetContext()
+	}
 	c.logger.Infof("Pull image name \"%s\"", imageName)
 
 	pullRef := strings.TrimSpace(imageName)
@@ -89,6 +93,9 @@ func (c *Client) PullImage(imageName, _ string, platform string, registry *model
 		}
 	} else {
 		_, _ = io.Copy(io.Discard, pullResp)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("failed to pull image: %w", err)
 	}
 
 	c.logger.Infof("Successfully pulled image \"%s\"", imageName)

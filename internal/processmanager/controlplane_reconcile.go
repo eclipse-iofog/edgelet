@@ -179,6 +179,9 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 		item.FailureCount = 0
 	case "created":
 		if err := pm.startLocalMicroservice(item.ControllerUUID); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return
+			}
 			if errors.Is(err, errVolumeInUse) {
 				pm.noteControlPlaneVolumeHold(item)
 				return
@@ -217,6 +220,9 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 			}
 		}
 		if err := pm.startLocalMicroservice(item.ControllerUUID); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return
+			}
 			if errors.Is(err, errVolumeInUse) {
 				pm.noteControlPlaneVolumeHold(item)
 				return
@@ -314,6 +320,9 @@ func controlPlaneLaunchInFlight(item *models.ControlPlaneDeployment, now int64) 
 	startedAt := item.LastStartAttemptAt
 	if startedAt <= 0 {
 		startedAt = item.LastTransitionAt
+	}
+	if launchFromEarlierRun(startedAt) {
+		return false
 	}
 	if startedAt > 0 && now-startedAt > int64(localLaunchInFlightStaleTimeout.Seconds()) {
 		return false
@@ -451,6 +460,10 @@ func (pm *ProcessManager) recreateControlPlaneDeploymentWithProgress(item *model
 		return errVolumeInUse
 	}
 	if err := pm.ensureControllerImage(ms, registry, pullImage); err != nil {
+		if errors.Is(err, engine.ErrReconcilePaused) {
+			pauseControlPlaneLaunch(item, now)
+			return err
+		}
 		if isImagePullMiss(err) {
 			pm.noteControlPlaneImagePullMiss(item, controlPlaneDesiredImage(item), err, true)
 			item.LastTransitionAt = now
@@ -464,6 +477,9 @@ func (pm *ProcessManager) recreateControlPlaneDeploymentWithProgress(item *model
 	containerID, err := pm.LaunchLocalMicroserviceWithProgress(ms, registry, network.GetInstance().GetCurrentIPAddress(), progress)
 	if err != nil {
 		if errors.Is(err, engine.ErrReconcilePaused) {
+			// The old container is gone. A record left at "starting" would hold
+			// the next launch back for 30 minutes.
+			pauseControlPlaneLaunch(item, now)
 			return err
 		}
 		if errors.Is(err, errVolumeInUse) {

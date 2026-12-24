@@ -136,6 +136,7 @@ func (pm *ProcessManager) Start(eng engine.ContainerEngine, microserviceManager 
 
 	pm.ctx, pm.cancel = context.WithCancel(context.Background())
 	pm.taskQueue = NewTaskQueue(100)
+	processManagerStartedAt.Store(time.Now().Unix())
 	if pm.runtimeEvents == nil {
 		pm.runtimeEvents = make(chan runtimeEventSignal, 32)
 	}
@@ -148,6 +149,15 @@ func (pm *ProcessManager) Start(eng engine.ContainerEngine, microserviceManager 
 
 	pm.logger.Info("Process Manager started")
 	return nil
+}
+
+// PrepareStop holds reconcile and ends image pulls. Call it before the API
+// server stops: a request that waits for a pull would hold the server open.
+func (pm *ProcessManager) PrepareStop() {
+	SetQuiesced(true)
+	if pm.cancel != nil {
+		pm.cancel()
+	}
 }
 
 // Stop stops the ProcessManager
@@ -956,6 +966,9 @@ func (pm *ProcessManager) reconcileLocalDesiredRunning(item *models.LocalDeploye
 		item.FailureCount = 0
 	case "created":
 		if err := pm.startLocalMicroservice(item.LocalUUID); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return
+			}
 			if errors.Is(err, errVolumeInUse) {
 				pm.noteLocalVolumeHold(item)
 				return
@@ -995,6 +1008,9 @@ func (pm *ProcessManager) reconcileLocalDesiredRunning(item *models.LocalDeploye
 			}
 		}
 		if err := pm.startLocalMicroservice(item.LocalUUID); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return
+			}
 			if errors.Is(err, errVolumeInUse) {
 				pm.noteLocalVolumeHold(item)
 				return
@@ -1442,6 +1458,10 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		// IsUpdating is set before enqueueing and cleared when the task finishes,
 		// ensuring we never flood the queue with duplicate tasks.
 		if ms.GetIsUpdating() {
+			continue
+		}
+		if holdReconcile() {
+			pm.addReconcileDirty(ms.MicroserviceUUID)
 			continue
 		}
 		if pm.isControlPlaneManagedMicroservice(ms) {
@@ -2266,6 +2286,7 @@ func (pm *ProcessManager) recreateLocalDeployment(item *models.LocalDeployedMicr
 	newID, err := pm.containerManager.RecreateContainer(pm.reconcileOperationContext(item.LocalUUID), ms, RecreateOptions{PullImage: pullImage})
 	if err != nil {
 		if errors.Is(err, engine.ErrReconcilePaused) {
+			pauseLocalLaunch(item, now)
 			return err
 		}
 		if errors.Is(err, errVolumeInUse) {
@@ -2448,7 +2469,7 @@ func (pm *ProcessManager) PullImage(imageRef string, registry *models.Registry, 
 	if pm.engine == nil {
 		return errors.New("process manager engine is not initialized")
 	}
-	return pm.engine.PullImage(imageRef, registry, &engine.PullImageOptions{Platform: platform})
+	return pullImageUntilStop(pm.ctx, pm.engine, imageRef, registry, &engine.PullImageOptions{Platform: platform})
 }
 
 // PullImageWithProgress pulls an image and reports progress percent when available.
@@ -2459,7 +2480,7 @@ func (pm *ProcessManager) PullImageWithProgress(imageRef string, registry *model
 	if pm.engine == nil {
 		return errors.New("process manager engine is not initialized")
 	}
-	return pm.engine.PullImage(imageRef, registry, &engine.PullImageOptions{
+	return pullImageUntilStop(pm.ctx, pm.engine, imageRef, registry, &engine.PullImageOptions{
 		Platform:         platform,
 		ProgressCallback: onProgress,
 	})
@@ -2569,7 +2590,10 @@ func (pm *ProcessManager) launchLocalMicroserviceWithProgressLocked(ms *models.M
 		var pullErr error
 		opts := &engine.PullImageOptions{Platform: msPlatform(ms)}
 		if !fromCache {
-			if err := pm.engine.PullImage(pullRef, registry, opts); err != nil {
+			if err := pullImageUntilStop(pm.ctx, pm.engine, pullRef, registry, opts); err != nil {
+				if errors.Is(err, engine.ErrReconcilePaused) {
+					return "", err
+				}
 				pullErr = err
 				pm.logger.Warnf("local pull failed for %s, continuing with cache: %v", pullRef, err)
 			} else {

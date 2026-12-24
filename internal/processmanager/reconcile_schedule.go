@@ -474,6 +474,11 @@ func (pm *ProcessManager) reconcileWorkload(uuid string, stats *reconcileCycleSt
 	if pm == nil || uuid == "" {
 		return
 	}
+	// A stop can begin in the middle of a pass over many workloads.
+	if holdReconcile() {
+		pm.addReconcileDirty(uuid)
+		return
+	}
 	if cpUUID, _, _ := pm.lookupControlPlane(); cpUUID != "" && uuid == cpUUID {
 		pm.reconcileControlPlane()
 		return
@@ -594,7 +599,9 @@ func (pm *ProcessManager) deliverRuntimeEvent(ev runtimeEventSignal) {
 	if pm == nil || strings.TrimSpace(ev.uuid) == "" {
 		return
 	}
-	if IsQuiesced() {
+	// The data plane stops the microservices itself. Their exit events arrive
+	// before the next tick would see the hold.
+	if holdReconcile() {
 		pm.addReconcileDirty(ev.uuid)
 		return
 	}
