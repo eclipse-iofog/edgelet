@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# Edgelet control plane (OpenWrt procd)
+# Edgelet (OpenWrt procd)
 
 START=99
 STOP=10
@@ -19,4 +19,11 @@ start_service() {
 
 stop_service() {
     /usr/libexec/edgelet/edgelet-shutdown
+}
+
+# procd calls this instead of stop when the host goes down.
+shutdown() {
+    EDGELET_HOST_SHUTDOWN=1
+    export EDGELET_HOST_SHUTDOWN
+    stop
 }

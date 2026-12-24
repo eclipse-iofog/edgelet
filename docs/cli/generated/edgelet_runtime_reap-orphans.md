@@ -5,7 +5,7 @@ Reap orphaned edgelet data-plane shims and containerd children
 ### Synopsis
 
 Last-resort cleanup for edgelet-scoped containerd-shim and --edgelet-containerd-child
-processes bound to /run/edgelet/containerd.sock. Used by edgelet-containerd stop hooks and operators during recovery.
+processes bound to /run/edgelet/containerd.sock. Used by install.sh and by operators during recovery.
 
 ```
 edgelet runtime reap-orphans [flags]

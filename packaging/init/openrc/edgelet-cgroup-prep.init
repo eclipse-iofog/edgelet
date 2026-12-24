@@ -6,7 +6,7 @@ name="edgelet-cgroup-prep"
 description="Edgelet cgroup delegation prep (machine root)"
 
 depend() {
-    before edgelet-containerd edgelet
+    before edgelet
 }
 
 cgroup_delegate_controllers() {

@@ -13,8 +13,8 @@ func TestDefaultShutdownPolicy(t *testing.T) {
 	if got := DefaultShutdownPolicy(constants.EnginePodman); got != ShutdownPolicyLeaveRunning {
 		t.Fatalf("podman default: got %q want %q", got, ShutdownPolicyLeaveRunning)
 	}
-	if got := DefaultShutdownPolicy(constants.EngineEdgelet); got != ShutdownPolicyDrainAll {
-		t.Fatalf("edgelet default: got %q want %q", got, ShutdownPolicyDrainAll)
+	if got := DefaultShutdownPolicy(constants.EngineEdgelet); got != ShutdownPolicyLeaveRunning {
+		t.Fatalf("edgelet default: got %q want %q", got, ShutdownPolicyLeaveRunning)
 	}
 }
 
@@ -35,13 +35,13 @@ func TestLeaveRunningOnControlStop(t *testing.T) {
 
 	cfg.ContainerEngine = constants.EngineEdgelet
 	cfg.ShutdownPolicy = ""
-	if cfg.LeaveRunningOnControlStop() {
-		t.Fatal("expected edgelet implicit drain-all")
+	if !cfg.LeaveRunningOnControlStop() {
+		t.Fatal("expected edgelet implicit leave-running")
 	}
 
-	cfg.ShutdownPolicy = ShutdownPolicyLeaveRunning
-	if !cfg.LeaveRunningOnControlStop() {
-		t.Fatal("expected explicit leave-running")
+	cfg.ShutdownPolicy = ShutdownPolicyDrainAll
+	if cfg.LeaveRunningOnControlStop() {
+		t.Fatal("expected explicit drain-all")
 	}
 }
 

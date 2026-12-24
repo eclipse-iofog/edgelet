@@ -20,7 +20,7 @@ func newRuntimeCommand() *cobra.Command {
 		Short: "Embedded runtime data-plane operations",
 		Long: strings.TrimSpace(`Operations for the embedded containerd data plane.
 
-Used by edgelet-containerd.service stop hooks and operators during maintenance.`),
+Used by install.sh and by operators during maintenance.`),
 	}
 
 	drainCmd := &cobra.Command{
@@ -45,7 +45,7 @@ exit 1 on timeout or verify failure.`),
 		Use:   "reap-orphans",
 		Short: "Reap orphaned edgelet data-plane shims and containerd children",
 		Long: strings.TrimSpace(`Last-resort cleanup for edgelet-scoped containerd-shim and --edgelet-containerd-child
-processes bound to /run/edgelet/containerd.sock. Used by edgelet-containerd stop hooks and operators during recovery.`),
+processes bound to /run/edgelet/containerd.sock. Used by install.sh and by operators during recovery.`),
 		Args: cobra.NoArgs,
 		RunE: runRuntimeReapOrphans,
 	}

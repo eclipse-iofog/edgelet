@@ -70,23 +70,13 @@ Set via config or environment (`LOG_LEVEL=info`).
 
 ## Log files (rotated)
 
-When `logDirectory` is configured (default `/var/log/edgelet/`), control plane and data plane write separate file series in the same directory:
+When `logDirectory` is configured (default `/var/log/edgelet/`), the daemon writes rotated files there. The active file is `edgelet.0.log`. `logFileCount` and `logLimit` set the number and the total size of the files.
 
-| systemd unit | Basename | Active file |
-|--------------|----------|-------------|
-| `edgelet.service` | `edgelet` | `edgelet.0.log` |
-| `edgelet-containerd.service` | `edgelet-containerd` | `edgelet-containerd.0.log` |
+`logLevel`, `logLimit` and `logFileCount` apply on a config reload (SIGHUP or `edgelet system reload`) without rotating the active log file. A change of `logDirectory` needs a restart of the service.
 
-Each series rotates independently using `logFileCount` and a share of `logLimit` (combined daemon budget):
+On a node that still has the `edgelet-containerd` service, that service writes its own series, `edgelet-containerd.0.log`. It then gets 40% of `logLimit`, and the daemon 60%.
 
-| Mode | `edgelet` share | `edgelet-containerd` share |
-|------|-----------------|----------------------------|
-| Runtime split (`EDGELET_RUNTIME_SPLIT=1`, embedded engine) | 60% | 40% |
-| Monolithic embedded, docker, podman, desktop | 100% | (unit not used) |
-
-Hot reload: `logLevel`, `logLimit`, and `logFileCount` apply on config reload without rotating the active log file. Control plane reloads via SIGHUP / `edgelet system reload`; data plane reloads via `systemctl kill -s HUP edgelet-containerd`. Changing `logDirectory` still requires a process restart.
-
-Microservice logs under `logDirectory/containers/` use separate per-UUID series (not included in the daemon 60/40 split).
+Microservice logs under `logDirectory/containers/` use separate per-UUID series (not included in `logLimit` of the daemon).
 
 ## journald
 
@@ -94,7 +84,6 @@ On systemd hosts:
 
 ```bash
 sudo journalctl -u edgelet -f
-sudo journalctl -u edgelet-containerd -f
 sudo journalctl -u edgelet --since "30 min ago" | jq -r 'select(.event!=null) | .event'
 ```
 

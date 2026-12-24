@@ -172,7 +172,7 @@ Columns:
 
 | YAML key | CLI / API | Ctrl pull | Ctrl push | Default | Description |
 |----------|-----------|-----------|-----------|---------|-------------|
-| `shutdownPolicy` | None | No | No | `leave-running` for docker/podman; engine-specific default for `edgelet` | `leave-running` or `drain-all`. Control stop vs workload containers. [Edgelet workload continuity](workload-continuity.md). YAML only. |
+| `shutdownPolicy` | None | No | No | `leave-running` | `leave-running` or `drain-all`: whether a stop of the service stops microservices. A host shutdown stops them in both cases with the embedded engine. [Edgelet workload continuity](workload-continuity.md). YAML only. |
 | `shutdownGracePeriodSeconds` | None | No | No | `90` | Grace for stop/drain paths (5–600). YAML only. |
 
 ## Derived intervals (not in config.yaml)

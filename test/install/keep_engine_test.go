@@ -26,7 +26,10 @@ detect_os() { echo linux; }
 detect_init() { echo none; }
 require_root() { :; }
 install_dirs() { mkdir -p "$CONFIG_DIR" "$BACKUP_DIR" "$CACHE_DIR" "$SHARE_DIR"; }
-replace_staged_edgelet_binary() { OTA_RESTART_DATA_PLANE=false; install_binary_file "$1" "$BINARY_PATH"; }
+stop_for_replace() { echo "stop engines: $2 to $3"; }
+save_service_files() { :; }
+keep_two_service_files() { :; }
+restore_service_files() { return 1; }
 install_init_unit() { echo "unit engine: $2"; }
 install_cli_completion() { :; }
 `
@@ -47,7 +50,7 @@ func newNode(t *testing.T, config, receiptEngine string) node {
 		t.Fatal("install.sh has no main section")
 	}
 	script = script[:at] + stubs + script[at:]
-	for _, path := range []string{"/etc/edgelet", "/var/backups/edgelet", "/usr/share/edgelet", "/usr/local/bin/edgelet"} {
+	for _, path := range []string{"/etc/edgelet", "/var/backups/edgelet", "/usr/share/edgelet", "/usr/local/bin/edgelet", "/var/lib/edgelet"} {
 		script = strings.ReplaceAll(script, path, n.dir+path)
 	}
 	n.write("install.sh", script)
@@ -144,6 +147,35 @@ func TestInstallKeepsContainerEngine(t *testing.T) {
 	}
 }
 
+// The stop must fit the engine that runs, not an old receipt.
+func TestStopUsesEngineInUse(t *testing.T) {
+	for _, args := range [][]string{{"--upgrade"}, nil} {
+		n := newNode(t, config("edgelet", edgeletURL), "docker")
+		out := n.run(append(args, "--container-engine=podman")...)
+		if !strings.Contains(out, "stop engines: edgelet to podman\n") {
+			t.Errorf("wrong engines:\n%s", out)
+		}
+	}
+}
+
+// An upgrade that is run again must not lose the way back.
+func TestRepeatedUpgradeKeepsRollbackPoint(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		n := newNode(t, config("edgelet", edgeletURL), "edgelet")
+		receipt := "installed_version=v1\ncontainer_engine=edgelet\nbinary_sha256=cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4\n" // "old"
+		n.write("var/backups/edgelet/install-receipt", receipt)
+		n.run("--upgrade")
+		if failed { // the first run ended after it replaced the binary
+			n.write("var/backups/edgelet/install-receipt", receipt)
+		}
+		n.run("--upgrade")
+		n.run("--rollback")
+		if got := n.read("usr/local/bin/edgelet"); got != "old" {
+			t.Errorf("failed first run %v: rollback installed %q", failed, got)
+		}
+	}
+}
+
 func TestInstallReadsActiveProfile(t *testing.T) {
 	for name, cfg := range map[string]string{
 		"long name":       "currentProfile: production\nprofiles:\n    default:\n        containerEngine: edgelet\n    production:\n        containerEngine: docker\n",
@@ -196,7 +228,6 @@ func TestRollbackRestoresContainerEngine(t *testing.T) {
 // With docker and podman, v1.1.5 and earlier start whatever data/current
 // points to. The script removes the link if it belongs to another version.
 func TestRuntimeOfOtherVersionIsDropped(t *testing.T) {
-	const replaceStub = "replace_staged_edgelet_binary() {"
 	for _, tt := range []struct {
 		name, engine, url, hash string
 		args                    []string
@@ -214,9 +245,7 @@ func TestRuntimeOfOtherVersionIsDropped(t *testing.T) {
 			n := newNode(t, config(tt.engine, tt.url), tt.engine)
 			n.expect(n.run("--upgrade"), tt.engine, tt.url)
 
-			// Use the real function, with a binary that names its runtime.
-			script := strings.Replace(n.read("install.sh"), "\n"+replaceStub, "\nstop_edgelet_service() { :; }\nunused_stub() {", 1)
-			n.write("install.sh", script)
+			// Use a binary that names its runtime.
 			binary := "#!/bin/sh\necho '  embed hash: " + tt.hash + "'\n"
 			n.write("var/backups/edgelet/cache/edgelet-v1-linux-"+runtime.GOARCH, binary)
 			n.write("new-binary", binary)

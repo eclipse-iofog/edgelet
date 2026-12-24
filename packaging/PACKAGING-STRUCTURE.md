@@ -98,8 +98,8 @@ Under `packaging/init/`:
 
 | Init | Template |
 |------|----------|
-| systemd | `systemd/edgelet.service`, `edgelet-containerd.service` (stub), `edgelet.service.d/{docker,podman}.conf` |
-| openrc | `openrc/edgelet.init`, `openrc/edgelet-containerd.init` (stub) |
+| systemd | `systemd/edgelet.service`, `edgelet.service.d/{docker,podman}.conf` |
+| openrc | `openrc/edgelet.init`, `openrc/edgelet-cgroup-prep.init` |
 | procd | `procd/edgelet` (OpenWrt `USE_PROCD=1`) |
 | sysvinit | `sysvinit/edgelet.init` |
 | upstart | `upstart/edgelet.conf` |
