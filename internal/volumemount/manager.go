@@ -150,7 +150,7 @@ func (vmm *VolumeMountManager) loadFromStore() {
 
 		// Restore files that are missing or differ from SQLite, and set current modes
 		vmm.rehydrateMainStructureFromRecord(&rec)
-		vmm.repairMicroserviceCopies(&rec)
+		vmm.refreshMicroserviceCopies(&rec)
 	}
 
 	logging.LogDebug(moduleName, fmt.Sprintf("Loaded %d volume mounts from SQLite", len(vmm.mountIndex)))
@@ -190,42 +190,63 @@ func (vmm *VolumeMountManager) rehydrateMainStructureFromRecord(rec *store.Volum
 	logging.LogDebug(moduleName, fmt.Sprintf("Rehydrated main structure for volume mount: %s", rec.Name))
 }
 
-// repairMicroserviceCopies rewrites damaged files in the per-microservice copies of
-// a volume mount. It looks at the directories on disk, because the list of
-// microservices in the record can be older than the last container start. A file with
-// other content is left alone: a container with a writable mount can have changed it,
-// and a running container can still use an earlier version.
-func (vmm *VolumeMountManager) repairMicroserviceCopies(rec *store.VolumeMountRecord) {
-	if len(rec.Data) == 0 || rec.Name == "" {
-		return
+// refreshMicroserviceCopies brings the per-microservice copies of a volume mount to the
+// current version, and restores damaged files in copies that have it already. A copy can
+// be older when a change did not reach it before Edgelet stopped. A file with other
+// content is left alone in a current copy: a container with a writable mount can have
+// changed it.
+func (vmm *VolumeMountManager) refreshMicroserviceCopies(rec *store.VolumeMountRecord) {
+	vmType := VolumeMountTypeSecret
+	if rec.Kind == "CONFIGMAP" {
+		vmType = VolumeMountTypeConfigMap
+	}
+	src, err := vmm.currentSource(rec.Name, vmType)
+	if err != nil {
+		return // the main directory could not be restored, so there is nothing to copy
+	}
+	for microserviceUUID, mountPath := range vmm.microserviceCopies(rec.Name, vmType) {
+		if current, err := os.Readlink(filepath.Join(mountPath, dataSymlink)); err != nil || current != filepath.Base(src) {
+			if err := vmm.syncMountDir(mountPath, src, nil); err != nil {
+				logging.LogWarn(moduleName, fmt.Sprintf("Error updating volume mount %s for microservice %s: %v", rec.Name, microserviceUUID, err))
+			}
+			continue
+		}
+		repaired, err := repairMountDir(mountPath, rec.Data, bindMountDirMode, bindMountFileMode, contentLost)
+		if err != nil {
+			logging.LogWarn(moduleName, fmt.Sprintf("Repair failed for volume mount %s of microservice %s: %v", rec.Name, microserviceUUID, err))
+		} else if repaired > 0 {
+			logging.LogWarn(moduleName, fmt.Sprintf("Restored %d damaged files of volume mount %s for microservice %s", repaired, rec.Name, microserviceUUID))
+		}
+	}
+}
+
+// currentSource returns the versioned directory that ..data of a volume mount points at.
+func (vmm *VolumeMountManager) currentSource(volumeName string, vmType VolumeMountType) (string, error) {
+	return filepath.EvalSymlinks(filepath.Join(vmm.baseDirectory, getTypeDirectory(vmType), volumeName, dataSymlink))
+}
+
+// microserviceCopies returns the directories that hold a copy of a volume mount, by
+// microservice UUID. It looks on disk, because the list in the index does not know the
+// microservices that started before the last start of Edgelet.
+func (vmm *VolumeMountManager) microserviceCopies(volumeName string, vmType VolumeMountType) map[string]string {
+	if volumeName == "" {
+		return nil
 	}
 	entries, err := os.ReadDir(filepath.Join(vmm.baseDirectory, microservicesDir))
 	if err != nil {
 		if !os.IsNotExist(err) {
 			logging.LogWarn(moduleName, fmt.Sprintf("Error reading microservice volume directories: %v", err))
 		}
-		return
+		return nil
 	}
-
-	vmType := VolumeMountTypeSecret
-	if rec.Kind == "CONFIGMAP" {
-		vmType = VolumeMountTypeConfigMap
-	}
+	copies := make(map[string]string)
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		mountPath := vmm.getMountPath(entry.Name(), rec.Name, vmType)
-		if _, err := os.Lstat(filepath.Join(mountPath, dataSymlink)); err != nil {
-			continue
-		}
-		repaired, err := repairMountDir(mountPath, rec.Data, bindMountDirMode, bindMountFileMode, contentLost)
-		if err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Repair failed for volume mount %s of microservice %s: %v", rec.Name, entry.Name(), err))
-		} else if repaired > 0 {
-			logging.LogWarn(moduleName, fmt.Sprintf("Restored %d damaged files of volume mount %s for microservice %s", repaired, rec.Name, entry.Name()))
+		mountPath := vmm.getMountPath(entry.Name(), volumeName, vmType)
+		if info, err := os.Stat(mountPath); err == nil && info.IsDir() {
+			copies[entry.Name()] = mountPath
 		}
 	}
+	return copies
 }
 
 func contentDiffers(have []byte, want string) bool { return string(have) != want }
@@ -777,12 +798,14 @@ var errNotPublished = errors.New("update data symlink")
 // others. All access is scoped to mountPath with an os.Root.
 func publishVersion(mountPath, src string, removedKeys []string) error {
 	var keys []string
+	current := map[string]bool{}
 	err := filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
 		key, err := filepath.Rel(src, path)
 		keys = append(keys, key)
+		current[key] = true
 		return err
 	})
 	if err != nil {
@@ -794,12 +817,16 @@ func publishVersion(mountPath, src string, removedKeys []string) error {
 	}
 	defer func() { _ = root.Close() }()
 
+	// A copy that missed changes has links of keys that removedKeys does not name.
+	if old, err := currentVersion(root); err == nil && old != filepath.Base(src) {
+		removedKeys = append(versionKeys(root, old), removedKeys...)
+	}
 	if err := swingDataLink(root, filepath.Base(src)); err != nil {
 		return fmt.Errorf("%w: %w", errNotPublished, err)
 	}
 	// Removed keys go first: a key can become the directory of another one.
 	for _, key := range removedKeys {
-		if key, ok := localKey(key); ok {
+		if key, ok := localKey(key); ok && !current[key] {
 			removeKeySymlink(root, key)
 		}
 	}
@@ -841,6 +868,37 @@ func linkKey(root *os.Root, key string) error {
 	// Remove any existing symlink/file at this path
 	_ = root.Remove(key)
 	return root.Symlink(buildRelativeDataTarget(filepath.ToSlash(key)), key)
+}
+
+// Limits for versionKeys. A container with a writable mount can add files to its copy.
+const (
+	maxVersionEntries = 10000
+	maxVersionDepth   = 32
+)
+
+// versionKeys returns the keys of the files in the versioned directory version.
+func versionKeys(root *os.Root, version string) []string {
+	var keys []string
+	left := maxVersionEntries
+	dirs := []string{"."}
+	for len(dirs) > 0 && left > 0 {
+		dir := dirs[0]
+		dirs = dirs[1:]
+		entries, err := fsutil.ReadDirIn(root, filepath.Join(version, dir), left)
+		if err != nil {
+			continue
+		}
+		left -= len(entries)
+		for _, entry := range entries {
+			key := filepath.Join(dir, entry.Name())
+			if !entry.IsDir() {
+				keys = append(keys, key)
+			} else if strings.Count(key, string(filepath.Separator)) < maxVersionDepth {
+				dirs = append(dirs, key)
+			}
+		}
+	}
+	return keys
 }
 
 // removeKeySymlink removes the symlink of a key and the directories that are empty then.
@@ -977,6 +1035,10 @@ func (vmm *VolumeMountManager) createVolumeMount(vmMap map[string]any) {
 
 	vmm.mountIndex[uuid] = mountData
 	vmm.persistToStore()
+
+	// Microservices can have a copy already, when the volume mount was removed and added
+	// again, or when they started before it arrived.
+	vmm.syncMicroserviceSymlinksUnsafe(name, vmType, nil)
 
 	logging.LogDebug(moduleName, fmt.Sprintf("Volume mount created successfully: %s", uuid))
 }
@@ -1335,55 +1397,13 @@ func (vmm *VolumeMountManager) syncMicroserviceSymlinks(volumeName string, vmTyp
 // syncMicroserviceSymlinksUnsafe is the lock-free variant of syncMicroserviceSymlinks.
 // Caller must already hold indexLock (read or write).
 func (vmm *VolumeMountManager) syncMicroserviceSymlinksUnsafe(volumeName string, vmType VolumeMountType, removedKeys []string) {
-	var volumeMountData map[string]any
-	for _, mountDataValue := range vmm.mountIndex {
-		mountData, ok := mountDataValue.(map[string]any)
-		if !ok {
-			continue
-		}
-		name, ok := mountData["name"].(string)
-		if !ok {
-			name = ""
-		}
-		if name == volumeName {
-			volumeMountData = mountData
-			break
-		}
-	}
-	if volumeMountData == nil {
-		return
-	}
-
-	microservicesArray, ok := volumeMountData["microservices"].([]any)
-	if !ok || len(microservicesArray) == 0 {
-		return
-	}
-
-	// Get the source versioned directory
-	typeDir := getTypeDirectory(vmType)
-	sourcePath := filepath.Join(vmm.baseDirectory, typeDir, volumeName)
-	sourceDataLink := filepath.Join(sourcePath, dataSymlink)
-
-	// Resolve the actual ..data symlink to get the real versioned directory
-	sourceVersionedDirPath, err := filepath.EvalSymlinks(sourceDataLink)
+	src, err := vmm.currentSource(volumeName, vmType)
 	if err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Error reading volume mount %s: %v", volumeName, err))
 		return
 	}
-
-	// Update symlinks for each microservice using this volume mount
-	for _, msValue := range microservicesArray {
-		microserviceUUID, ok := msValue.(string)
-		if !ok {
-			continue
-		}
-
-		mountPath := vmm.getMountPath(microserviceUUID, volumeName, vmType)
-
-		if _, err := os.Stat(mountPath); os.IsNotExist(err) {
-			continue
-		}
-
-		if err := vmm.syncMountDir(mountPath, sourceVersionedDirPath, removedKeys); err != nil {
+	for microserviceUUID, mountPath := range vmm.microserviceCopies(volumeName, vmType) {
+		if err := vmm.syncMountDir(mountPath, src, removedKeys); err != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("Error updating volume mount %s for microservice %s: %v", volumeName, microserviceUUID, err))
 		}
 	}
@@ -1488,7 +1508,11 @@ func (vmm *VolumeMountManager) CleanupMicroserviceVolumes(microserviceUUID strin
 	vmm.cleanupMicroserviceVolumesIndexUnsafe(microserviceUUID)
 	vmm.indexLock.Unlock()
 
-	if err := os.RemoveAll(microservicePath); err != nil {
+	// An update must not write to a copy while it is deleted.
+	vmm.filesLock.Lock()
+	err := os.RemoveAll(microservicePath)
+	vmm.filesLock.Unlock()
+	if err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("Error deleting microservice volume directory: %v", err))
 	}
 
