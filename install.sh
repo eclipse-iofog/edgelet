@@ -9,8 +9,9 @@
 # Options:
 #   --version=VERSION          Release tag (default: latest)
 #   --arch=ARCH                Override arch (amd64, arm64, arm, riscv64)
-#   --container-engine=ENGINE  edgelet, docker, or podman
-#                              (linux default: edgelet; darwin/windows: docker)
+#   --container-engine=ENGINE  edgelet, docker, or podman. Default: the engine
+#                              the node uses. On a new node: edgelet on linux,
+#                              docker on darwin/windows
 #   --airgap                   Do not download; use --bin-path
 #   --bin-path=PATH            Local edgelet binary
 #   --checksum-path=PATH       SHA256SUMS manifest for verification
@@ -63,7 +64,8 @@ Usage: $0 [options]
 Options:
   --version=VERSION          Release tag (default: latest)
   --arch=ARCH                Override arch (amd64, arm64, arm, riscv64)
-  --container-engine=ENGINE  edgelet, docker, or podman (linux default: edgelet)
+  --container-engine=ENGINE  edgelet, docker, or podman. Default: the engine the
+                             node uses, or edgelet on a new linux node
   --airgap                   Do not download; use --bin-path
   --bin-path=PATH            Local edgelet binary
   --checksum-path=PATH       SHA256SUMS manifest for verification
@@ -1401,8 +1403,9 @@ write_embedded_install() {
 # Options:
 #   --version=VERSION          Release tag (default: latest)
 #   --arch=ARCH                Override arch (amd64, arm64, arm, riscv64)
-#   --container-engine=ENGINE  edgelet, docker, or podman
-#                              (linux default: edgelet; darwin/windows: docker)
+#   --container-engine=ENGINE  edgelet, docker, or podman. Default: the engine
+#                              the node uses. On a new node: edgelet on linux,
+#                              docker on darwin/windows
 #   --airgap                   Do not download; use --bin-path
 #   --bin-path=PATH            Local edgelet binary
 #   --checksum-path=PATH       SHA256SUMS manifest for verification
@@ -1455,7 +1458,8 @@ Usage: $0 [options]
 Options:
   --version=VERSION          Release tag (default: latest)
   --arch=ARCH                Override arch (amd64, arm64, arm, riscv64)
-  --container-engine=ENGINE  edgelet, docker, or podman (linux default: edgelet)
+  --container-engine=ENGINE  edgelet, docker, or podman. Default: the engine the
+                             node uses, or edgelet on a new linux node
   --airgap                   Do not download; use --bin-path
   --bin-path=PATH            Local edgelet binary
   --checksum-path=PATH       SHA256SUMS manifest for verification
@@ -3009,6 +3013,58 @@ default_container_engine_for_os() {
     esac
 }
 
+# config_engine prints the engine that Edgelet uses with a config.yaml: the one
+# in the active profile, or edgelet if that profile names none. It prints
+# nothing if the file is missing or has another layout.
+config_engine() {
+    [ -f "$1" ] || return 0
+    awk '
+        function value(line) {
+            sub(/^[^:]*:[ \t]*/, "", line)
+            sub(/^#.*$/, "", line)
+            sub(/[ \t]+#.*$/, "", line)
+            gsub(/["\047 \t\r]/, "", line)
+            return line
+        }
+        /^currentProfile:/ { active = value($0) }
+        /^[^ \t#]/ { in_profiles = ($0 ~ /^profiles:/); indent = 0; next }
+        !in_profiles || /^[ \t]*(#|\r?$)/ { next }
+        {
+            match($0, /^ */)
+            depth = RLENGTH
+            if (!indent) indent = depth
+            name = $0
+            sub(/^ */, "", name)
+            sub(/:.*$/, "", name)
+            gsub(/["\047]/, "", name)
+            if (depth == indent) {
+                profile = name
+                inline = value($0)
+                if (inline == "" || inline == "{}") engine[profile] = "edgelet"
+            } else if (name == "containerEngine" && value($0) != "") {
+                engine[profile] = value($0)
+            }
+        }
+        END {
+            if (active == "dev") active = "development"
+            if (active == "prod") active = "production"
+            if (active !~ /^(development|production)$/ || !(active in engine)) active = "default"
+            if (active in engine) print engine[active]
+        }
+    ' "$1"
+}
+
+# node_container_engine prints the engine the node uses, or nothing. The
+# engine can be changed after the install, so the configuration comes first.
+node_container_engine() {
+    for _found in "$(config_engine "$CONFIG_FILE")" \
+        "$(kv_get "$RECEIPT_FILE" "container_engine")"; do
+        case "$_found" in
+            edgelet|docker|podman) echo "$_found"; return 0 ;;
+        esac
+    done
+}
+
 default_container_engine_url_for_engine() {
     _eng="$1"
     _os="${2:-linux}"
@@ -3202,8 +3258,11 @@ install_cli_completion() {
     fi
 }
 
+# apply_container_engine_to_config changes the engine and its URL. A
+# configuration that already has the engine keeps its URL, which can be custom.
 apply_container_engine_to_config() {
     [ -f "$CONFIG_FILE" ] || return 0
+    [ "$(config_engine "$CONFIG_FILE")" != "$CONTAINER_ENGINE" ] || return 0
     command -v sed >/dev/null 2>&1 || return 0
     sed -i "s|containerEngine:.*|containerEngine: ${CONTAINER_ENGINE}|" "$CONFIG_FILE" 2>/dev/null || true
     _durl=$(default_container_engine_url_for_engine "$CONTAINER_ENGINE" "$OS")
@@ -3248,7 +3307,12 @@ else
     INIT="none"
 fi
 
+# An installed node keeps its engine unless --container-engine names another.
+NODE_ENGINE=""
+[ ! -f "$BINARY_PATH" ] || NODE_ENGINE=$(node_container_engine)
+
 if [ "$ACTION" != "rollback" ]; then
+    [ -n "$CONTAINER_ENGINE" ] || CONTAINER_ENGINE="$NODE_ENGINE"
     if [ -z "$CONTAINER_ENGINE" ]; then
         CONTAINER_ENGINE=$(default_container_engine_for_os "$OS")
     fi
@@ -3347,7 +3411,13 @@ if [ "$ACTION" = "rollback" ]; then
     _cfgbak=$(kv_get "$PREVIOUS_FILE" "config_backup_path")
     [ -n "$_pos" ] || _pos="$OS"
     [ -n "$_parch" ] || _parch="$ARCH"
-    CONTAINER_ENGINE="${_peng:-edgelet}"
+    # The service must fit the configuration that is in place afterwards.
+    _cfg="$CONFIG_FILE"
+    if [ "$FORCE_CONFIG" != true ] && [ -f "$_cfgbak" ]; then
+        _cfg="$_cfgbak"
+    fi
+    _cfg_eng=$(config_engine "$_cfg")
+    CONTAINER_ENGINE="${_cfg_eng:-${_peng:-edgelet}}"
     EDGELET_VERSION="$_pv"
     _staged="${TMPDIR}/edgelet-bin"
     _cached=$(cached_binary_path "$_pv" "$_pos" "$_parch")
@@ -3383,7 +3453,7 @@ if [ "$ACTION" = "upgrade" ]; then
     _cur_ver=$(kv_get "$RECEIPT_FILE" "installed_version")
     _cur_os=$(kv_get "$RECEIPT_FILE" "os")
     _cur_arch=$(kv_get "$RECEIPT_FILE" "arch")
-    _cur_eng=$(kv_get "$RECEIPT_FILE" "container_engine")
+    _cur_eng="$NODE_ENGINE"
     _cur_src=$(kv_get "$RECEIPT_FILE" "source_url")
     _cur_sha=$(kv_get "$RECEIPT_FILE" "binary_sha256")
     [ -n "$_cur_os" ] || _cur_os="$OS"
@@ -3705,6 +3775,58 @@ default_container_engine_for_os() {
     esac
 }
 
+# config_engine prints the engine that Edgelet uses with a config.yaml: the one
+# in the active profile, or edgelet if that profile names none. It prints
+# nothing if the file is missing or has another layout.
+config_engine() {
+    [ -f "$1" ] || return 0
+    awk '
+        function value(line) {
+            sub(/^[^:]*:[ \t]*/, "", line)
+            sub(/^#.*$/, "", line)
+            sub(/[ \t]+#.*$/, "", line)
+            gsub(/["\047 \t\r]/, "", line)
+            return line
+        }
+        /^currentProfile:/ { active = value($0) }
+        /^[^ \t#]/ { in_profiles = ($0 ~ /^profiles:/); indent = 0; next }
+        !in_profiles || /^[ \t]*(#|\r?$)/ { next }
+        {
+            match($0, /^ */)
+            depth = RLENGTH
+            if (!indent) indent = depth
+            name = $0
+            sub(/^ */, "", name)
+            sub(/:.*$/, "", name)
+            gsub(/["\047]/, "", name)
+            if (depth == indent) {
+                profile = name
+                inline = value($0)
+                if (inline == "" || inline == "{}") engine[profile] = "edgelet"
+            } else if (name == "containerEngine" && value($0) != "") {
+                engine[profile] = value($0)
+            }
+        }
+        END {
+            if (active == "dev") active = "development"
+            if (active == "prod") active = "production"
+            if (active !~ /^(development|production)$/ || !(active in engine)) active = "default"
+            if (active in engine) print engine[active]
+        }
+    ' "$1"
+}
+
+# node_container_engine prints the engine the node uses, or nothing. The
+# engine can be changed after the install, so the configuration comes first.
+node_container_engine() {
+    for _found in "$(config_engine "$CONFIG_FILE")" \
+        "$(kv_get "$RECEIPT_FILE" "container_engine")"; do
+        case "$_found" in
+            edgelet|docker|podman) echo "$_found"; return 0 ;;
+        esac
+    done
+}
+
 default_container_engine_url_for_engine() {
     _eng="$1"
     _os="${2:-linux}"
@@ -3898,8 +4020,11 @@ install_cli_completion() {
     fi
 }
 
+# apply_container_engine_to_config changes the engine and its URL. A
+# configuration that already has the engine keeps its URL, which can be custom.
 apply_container_engine_to_config() {
     [ -f "$CONFIG_FILE" ] || return 0
+    [ "$(config_engine "$CONFIG_FILE")" != "$CONTAINER_ENGINE" ] || return 0
     command -v sed >/dev/null 2>&1 || return 0
     sed -i "s|containerEngine:.*|containerEngine: ${CONTAINER_ENGINE}|" "$CONFIG_FILE" 2>/dev/null || true
     _durl=$(default_container_engine_url_for_engine "$CONTAINER_ENGINE" "$OS")
@@ -3944,7 +4069,12 @@ else
     INIT="none"
 fi
 
+# An installed node keeps its engine unless --container-engine names another.
+NODE_ENGINE=""
+[ ! -f "$BINARY_PATH" ] || NODE_ENGINE=$(node_container_engine)
+
 if [ "$ACTION" != "rollback" ]; then
+    [ -n "$CONTAINER_ENGINE" ] || CONTAINER_ENGINE="$NODE_ENGINE"
     if [ -z "$CONTAINER_ENGINE" ]; then
         CONTAINER_ENGINE=$(default_container_engine_for_os "$OS")
     fi
@@ -4043,7 +4173,13 @@ if [ "$ACTION" = "rollback" ]; then
     _cfgbak=$(kv_get "$PREVIOUS_FILE" "config_backup_path")
     [ -n "$_pos" ] || _pos="$OS"
     [ -n "$_parch" ] || _parch="$ARCH"
-    CONTAINER_ENGINE="${_peng:-edgelet}"
+    # The service must fit the configuration that is in place afterwards.
+    _cfg="$CONFIG_FILE"
+    if [ "$FORCE_CONFIG" != true ] && [ -f "$_cfgbak" ]; then
+        _cfg="$_cfgbak"
+    fi
+    _cfg_eng=$(config_engine "$_cfg")
+    CONTAINER_ENGINE="${_cfg_eng:-${_peng:-edgelet}}"
     EDGELET_VERSION="$_pv"
     _staged="${TMPDIR}/edgelet-bin"
     _cached=$(cached_binary_path "$_pv" "$_pos" "$_parch")
@@ -4079,7 +4215,7 @@ if [ "$ACTION" = "upgrade" ]; then
     _cur_ver=$(kv_get "$RECEIPT_FILE" "installed_version")
     _cur_os=$(kv_get "$RECEIPT_FILE" "os")
     _cur_arch=$(kv_get "$RECEIPT_FILE" "arch")
-    _cur_eng=$(kv_get "$RECEIPT_FILE" "container_engine")
+    _cur_eng="$NODE_ENGINE"
     _cur_src=$(kv_get "$RECEIPT_FILE" "source_url")
     _cur_sha=$(kv_get "$RECEIPT_FILE" "binary_sha256")
     [ -n "$_cur_os" ] || _cur_os="$OS"
