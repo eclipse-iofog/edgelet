@@ -1,5 +1,5 @@
 [Unit]
-Description=Edgelet daemon (control plane)
+Description=Edgelet
 Documentation=https://github.com/eclipse-iofog/edgelet
 Wants=network-online.target
 After=network-online.target
@@ -13,8 +13,9 @@ ExecStart=/usr/local/bin/edgelet daemon
 ExecStop=/usr/libexec/edgelet/edgelet-shutdown
 Restart=always
 RestartSec=2s
-# Default 120s = shutdownGracePeriodSeconds (90) + 30s buffer; edgelet-engine drop-in may override.
+# shutdownGracePeriodSeconds (90) plus 30s. A drain runs only at host shutdown or with shutdownPolicy=drain-all.
 TimeoutStopSec=120s
+# Microservices and their shims must outlive the daemon.
 KillMode=process
 Delegate=yes
 DelegateSubgroup=supervisor
@@ -25,8 +26,7 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=edgelet
 
-# Embedded engine needs host paths under /etc/cni, /run, /var, /opt (monolithic unit).
-# Tighten on edgelet-containerd.service after Plan 11 data-plane split.
+# The embedded engine needs host paths under /etc/cni, /run, /var and /opt.
 NoNewPrivileges=no
 
 # Resource limits

@@ -61,19 +61,15 @@ Back up when you need to preserve controller/local desired state across reinstal
 
 ### 1. Stop services
 
-Stop Edgelet first so the daemon can checkpoint WAL and close SQLite cleanly.
+Stop Edgelet so that the daemon can close SQLite cleanly. With the embedded engine, also stop the microservices, because they write to the volumes and keep running when only the service stops:
 
 ```bash
-sudo systemctl stop edgelet.service
+sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
 ```
 
-If the node uses the embedded `edgelet` engine, also stop containerd:
+For `containerEngine: docker` or `podman`, stop the containers with the engine if you back up volumes, then run `sudo systemctl stop edgelet`.
 
-```bash
-sudo systemctl stop edgelet-containerd.service 2>/dev/null || true
-```
-
-For `containerEngine: docker` or `podman`, only `edgelet.service` is required.
+On a node that still has the `edgelet-containerd` service, run `sudo systemctl stop edgelet-containerd edgelet` instead.
 
 Confirm nothing holds the DB open:
 
@@ -135,7 +131,6 @@ Store the archive off-node. Treat it as sensitive (see [Secrets at rest](#secret
 ### 4. Start services
 
 ```bash
-sudo systemctl start edgelet-containerd.service 2>/dev/null || true
 sudo systemctl start edgelet.service
 ```
 
@@ -152,16 +147,16 @@ Restore onto a node that runs a schema-v6 binary. An older v1 to v5 database mig
 
 ### Steps
 
-1. Stop `edgelet.service` and `edgelet-containerd.service` (if present), same as backup.
+1. Stop the microservices and Edgelet, same as for a backup.
 2. Replace files under `diskDirectory`:
    - Remove current DB files: `edgelet.db`, `edgelet.db-wal`, `edgelet.db-shm`
    - Copy backup files into place with ownership/mode consistent with the edgelet user (typically root on bare metal).
-3. Start `edgelet-containerd.service` (if used), then `edgelet.service`.
+3. Start Edgelet.
 4. On start, Edgelet runs `PRAGMA integrity_check`: if the file is corrupt, the supervisor does not start and logs an integrity error.
 
 ```bash
 DISK=/var/lib/edgelet
-sudo systemctl stop edgelet.service edgelet-containerd.service 2>/dev/null || true
+sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
 sudo rm -f "$DISK/edgelet.db" "$DISK/edgelet.db-wal" "$DISK/edgelet.db-shm"
 sudo cp -a /path/to/backup/edgelet.db "$DISK/"
 [ -f /path/to/backup/edgelet.db-wal ] && sudo cp -a /path/to/backup/edgelet.db-wal "$DISK/"
@@ -178,7 +173,6 @@ sudo chmod 700 "$DISK"
 # Optional: restore Knowledge artifacts
 # sudo rm -rf "$DISK/knowledge"
 # sudo cp -a /path/to/backup/knowledge "$DISK/"
-sudo systemctl start edgelet-containerd.service 2>/dev/null || true
 sudo systemctl start edgelet.service
 ```
 
@@ -188,7 +182,7 @@ Not covered: HA, replication, or online hot backup. Edgelet does not ship Litest
 
 Schema v2 adds registry `type` / TLS columns, model tables, catalog bind columns, expanded microservice container fields, fleet RuntimeClass snapshot, and RuntimeClass `source`. A schema-v2 binary applies migration `002_edgelet_schema_v2.sql` automatically. No wipe is required for v1 → v2. A later schema-v3 binary then applies `003` (see [Schema v3](#schema-v3-in-place-from-v2)).
 
-Before the first schema-v2 binary opens a v1 database: stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars off-node. The upgrade is in-place and does not delete rows, but a backup is the only rollback if the host fails mid-migration.
+Before the first schema-v2 binary opens a v1 database: [stop Edgelet](#1-stop-services) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars off-node. The upgrade is in-place and does not delete rows, but a backup is the only rollback if the host fails mid-migration.
 
 | Change | Detail |
 |--------|--------|
@@ -213,7 +207,7 @@ sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
 
 Schema v3 adds the persistent-volume ownership ledger (`persistent_volumes`). A schema-v3 binary applies migration `003_edgelet_schema_v3.sql` automatically. No wipe is required for v2 → v3 (or v1 → v3).
 
-Before the first schema-v3 binary opens a v1 or v2 database: stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars and `{diskDirectory}/volumes/data/` plus `{diskDirectory}/volumes/shared/` off-node. The upgrade is in-place and does not delete volume files, but a backup is the only rollback if the host fails mid-migration.
+Before the first schema-v3 binary opens a v1 or v2 database: [stop Edgelet](#1-stop-services) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars and `{diskDirectory}/volumes/data/` plus `{diskDirectory}/volumes/shared/` off-node. The upgrade is in-place and does not delete volume files, but a backup is the only rollback if the host fails mid-migration.
 
 | Change | Detail |
 |--------|--------|
@@ -232,7 +226,7 @@ sqlite3 /var/lib/edgelet/edgelet.db 'SELECT MAX(version) FROM schema_versions;'
 
 Schema v4 adds Knowledge artifact tables and the microservice Knowledge catalog column. A schema-v4 binary applies migration `004_edgelet_schema_v4.sql` automatically. No wipe is required for v3 → v4 (or v1/v2 → v4).
 
-Before the first schema-v4 binary opens a v1–v3 database: stop `edgelet.service` (and `edgelet-containerd.service` when used) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars and `{diskDirectory}/knowledge/` off-node (plus `models/` and volume trees if you already back those up). The upgrade is in-place and does not delete rows or on-disk Knowledge trees, but a backup is the only rollback if the host fails mid-migration.
+Before the first schema-v4 binary opens a v1–v3 database: [stop Edgelet](#1-stop-services) and copy `edgelet.db` plus any `-wal` / `-shm` sidecars and `{diskDirectory}/knowledge/` off-node (plus `models/` and volume trees if you already back those up). The upgrade is in-place and does not delete rows or on-disk Knowledge trees, but a backup is the only rollback if the host fails mid-migration.
 
 | Change | Detail |
 |--------|--------|
@@ -285,12 +279,11 @@ Every upgrade from v1 to v6 is in place; see [Schema v2](#schema-v2-in-place-fro
 ### Procedure
 
 ```bash
-sudo systemctl stop edgelet.service edgelet-containerd.service 2>/dev/null || true
+sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
 
 DISK=/var/lib/edgelet   # or your diskDirectory
 sudo rm -f "$DISK/edgelet.db" "$DISK/edgelet.db-wal" "$DISK/edgelet.db-shm"
 
-sudo systemctl start edgelet-containerd.service 2>/dev/null || true
 sudo systemctl start edgelet.service
 ```
 
@@ -371,7 +364,7 @@ Integration tests assume a fresh database. Wipe the VM disk or delete `edgelet.d
 
 ```bash
 # Replace INSTANCE with your VM name (e.g. iofog-test)
-limactl shell INSTANCE -- sudo systemctl stop edgelet.service edgelet-containerd.service 2>/dev/null || true
+limactl shell INSTANCE -- sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
 limactl shell INSTANCE -- sudo rm -f /var/lib/edgelet/edgelet.db /var/lib/edgelet/edgelet.db-wal /var/lib/edgelet/edgelet.db-shm
 ```
 

@@ -1,8 +1,44 @@
 #!/bin/sh
-# edgelet-shutdown — shared control-plane stop entry for all init systems (Plan 10).
-# Plan 11: v1 default skips MS drain on control stop (shutdownPolicy=leave-running for docker/podman;
-# embedded split uses attach-only). shutdownGracePeriodSeconds applies to optional maintenance drain
-# and data-plane (edgelet-containerd) stop — not control-plane MS drain by default.
+# edgelet-shutdown: shared stop entry for all init systems.
+#
+# A service stop leaves microservices running. When the host goes down, this
+# script asks the daemon to stop them cleanly first.
+#
+# --mark-only records the request without stopping the daemon, for supervisors
+# that send the stop signal themselves.
 set -e
 EDGELET="${EDGELET_BIN:-/usr/local/bin/edgelet}"
+EDGELET_RUN_DIR="${EDGELET_RUN_DIR:-/run/edgelet}"
+
+host_going_down() {
+    # Set by the procd script.
+    [ "${EDGELET_HOST_SHUTDOWN:-}" = 1 ] && return 0
+    if [ -d /run/systemd/system ]; then
+        [ "$(systemctl is-system-running 2>/dev/null || true)" = stopping ]
+        return
+    fi
+    # OpenRC
+    [ "${RC_GOINGDOWN:-}" = YES ] && return 0
+    [ "${RC_RUNLEVEL:-}" = shutdown ] && return 0
+    # SysV and Upstart export RUNLEVEL to their scripts.
+    case "${RUNLEVEL:-}" in 0 | 6) return 0 ;; esac
+    if [ -z "${RUNLEVEL:-}" ] && command -v runlevel >/dev/null 2>&1; then
+        case "$(runlevel 2>/dev/null || true)" in *" 0" | *" 6") return 0 ;; esac
+    fi
+    # runit
+    [ -x /etc/runit/stopit ] && [ -d /etc/runit ] && return 0
+    return 1
+}
+
+if [ "${1:-}" = --mark-only ]; then
+    if host_going_down; then
+        mkdir -p "${EDGELET_RUN_DIR}"
+        echo requested > "${EDGELET_RUN_DIR}/drain-on-stop"
+    fi
+    exit 0
+fi
+
+if host_going_down; then
+    exec "${EDGELET}" shutdown --drain "$@"
+fi
 exec "${EDGELET}" shutdown "$@"

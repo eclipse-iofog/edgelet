@@ -10,101 +10,58 @@ This page explains when Edgelet keeps microservices running and when it stops th
 
 ## Principle
 
-Restarting `edgelet` (control plane) must not stop microservice containers unless you restart the runtime unit or perform a cold engine change (see [Change the container engine](container-engine-lifecycle.md)).
+One service, `edgelet`, runs the daemon. With the embedded engine it also runs containerd. A stop, restart or upgrade of the service leaves microservices running, with every engine. The next start takes them over: same container ID, no second copy.
 
-| Layer | systemd unit | Owns |
-|-------|--------------|------|
-| Data plane | `edgelet-containerd.service` | embedded containerd, CRI socket, MS containers |
-| Control plane | `edgelet.service` | supervisor, Controller client, EdgeletAPI, reconcile |
+| Event | Microservices |
+|-------|---------------|
+| `systemctl restart edgelet`, or a stop and a later start | Keep running |
+| Crash of the daemon or of embedded containerd | Keep running, see [After a crash](#after-a-crash) |
+| Upgrade or rollback between versions that can hand over | Keep running, see [Upgrades](#upgrades) |
+| `edgelet shutdown --drain` (embedded engine) | Stopped cleanly |
+| Shutdown or reboot of the host (embedded engine) | Stopped cleanly, started again after the boot |
+| Uninstall | Stopped cleanly |
+| Change of `containerEngine` | Created again, see [Change the container engine](container-engine-lifecycle.md) |
 
-docker / podman: the host engine is the data plane. Edgelet does not stop MS on control restart.
+With `docker` or `podman`, the host engine runs the containers and decides what happens to them at a host shutdown.
 
-## docker / podman (leave-running)
+## Shutdown policy
 
-Default `shutdownPolicy=leave-running` for external engines.
-
-| Action | MS containers |
-|--------|---------------|
-| `systemctl restart edgelet` | Keep running: same container ID |
-| `edgelet shutdown` (control stop) | No drain: reconcile reattaches on start |
-
-Config (`/etc/edgelet/config.yaml`):
+`shutdownPolicy` in `/etc/edgelet/config.yaml` sets what a stop of the service does:
 
 ```yaml
-shutdownPolicy: leave-running   # default for docker/podman
-shutdownGracePeriodSeconds: 90  # used for optional maintenance / data-plane stops
-pruningFrequency: 24            # hours between image + unused-local-model prune cycles (not persistent VOLUME data)
-watchdogEnabled: true           # orphan container cleanup; also deletes local models and refuses local Model apply
+shutdownPolicy: leave-running   # default; drain-all stops microservices at every service stop
+shutdownGracePeriodSeconds: 90  # time for a drain; a service stop waits 90 seconds at most
 ```
 
-Verify after control restart:
+`drain-all` applies to every stop and restart of the service. An upgrade between versions that can hand over still keeps microservices running. A drain sends SIGTERM first and SIGKILL to what is left. Microservices that lock a file on a persistent volume get more time than the default of 10 seconds.
+
+Check a restart:
 
 ```bash
-docker ps --filter label=iofog.org/microservice-uuid
+sudo systemctl restart edgelet
+edgelet ms ls
 edgelet system status -o json | jq '."runtime.agentPhase", ."runtime.shutdownPolicy"'
 ```
 
-Reattach uses labels + DB: not Docker `RestartPolicy`.
+### Stop microservices for maintenance
 
-## embedded engine (runtime split)
-
-Production embedded installs use two units:
+Before a backup of volumes or work on the image store, stop the microservices too. This works with the embedded engine. Stop the service at once after the drain, or the init system starts the daemon again after a few seconds, and the microservices with it:
 
 ```bash
-systemctl restart edgelet              # control only — MS survive
-systemctl restart edgelet-containerd   # data plane — MS stop then reconcile
+sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
 ```
 
-Cgroup bootstrap runs in `edgelet runtime-bootstrap` on the containerd unit. Control unit attach-only (`EDGELET_RUNTIME_SPLIT=1`).
+On OpenRC, use `rc-service edgelet stop` for the second command. With `docker` or `podman`, stop the containers with the engine's own command.
 
-systemd coupling: `edgelet-containerd.service` is not `PartOf=edgelet.service`. Stopping or restarting only `edgelet` leaves the data plane running.
+### Host shutdown
 
-Data-plane stop: `systemctl stop edgelet-containerd` (OpenRC: `rc-service edgelet-containerd stop`; other inits signal the same `edgelet runtime-bootstrap` process) drains labeled workloads through CRI while containerd is still up. Drain does not use the control-plane socket. The systemd stop budget is 120 seconds.
+With the embedded engine, the service script asks the daemon to stop microservices when the host shuts down or reboots, whatever `shutdownPolicy` says. This works on systemd, OpenRC, procd, SysV, Upstart and runit. On s6, a host shutdown doesn't stop them first; run the command above before you shut down.
 
-1. Grace. CRI stop (SIGTERM). Workloads that exclusive-lock a file on a persistent volume get a longer stop timeout than the 10 second runtime default.
-2. Release. Remove labeled containers, then their pod sandboxes (only after container delete succeeds). Exited containers are not stopped again.
-3. Force. SIGKILL leftover labeled processes and any process still holding `{diskDirectory}/volumes/data/` or `volumes/shared/`, except the data-plane parent, the live containerd child, and shims still attached to its socket.
-4. Verify. No non–data-plane process holds those volume trees, and no leftover labeled task remains.
-5. Verify pass. Write `/run/edgelet/drain-verified`, stop containerd, then `edgelet runtime reap-orphans` may reap shims (reap runs only after containerd stops).
-6. Verify fail, timeout, or incomplete drain. Containerd is left running and shims are not reaped. `runtime-bootstrap` clears the drain hold and stays in its signal loop (the unit remains active). Journal module `RUNTIME_BOOTSTRAP` records `drain_verify_failed`, `drain_timeout`, or `drain_degraded`, often with `leaving containerd running`.
+## After a crash
 
-Control-only restart (`systemctl restart edgelet`, or a thin OTA whose ready embed hash already matches) leaves workloads running.
+When embedded containerd exits, Edgelet starts it again after one second and takes the running microservices over. They keep running, with the same container IDs. Containerd that gives no answer for two minutes is killed and started again in the same way. After five exits within five minutes the daemon ends, so that the init system can start it again. Microservices also keep running when the daemon is killed and started again.
 
-`edgelet runtime drain` still drains through the control plane when it is up. `edgelet runtime drain --direct` is the CRI path used when the control socket is down. `reap-orphans` skips when `/run/edgelet/drain-verified` is absent, unless you add `--force`.
-
-Full embedded shutdown (backup, uninstall, wipe):
-
-```bash
-sudo systemctl stop edgelet-containerd.service edgelet.service
-```
-
-### Unit dependency (systemd)
-
-```mermaid
-flowchart LR
-  subgraph data [edgelet-containerd.service]
-    bootstrap[runtime-bootstrap]
-    ctd[containerd + MS]
-  end
-  subgraph control [edgelet.service]
-    sup[supervisor reconcile]
-  end
-  bootstrap --> ctd
-  control -->|Wants + After| data
-  control -->|CRI attach| ctd
-```
-
-| Unit | `Wants` / `After` | Bootstrap |
-|------|-------------------|-----------|
-| `edgelet-containerd.service` | `network-online.target` | `edgelet runtime-bootstrap` |
-| `edgelet.service` | `edgelet-containerd.service` | attach-only (no subtree mutation) |
-| openrc `edgelet-containerd` | `before edgelet` | light `cgroup-preflight` in `start_pre` |
-
-### After a crash
-
-When embedded containerd exits, Edgelet starts it again after one second and takes the running microservices over. They keep running, with the same container IDs. Containerd that gives no answer for two minutes is killed and started again in the same way. After five exits within five minutes the process ends, so that the init system can start it again. Microservices also keep running when `edgelet runtime-bootstrap` or the daemon is killed and started again.
-
-Some containers cannot be taken over. Edgelet stops them before it starts containerd, and the control plane then starts each of them once:
+Some containers cannot be taken over. Edgelet stops them before it starts containerd, and then starts each of them once. This applies to every restart of the service, not only to a crash:
 
 - WebAssembly containers whose shim cannot hand them to a new containerd.
 - WebAssembly containers whose shim has ended.
@@ -112,37 +69,19 @@ Some containers cannot be taken over. Edgelet stops them before it starts contai
 
 After a reboot of the host, Edgelet clears the old runtime state and starts every microservice again.
 
-### Wrong-order manual restart (embedded split)
+## Nodes with a second service
 
-Restart the data plane before the control plane when both units need a restart:
+Earlier versions, such as v1.1.5, ran embedded containerd in a second service, `edgelet-containerd`, on systemd and OpenRC. The current `install.sh` stops and removes that service, and `edgelet` runs containerd from then on.
 
-```bash
-# Wrong — bypasses After= ordering on manual restart:
-systemctl restart edgelet && systemctl restart edgelet-containerd
-
-# Correct:
-systemctl restart edgelet-containerd.service
-sleep 3
-systemctl restart edgelet.service
-```
-
-Prefer `stop` then `start` on the data plane when upgrading shims or recovering from embed extract errors: see [Edgelet container engines](container-engine.md#restart-the-data-plane-and-upgrade-shims) and [Troubleshoot Edgelet](troubleshooting.md#embed-bundle--data-plane-restart).
-
-### Data-plane crash loop (`file exists`)
-
-Repeated `edgelet-containerd` restarts can fail with `rename extracted bundle: file exists` (fixed in current builds; recovery ladder in troubleshooting). While the data plane is down, the controller MS list may look stale: local `edgelet ms ls` reflects last-known DB state until CRI reattaches.
-
-## Before runtime split (monolithic embedded)
-
-Until `edgelet-containerd.service` is active with runtime split, a monolithic `systemctl restart edgelet` still drains MS (`shutdownPolicy=drain-all` default). Expect brief MS outage.
-
-With `shutdownPolicy: leave-running`, a monolithic Edgelet skips the drain. Containerd stops with the daemon, and the microservices keep running until the next start takes them over. The exceptions are listed in [After a crash](#after-a-crash). To stop the microservices cleanly for one stop only, run `edgelet shutdown --drain` and then stop the service at once. Otherwise the init system starts the daemon again after a few seconds, and the microservices with it:
+An upgrade from the Controller runs the `install.sh` that is on the node. If that script is older, the node keeps both services after the upgrade. Edgelet works with both. The upgrade also puts the current script on the node, so the next upgrade removes the second service. To do it now, run the script again for the installed version:
 
 ```bash
-sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
+sudo sh /usr/share/edgelet/install.sh --upgrade --version=<installed-version>
 ```
 
-Migration: enable `edgelet-containerd`, install `edgelet.service.d/edgelet.conf` drop-in, restart data plane then control.
+Settings for the second service, such as a proxy in `/etc/conf.d/edgelet-containerd` or a drop-in in `edgelet-containerd.service.d`, no longer apply after the move. Set them for the `edgelet` service.
+
+While both services exist, `systemctl stop edgelet-containerd` stops all microservices cleanly before containerd ends, and `systemctl restart edgelet` leaves them running.
 
 ## Status during control restart
 
@@ -150,20 +89,22 @@ Migration: enable `edgelet-containerd`, install `edgelet.service.d/edgelet.conf`
 - Local status exposes `runtime.agentPhase=restarting` during control stop/start.
 - Field-agent status POST annotates MS entries with `controlRestart: true`: posts are not suppressed.
 
-## Cold engine change (unchanged)
+## Engine change
 
-Changing `containerEngine` still requires quiesce, MS cleanup, `pendingRestart`, service restart, and recreate from DB. Workload continuity does not relax this path.
+A change of `containerEngine` stops the microservices on the old engine and creates them again on the new one.
 
-## OTA restart matrix
+## Upgrades
 
-| Change | Restart |
+`edgelet version --verbose` prints `workload handover: yes` when a version can hand microservices over.
+
+| Upgrade or rollback | Microservices |
 |--------|---------|
-| Thin OTA: ready `data/current` embed hash matches the new binary | `edgelet` only. Workloads stay up. |
-| Fat OTA: embed hash changed, or `data/current` is missing or not ready. Both versions can hand microservices over | Stop the data plane without a drain, replace the binary, start the data plane, start control. Workloads stay up. |
-| Fat OTA where one of the two versions cannot hand microservices over | Drain and verify, then stop the data plane, replace the binary, start the data plane, start control. Verify failure aborts; the old binary stays and shims are not reaped. |
-| docker / podman | Control only. `edgelet-containerd` is not restarted. |
+| Both versions can hand over | Keep running |
+| One of the two cannot, for example v1.1.5 | Stopped cleanly before the change, then each starts once |
+| `--drain`, or a new `--container-engine` | Stopped cleanly before the change |
+| `docker` or `podman` | Keep running |
 
-See [Install Edgelet](installation.md#fat-and-thin-upgrades).
+If the microservices do not stop, the script ends with an error and the installed version stays. See [Install Edgelet](installation.md#upgrades-and-running-microservices).
 
 ## Integration tests
 

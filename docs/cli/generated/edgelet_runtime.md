@@ -6,7 +6,7 @@ Embedded runtime data-plane operations
 
 Operations for the embedded containerd data plane.
 
-Used by edgelet-containerd.service stop hooks and operators during maintenance.
+Used by install.sh and by operators during maintenance.
 
 ### Options
 
