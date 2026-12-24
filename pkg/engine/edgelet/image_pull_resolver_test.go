@@ -148,6 +148,13 @@ func TestImagePullCredentials_DockerHub(t *testing.T) {
 	}
 }
 
+func TestImagePullCredentials_NoRegistryURL(t *testing.T) {
+	creds := imagePullCredentials(models.NewRegistry(1, "", false, "user", "pass", ""))
+	if user, _, err := creds("other.example"); err != nil || user != "" {
+		t.Fatalf("got user %q, %v, want no login without a registry", user, err)
+	}
+}
+
 func TestImagePullResolverOptions_NilRegistry(t *testing.T) {
 	_, ok, err := imagePullResolverOptions(nil)
 	if err != nil {
