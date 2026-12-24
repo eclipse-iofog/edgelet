@@ -142,7 +142,7 @@ sudo edgelet init-config
 | `--upgrade`, `--rollback` | Replace the thin binary in place. |
 | `--force-config` | Replace the configuration with the sample. This overwrites your settings. |
 | `--with-sample-ca` | Copy the sample Controller CA if `cert.crt` is missing. |
-| `--container-engine=` | `edgelet`, `docker` or `podman`. Linux default: `edgelet`. |
+| `--container-engine=` | `edgelet`, `docker` or `podman`. Without it, an installed node keeps its engine, and a new Linux node gets `edgelet`. |
 
 The script also reads two environment variables: `EDGELET_VERSION` and `EDGELET_GITHUB_REPO`.
 
@@ -216,7 +216,7 @@ A fresh install writes the install receipt before the first start. An upgrade or
 2. `install_dirs` creates the configuration, log, data, backup and share directories.
 3. `install_binary_file` installs the binary to `/usr/local/bin/edgelet` or the platform's path.
 4. `install_config_samples` adds samples and keeps an existing configuration, unless you pass `--force-config`.
-5. `apply_container_engine_to_config` sets `containerEngine` when you pass `--container-engine`.
+5. `apply_container_engine_to_config` sets `containerEngine` and `containerEngineUrl`. It changes nothing when the active profile already has the engine, so a custom URL stays.
 6. `write_install_receipt` records `install_method=install` or `install-airgap`.
 7. `copy_bundled_scripts` copies `install.sh` and `uninstall.sh` to the platform's scripts directory.
 8. `install_init_unit` installs the systemd, OpenRC or other unit and starts the daemon.
@@ -225,7 +225,7 @@ A fresh install writes the install receipt before the first start. An upgrade or
 
 An upgrade needs an installed binary and an `install-receipt`. The control service and the data plane keep running until the new binary passes its checksum. After that, fat and thin upgrades differ; see [Fat and thin upgrades](#fat-and-thin-upgrades).
 
-1. Read the receipt: `installed_version`, `os`, `arch`, `container_engine`, `source_url`, `binary_sha256`.
+1. Read the receipt: `installed_version`, `os`, `arch`, `source_url`, `binary_sha256`. The engine comes from `--container-engine`, else from the active profile in `config.yaml`, else from `container_engine` in the receipt.
 2. Resolve the target version from `--version=`, or from GitHub's latest release.
 3. Copy `/etc/edgelet/config.yaml` to `/var/backups/edgelet/config.yaml.<timestamp>`.
 4. `cache_binary` copies the current thin binary to `cache/edgelet-<version>-<os>-<arch>`.
