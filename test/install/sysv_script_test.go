@@ -27,6 +27,7 @@ func TestSysvScript(t *testing.T) {
 		"/usr/libexec/edgelet/edgelet-shutdown", dir+"/shutdown",
 		"/var/log/edgelet", dir,
 		"/var/run", dir,
+		"/var/lock/subsys", dir,
 		"RESTART_WAIT=2", "RESTART_WAIT=0",
 	).Replace(string(data))
 	for name, body := range map[string]string{

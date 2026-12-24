@@ -648,7 +648,7 @@ start() {
     fi
     echo $! >"$LOOP_PID"
     if [ -d "${LOCK%/*}" ]; then
-        : >"$LOCK"
+        touch "$LOCK" || true
     fi
 }
 
@@ -2616,7 +2616,7 @@ start() {
     fi
     echo $! >"$LOOP_PID"
     if [ -d "${LOCK%/*}" ]; then
-        : >"$LOCK"
+        touch "$LOCK" || true
     fi
 }
 
