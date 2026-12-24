@@ -23,6 +23,9 @@ func ReapManagedShimsUntilClear(_ string, _ time.Duration) error {
 	return errors.New("managed shim reap is only supported on linux")
 }
 
+// EmbeddedContainerdPID is only supported on Linux.
+func EmbeddedContainerdPID() (int, error) { return 0, nil }
+
 // ReapShimsForStaleTask is only supported on Linux.
 func ReapShimsForStaleTask(_ string, _ string, _ time.Duration) error {
 	return errors.New("managed shim reap is only supported on linux")

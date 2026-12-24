@@ -802,17 +802,6 @@ stop_edgelet_dataplane_processes() {
     done
 }
 
-start_edgelet_dataplane_process() {
-    if pgrep -f '[e]dgelet runtime-bootstrap' >/dev/null 2>&1; then
-        return 0
-    fi
-    if pgrep -f '[e]dgelet-containerd-child' >/dev/null 2>&1; then
-        return 0
-    fi
-    mkdir -p /var/log/edgelet
-    /usr/local/bin/edgelet runtime-bootstrap >>/var/log/edgelet/containerd.log 2>&1 &
-}
-
 start_edgelet_containerd_unit() {
     _init="$1"
     _restart="$2"
@@ -840,8 +829,8 @@ start_edgelet_containerd_unit() {
         *)
             if [ "$_restart" = true ]; then
                 info "Embedded bundle hash changed; restarting edgelet-containerd (data plane)"
+                # The daemon starts containerd here. A second process would fight it for the socket.
                 stop_edgelet_containerd_unit "${_init}"
-                start_edgelet_dataplane_process
             fi
             ;;
     esac
@@ -1183,7 +1172,10 @@ stop_systemd() {
     if systemctl is-active --quiet edgelet 2>/dev/null; then
         systemctl stop edgelet
     fi
-    systemctl disable edgelet edgelet-containerd 2>/dev/null || true
+    # One call per unit: systemctl disables none of them when one does not exist.
+    for _unit in edgelet edgelet-containerd; do
+        systemctl disable "$_unit" 2>/dev/null || true
+    done
     rm -f /etc/systemd/system/edgelet.service
     rm -f /etc/systemd/system/edgelet-containerd.service
     rm -rf /etc/systemd/system/edgelet.service.d
@@ -1203,7 +1195,8 @@ stop_openrc() {
     rc-service edgelet stop 2>/dev/null || true
     rc-update del edgelet-containerd default 2>/dev/null || true
     rc-update del edgelet default 2>/dev/null || true
-    rm -f /etc/init.d/edgelet /etc/init.d/edgelet-containerd
+    rc-update del edgelet-cgroup-prep sysinit 2>/dev/null || true
+    rm -f /etc/init.d/edgelet /etc/init.d/edgelet-containerd /etc/init.d/edgelet-cgroup-prep
     info "OpenRC service removed."
 }
 
@@ -1285,7 +1278,14 @@ remove_init_service() {
     fi
 }
 
+# Nothing takes the microservices over after an uninstall, so the daemon must
+# stop them, also with shutdownPolicy=leave-running.
+if [ "$OS" = linux ]; then
+    mkdir -p /run/edgelet
+    echo requested > /run/edgelet/drain-on-stop
+fi
 remove_init_service
+rm -f /run/edgelet/drain-on-stop
 lazy_umount_edgelet
 
 rm -f "$BINARY_PATH"
@@ -2177,17 +2177,6 @@ stop_edgelet_dataplane_processes() {
     done
 }
 
-start_edgelet_dataplane_process() {
-    if pgrep -f '[e]dgelet runtime-bootstrap' >/dev/null 2>&1; then
-        return 0
-    fi
-    if pgrep -f '[e]dgelet-containerd-child' >/dev/null 2>&1; then
-        return 0
-    fi
-    mkdir -p /var/log/edgelet
-    /usr/local/bin/edgelet runtime-bootstrap >>/var/log/edgelet/containerd.log 2>&1 &
-}
-
 start_edgelet_containerd_unit() {
     _init="$1"
     _restart="$2"
@@ -2215,8 +2204,8 @@ start_edgelet_containerd_unit() {
         *)
             if [ "$_restart" = true ]; then
                 info "Embedded bundle hash changed; restarting edgelet-containerd (data plane)"
+                # The daemon starts containerd here. A second process would fight it for the socket.
                 stop_edgelet_containerd_unit "${_init}"
-                start_edgelet_dataplane_process
             fi
             ;;
     esac
@@ -2558,7 +2547,10 @@ stop_systemd() {
     if systemctl is-active --quiet edgelet 2>/dev/null; then
         systemctl stop edgelet
     fi
-    systemctl disable edgelet edgelet-containerd 2>/dev/null || true
+    # One call per unit: systemctl disables none of them when one does not exist.
+    for _unit in edgelet edgelet-containerd; do
+        systemctl disable "$_unit" 2>/dev/null || true
+    done
     rm -f /etc/systemd/system/edgelet.service
     rm -f /etc/systemd/system/edgelet-containerd.service
     rm -rf /etc/systemd/system/edgelet.service.d
@@ -2578,7 +2570,8 @@ stop_openrc() {
     rc-service edgelet stop 2>/dev/null || true
     rc-update del edgelet-containerd default 2>/dev/null || true
     rc-update del edgelet default 2>/dev/null || true
-    rm -f /etc/init.d/edgelet /etc/init.d/edgelet-containerd
+    rc-update del edgelet-cgroup-prep sysinit 2>/dev/null || true
+    rm -f /etc/init.d/edgelet /etc/init.d/edgelet-containerd /etc/init.d/edgelet-cgroup-prep
     info "OpenRC service removed."
 }
 
@@ -2660,7 +2653,14 @@ remove_init_service() {
     fi
 }
 
+# Nothing takes the microservices over after an uninstall, so the daemon must
+# stop them, also with shutdownPolicy=leave-running.
+if [ "$OS" = linux ]; then
+    mkdir -p /run/edgelet
+    echo requested > /run/edgelet/drain-on-stop
+fi
 remove_init_service
+rm -f /run/edgelet/drain-on-stop
 lazy_umount_edgelet
 
 rm -f "$BINARY_PATH"
@@ -3249,6 +3249,21 @@ fi
 
 info "Version: ${EDGELET_VERSION}"
 
+# keeps_workloads is true when the binary can restart containerd without
+# starting microservices a second time.
+keeps_workloads() {
+    "$1" version --verbose 2>/dev/null | grep -q '^  workload handover: yes$'
+}
+
+# daemon_runs_containerd is true on a node without a separate containerd service.
+daemon_runs_containerd() {
+    case "$1" in
+        systemd) [ ! -f /etc/systemd/system/edgelet-containerd.service ] ;;
+        openrc) [ ! -f /etc/init.d/edgelet-containerd ] ;;
+        *) ! pgrep -f '[e]dgelet runtime-bootstrap' >/dev/null 2>&1 ;;
+    esac
+}
+
 # replace_staged_edgelet_binary installs a staged thin binary.
 # When the ready embed hash requires a data-plane restart, drain and verify
 # while control is still up, stop the data plane, then replace the binary.
@@ -3266,8 +3281,18 @@ replace_staged_edgelet_binary() {
         if should_restart_data_plane "$CONTAINER_ENGINE" "$_old_embed" "$_new_embed"; then
             OTA_RESTART_DATA_PLANE=true
             info "Embed hash: ${_old_embed:-<none>} -> ${_new_embed}; data-plane restart required"
-            quiesce_data_plane_for_replace "$_staged" || die "Data-plane drain did not verify; binary was not replaced"
+            if keeps_workloads "$BINARY_PATH" && keeps_workloads "$_staged"; then
+                info "Microservices keep running; handing them over"
+                mkdir -p /run/edgelet
+                echo requested > /run/edgelet/hand-over
+            else
+                quiesce_data_plane_for_replace "$_staged" || die "Data-plane drain did not verify; binary was not replaced"
+            fi
+            # On a node with one service the daemon runs containerd. Left running, it
+            # would hold the socket while edgelet-containerd starts a second containerd.
+            daemon_runs_containerd "$INIT" && stop_edgelet_service "$INIT"
             stop_edgelet_containerd_unit "$INIT"
+            rm -f /run/edgelet/hand-over
         else
             stop_edgelet_service "$INIT"
         fi
@@ -3920,6 +3945,21 @@ fi
 
 info "Version: ${EDGELET_VERSION}"
 
+# keeps_workloads is true when the binary can restart containerd without
+# starting microservices a second time.
+keeps_workloads() {
+    "$1" version --verbose 2>/dev/null | grep -q '^  workload handover: yes$'
+}
+
+# daemon_runs_containerd is true on a node without a separate containerd service.
+daemon_runs_containerd() {
+    case "$1" in
+        systemd) [ ! -f /etc/systemd/system/edgelet-containerd.service ] ;;
+        openrc) [ ! -f /etc/init.d/edgelet-containerd ] ;;
+        *) ! pgrep -f '[e]dgelet runtime-bootstrap' >/dev/null 2>&1 ;;
+    esac
+}
+
 # replace_staged_edgelet_binary installs a staged thin binary.
 # When the ready embed hash requires a data-plane restart, drain and verify
 # while control is still up, stop the data plane, then replace the binary.
@@ -3937,8 +3977,18 @@ replace_staged_edgelet_binary() {
         if should_restart_data_plane "$CONTAINER_ENGINE" "$_old_embed" "$_new_embed"; then
             OTA_RESTART_DATA_PLANE=true
             info "Embed hash: ${_old_embed:-<none>} -> ${_new_embed}; data-plane restart required"
-            quiesce_data_plane_for_replace "$_staged" || die "Data-plane drain did not verify; binary was not replaced"
+            if keeps_workloads "$BINARY_PATH" && keeps_workloads "$_staged"; then
+                info "Microservices keep running; handing them over"
+                mkdir -p /run/edgelet
+                echo requested > /run/edgelet/hand-over
+            else
+                quiesce_data_plane_for_replace "$_staged" || die "Data-plane drain did not verify; binary was not replaced"
+            fi
+            # On a node with one service the daemon runs containerd. Left running, it
+            # would hold the socket while edgelet-containerd starts a second containerd.
+            daemon_runs_containerd "$INIT" && stop_edgelet_service "$INIT"
             stop_edgelet_containerd_unit "$INIT"
+            rm -f /run/edgelet/hand-over
         else
             stop_edgelet_service "$INIT"
         fi

@@ -96,10 +96,10 @@ The CNI configuration is `/var/lib/edgelet-containerd/cni/conf/10-edgelet.confli
 When the data plane starts (`edgelet runtime-bootstrap`, or the embedded start of a single binary), Edgelet prepares the runtime in this order:
 
 1. Stop orphaned containerd child processes.
-2. Reap the managed shims for the Edgelet socket.
-3. Remove stale task directories under the state tree (`io.containerd.runtime.v2.task/`). A task directory without a valid `address` file is removed. A removal that fails with `EBUSY` is retried and logged, and doesn't stop the start.
+2. If the host has started since the last containerd start, clear the runtime state under `/var/lib/edgelet-containerd/state`. The containers in it are gone.
+3. Otherwise keep the running containers, and stop only those that the new containerd cannot take over. See [Edgelet workload continuity](workload-continuity.md#after-a-crash).
 
-The image cache under `/var/lib/edgelet-containerd/root` is kept. Edgelet wipes all containerd state (`CleanupRuntimeArtifacts`) only when containerd fails to start, the start is retried, and the shim reap reports no remaining processes.
+The image cache under `/var/lib/edgelet-containerd/root` is kept. When containerd fails to start twice, Edgelet stops all containers and shims, clears the runtime state and tries a last time.
 
 ### Customise containerd
 

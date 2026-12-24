@@ -49,6 +49,7 @@ processes bound to /run/edgelet/containerd.sock. Used by edgelet-containerd stop
 		Args: cobra.NoArgs,
 		RunE: runRuntimeReapOrphans,
 	}
+	reapCmd.Flags().Bool("force", false, "Stop containers left without containerd, also when no drain was verified")
 	cmd.AddCommand(reapCmd)
 
 	return cmd
@@ -102,10 +103,15 @@ func runRuntimeReapOrphans(cmd *cobra.Command, args []string) error {
 		return run.NewCLIError(run.CodeInternal, "cli context is nil", nil)
 	}
 
+	force, err := cmd.Flags().GetBool("force")
+	if err != nil {
+		return run.NewCLIError(run.CodeInvalidArgument, fmt.Sprintf("invalid --force: %v", err), err)
+	}
+
 	var result *runtimecmd.ReapOrphansResult
 	reqErr := run.WithSpinner(appCtx, "Reaping data-plane orphans...", func() error {
 		var err error
-		result, err = runtimecmd.ReapOrphans()
+		result, err = runtimecmd.ReapOrphans(force)
 		return err
 	})
 	if reqErr != nil {

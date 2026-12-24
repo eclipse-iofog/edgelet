@@ -317,10 +317,12 @@ Operator commands (`edgelet ms`, `edgelet deploy` and the others) run in the thi
 | Upgrade | When | What `install.sh` does |
 | --- | --- | --- |
 | Thin | `containerEngine=edgelet`, and the ready `data/current` already matches the new embed hash | Replaces the thin binary and restarts the `edgelet` service only. Workloads keep running. |
-| Fat | `containerEngine=edgelet`, and the ready `data/current` is missing or has another embed hash | Drains and verifies, stops the data plane, replaces the thin binary, then starts the data plane and the control service. |
+| Fat | `containerEngine=edgelet`, and the ready `data/current` is missing or has another embed hash | Stops the data plane, replaces the thin binary, then starts the data plane and the control service. Workloads keep running when both versions can hand them over. Otherwise they are drained first. |
 | `docker` or `podman` | The engine isn't `edgelet` | Restarts the control service only. `edgelet-containerd` never restarts. |
 
-A fat upgrade runs in this order while the control service is still up:
+A version can hand workloads over when `edgelet version --verbose` prints `workload handover: yes`. If the installed and the new version both do, `install.sh` stops the data plane without a drain and prints `Microservices keep running; handing them over`. WebAssembly workloads whose shim cannot be taken over restart once. A rollback follows the same rule.
+
+In all other cases, such as an upgrade from v1.1.5, a fat upgrade runs in this order while the control service is still up:
 
 1. Drain the labelled workloads through CRI (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`.
 2. If the verify fails, `install.sh` exits with an error and prints `Data-plane drain did not verify; binary was not replaced`. The installed binary, the receipt and the workload shims stay as they were.
@@ -328,7 +330,7 @@ A fat upgrade runs in this order while the control service is still up:
 
 When the new embed hash differs from the ready `data/current`, the drain unpacks only the fat runtime to `{diskDirectory}/data/.runtime-drain/edgelet` (by default `/var/lib/edgelet/data/.runtime-drain/edgelet`) and runs it from there. It doesn't extract the rest of the bundle or change `data/current`. The directory is created with mode `0750`, so `/run` can stay mounted `noexec`. The drain writes its verify marker to `/run/edgelet/drain-verified`.
 
-A Controller-driven upgrade starts `install.sh` as a detached process. Its output goes to `/var/log/edgelet/ota-install.log`, which is emptied at the start of each attempt. A non-zero exit is recorded in the Edgelet log.
+A Controller-driven upgrade starts `/usr/share/edgelet/install.sh` as a detached process. At each start, Edgelet replaces `install.sh` and `uninstall.sh` in that directory with those of its own version and keeps the `GITHUB_REPO` line. Other local changes to these files are lost. Set `EDGELET_GITHUB_REPO` for another download address. Its output goes to `/var/log/edgelet/ota-install.log`, which is emptied at the start of each attempt. A non-zero exit is recorded in the Edgelet log.
 
 To see which bundle is installed and which one a binary carries:
 

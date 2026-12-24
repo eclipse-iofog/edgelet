@@ -171,17 +171,6 @@ stop_edgelet_dataplane_processes() {
     done
 }
 
-start_edgelet_dataplane_process() {
-    if pgrep -f '[e]dgelet runtime-bootstrap' >/dev/null 2>&1; then
-        return 0
-    fi
-    if pgrep -f '[e]dgelet-containerd-child' >/dev/null 2>&1; then
-        return 0
-    fi
-    mkdir -p /var/log/edgelet
-    /usr/local/bin/edgelet runtime-bootstrap >>/var/log/edgelet/containerd.log 2>&1 &
-}
-
 start_edgelet_containerd_unit() {
     _init="$1"
     _restart="$2"
@@ -209,8 +198,8 @@ start_edgelet_containerd_unit() {
         *)
             if [ "$_restart" = true ]; then
                 info "Embedded bundle hash changed; restarting edgelet-containerd (data plane)"
+                # The daemon starts containerd here. A second process would fight it for the socket.
                 stop_edgelet_containerd_unit "${_init}"
-                start_edgelet_dataplane_process
             fi
             ;;
     esac

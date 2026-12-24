@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/eclipse-iofog/edgelet/internal/constants"
 )
 
 func TestDescribeStartupFailureNilReturnsExitedEarly(t *testing.T) {
@@ -163,8 +165,6 @@ func TestStopGracefulReturnsNilWhenServiceDone(t *testing.T) {
 }
 
 func TestReapManagedShimsEscalatesToSigkill(t *testing.T) {
-	svc := NewService()
-
 	prevBudgetFn := shimReapBudgetFn
 	prevPoll := containerdShimReapPollInterval
 	prevFinder := findManagedShimPIDs
@@ -208,7 +208,7 @@ func TestReapManagedShimsEscalatesToSigkill(t *testing.T) {
 		return nil
 	}
 
-	if err := svc.reapManagedShims(); err != nil {
+	if err := ReapManagedShimsForSocket(constants.EdgeletContainerdSocket, DefaultShimReapBudgetCap); err != nil {
 		t.Fatalf("expected reap to succeed, got: %v", err)
 	}
 
@@ -224,8 +224,6 @@ func TestReapManagedShimsEscalatesToSigkill(t *testing.T) {
 }
 
 func TestReapManagedShimsTimesOut(t *testing.T) {
-	svc := NewService()
-
 	prevBudgetFn := shimReapBudgetFn
 	prevPoll := containerdShimReapPollInterval
 	prevFinder := findManagedShimPIDs
@@ -254,7 +252,7 @@ func TestReapManagedShimsTimesOut(t *testing.T) {
 		return nil
 	}
 
-	err := svc.reapManagedShims()
+	err := ReapManagedShimsForSocket(constants.EdgeletContainerdSocket, DefaultShimReapBudgetCap)
 	if err == nil {
 		t.Fatal("expected timeout error while shim remains alive")
 	}

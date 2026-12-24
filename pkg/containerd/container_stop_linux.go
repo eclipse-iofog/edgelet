@@ -51,7 +51,19 @@ var (
 //
 // With a containerID only that container is stopped.
 func stopContainers(containerID string, budget time.Duration) error {
+	return stopMatchingContainers(containerID, budget, func(containerProcess) bool { return true })
+}
+
+// stopUnknownContainers ends containers that have no task directory. The next
+// containerd cannot take them over. Edgelet up to v1.1.5 left such containers.
+func stopUnknownContainers(budget time.Duration) error {
+	known := taskContainerIDs()
+	return stopMatchingContainers("", budget, func(p containerProcess) bool { return !known[p.containerID] })
+}
+
+func stopMatchingContainers(containerID string, budget time.Duration, match func(containerProcess) bool) error {
 	procs, err := findContainerProcesses(containerID)
+	procs = slices.DeleteFunc(procs, func(p containerProcess) bool { return !match(p) })
 	if err != nil {
 		return fmt.Errorf("discover container processes: %w", err)
 	}
@@ -66,7 +78,7 @@ func stopContainers(containerID string, budget time.Duration) error {
 		signalContainerProcess(pid, syscall.SIGTERM)
 	}
 	grace := min(containerStopGraceCap, budget/3)
-	procs, err = waitForContainerProcesses(containerID, grace, func(p containerProcess) bool { return !p.sandbox }, nil)
+	procs, err = waitForContainerProcesses(containerID, grace, func(p containerProcess) bool { return !p.sandbox && match(p) }, nil)
 	if err != nil {
 		return err
 	}
@@ -76,7 +88,7 @@ func stopContainers(containerID string, budget time.Duration) error {
 
 	// Kill on every pass: a process can start another one between two passes.
 	force := max(min(containerStopForceCap, budget/3), containerStopPollInterval)
-	procs, err = waitForContainerProcesses(containerID, force, func(containerProcess) bool { return true }, func(pid int) {
+	procs, err = waitForContainerProcesses(containerID, force, match, func(pid int) {
 		signalContainerProcess(pid, syscall.SIGKILL)
 	})
 	if err != nil {

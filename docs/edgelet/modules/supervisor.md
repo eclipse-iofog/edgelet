@@ -106,7 +106,7 @@ Supervisor does not expose HTTP routes. Operator-facing control:
 |---------|----------------|
 | Daemon exits on start | DB migration failure, containerd not prestarted for `edgelet` engine |
 | `WARNING` daemon status | Docker/Podman socket unavailable after retry budget |
-| Immediate restart (control `edgelet.service`) | Embedded containerd unexpected exit while the supervisor owns the child (fail-fast handler) |
+| Restart of the daemon (control `edgelet.service`) | Embedded containerd exited five times within five minutes, or gave no answer for four minutes, while the supervisor owns the child |
 | Reload rejected | Config validation failed; Controller client skips fog config POST |
 
 See [Troubleshoot Edgelet](../troubleshooting.md).

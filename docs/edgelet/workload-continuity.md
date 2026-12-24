@@ -70,7 +70,7 @@ Data-plane stop: `systemctl stop edgelet-containerd` (OpenRC: `rc-service edgele
 
 Control-only restart (`systemctl restart edgelet`, or a thin OTA whose ready embed hash already matches) leaves workloads running.
 
-`edgelet runtime drain` still drains through the control plane when it is up. `edgelet runtime drain --direct` is the CRI path used when the control socket is down. `reap-orphans` skips when `/run/edgelet/drain-verified` is absent.
+`edgelet runtime drain` still drains through the control plane when it is up. `edgelet runtime drain --direct` is the CRI path used when the control socket is down. `reap-orphans` skips when `/run/edgelet/drain-verified` is absent, unless you add `--force`.
 
 Full embedded shutdown (backup, uninstall, wipe):
 
@@ -102,9 +102,15 @@ flowchart LR
 
 ### After a crash
 
-When embedded containerd ends without a drain, for example after a crash or `kill -9`, its containers keep running for a moment without containerd. Before Edgelet starts containerd again, it stops them: SIGTERM, up to 10 seconds to end, then SIGKILL. It does not use the stop signal set in the image. The control plane then starts each microservice once. Expect a short outage of all microservices on the node.
+When embedded containerd exits, Edgelet starts it again after one second and takes the running microservices over. They keep running, with the same container IDs. Containerd that gives no answer for two minutes is killed and started again in the same way. After five exits within five minutes the process ends, so that the init system can start it again. Microservices also keep running when `edgelet runtime-bootstrap` or the daemon is killed and started again.
 
-The same happens to every container that an earlier Edgelet version left running without containerd, so a node that runs microservices twice is repaired when the data plane restarts.
+Some containers cannot be taken over. Edgelet stops them before it starts containerd, and the control plane then starts each of them once:
+
+- WebAssembly containers whose shim cannot hand them to a new containerd.
+- WebAssembly containers whose shim has ended.
+- Containers that containerd does not know, for example those that an earlier Edgelet version left running next to their replacement. They get SIGTERM, up to 10 seconds to end, then SIGKILL. Edgelet does not use the stop signal set in the image.
+
+After a reboot of the host, Edgelet clears the old runtime state and starts every microservice again.
 
 ### Wrong-order manual restart (embedded split)
 
@@ -130,7 +136,11 @@ Repeated `edgelet-containerd` restarts can fail with `rename extracted bundle: f
 
 Until `edgelet-containerd.service` is active with runtime split, a monolithic `systemctl restart edgelet` still drains MS (`shutdownPolicy=drain-all` default). Expect brief MS outage.
 
-With `shutdownPolicy: leave-running`, a monolithic Edgelet skips the drain, but containerd stops with the daemon. Microservices get SIGTERM, up to 10 seconds, then SIGKILL, and start again with the daemon. Use the default `drain-all` for workloads that need more time or another stop signal, such as databases.
+With `shutdownPolicy: leave-running`, a monolithic Edgelet skips the drain. Containerd stops with the daemon, and the microservices keep running until the next start takes them over. The exceptions are listed in [After a crash](#after-a-crash). To stop the microservices cleanly for one stop only, run `edgelet shutdown --drain` and then stop the service at once. Otherwise the init system starts the daemon again after a few seconds, and the microservices with it:
+
+```bash
+sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
+```
 
 Migration: enable `edgelet-containerd`, install `edgelet.service.d/edgelet.conf` drop-in, restart data plane then control.
 
@@ -149,7 +159,8 @@ Changing `containerEngine` still requires quiesce, MS cleanup, `pendingRestart`,
 | Change | Restart |
 |--------|---------|
 | Thin OTA: ready `data/current` embed hash matches the new binary | `edgelet` only. Workloads stay up. |
-| Fat OTA: embed hash changed, or `data/current` is missing or not ready | Drain and verify, then stop the data plane, replace the binary, start the data plane, start control. Verify failure aborts; the old binary stays and shims are not reaped. |
+| Fat OTA: embed hash changed, or `data/current` is missing or not ready. Both versions can hand microservices over | Stop the data plane without a drain, replace the binary, start the data plane, start control. Workloads stay up. |
+| Fat OTA where one of the two versions cannot hand microservices over | Drain and verify, then stop the data plane, replace the binary, start the data plane, start control. Verify failure aborts; the old binary stays and shims are not reaped. |
 | docker / podman | Control only. `edgelet-containerd` is not restarted. |
 
 See [Install Edgelet](installation.md#fat-and-thin-upgrades).

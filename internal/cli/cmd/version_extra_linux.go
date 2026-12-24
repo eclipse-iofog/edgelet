@@ -19,5 +19,7 @@ func formatVerboseVersionDetails() string {
 	} else {
 		_, _ = b.WriteString("  fat runtime: (not extracted)\n")
 	}
+	// The installer reads this line to decide whether an upgrade or rollback must drain first.
+	_, _ = b.WriteString("  workload handover: yes\n")
 	return b.String()
 }

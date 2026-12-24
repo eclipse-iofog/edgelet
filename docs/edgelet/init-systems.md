@@ -53,7 +53,7 @@ Preflight on the thin `/usr/local/bin/edgelet` uses a procfs/cgroupfs-only probe
 
 `edgelet shutdown` tries EdgeletAPI graceful stop, then SIGTERM/SIGKILL fallback. Drain / leave-running policy is defined in [Edgelet workload continuity](workload-continuity.md); init templates only define the stop entry.
 
-`TimeoutStopSec=120` on systemd is `shutdownGracePeriodSeconds` (90) plus a 30 second buffer. The data-plane unit uses the same 120 second budget for CRI drain and, after verify, stopping containerd and shim reap. `systemctl stop edgelet-containerd` and `rc-service edgelet-containerd stop` send SIGTERM to `edgelet runtime-bootstrap`. That process drains labeled workloads through CRI and verifies before it stops containerd. Verify failure leaves containerd running and does not reap shims. procd, sysvinit, s6, runit, and upstart have no separate containerd unit; `install.sh` signals the same `runtime-bootstrap` process when a fat upgrade must stop the data plane.
+`TimeoutStopSec=120` on systemd is `shutdownGracePeriodSeconds` (90) plus a 30 second buffer. The data-plane unit uses the same 120 second budget for CRI drain and, after verify, stopping containerd and shim reap. `systemctl stop edgelet-containerd` and `rc-service edgelet-containerd stop` send SIGTERM to `edgelet runtime-bootstrap`. That process drains labeled workloads through CRI and verifies before it stops containerd. Verify failure leaves containerd running and does not reap shims. procd, sysvinit, s6, runit, and upstart have no separate containerd unit; the daemon runs containerd itself, and `install.sh` stops the daemon when a fat upgrade must stop the data plane.
 
 `edgelet-containerd` runs `edgelet runtime reap-orphans` after stop (systemd `ExecStopPost`, OpenRC stop hook). Reap runs only when `/run/edgelet/drain-verified` exists: an incomplete drain does not reap shims. Embedded engine uses `edgelet.service.d/edgelet.conf` drop-in with `EDGELET_RUNTIME_SPLIT=1`.
 
@@ -76,7 +76,7 @@ Enable `edgelet-containerd.service` before `edgelet.service` for embedded split.
 
 Data-plane stop: `KillMode=process` stays on `edgelet-containerd.service`. Stopping that unit signals `runtime-bootstrap`, which drains and verifies before containerd stops. A failed verify does not reap shims and does not exit the parent (containerd keeps serving). See [Edgelet workload continuity](workload-continuity.md#embedded-engine-runtime-split).
 
-Unexpected containerd child exit: if the embedded containerd process dies while `runtime-bootstrap` is running, the parent logs the exit and exits with status 1. systemd `Restart=always` on `edgelet-containerd.service` starts a new data plane. That path is separate from a failed drain verify (which leaves the unit running).
+Unexpected containerd child exit: if the embedded containerd process dies while `runtime-bootstrap` is running, the parent logs the exit and starts containerd again after one second. Microservices keep running. After five exits within five minutes the parent exits with status 1, and systemd `Restart=always` on `edgelet-containerd.service` starts a new data plane. That path is separate from a failed drain verify (which leaves the unit running).
 
 Data-plane crash-loop guard: `edgelet-containerd.service` uses `StartLimitIntervalSec=300`, `StartLimitBurst=5`, and `RestartSec=5s`. After five rapid failures within 300s, systemd stops auto-restarting until `systemctl reset-failed edgelet-containerd`. OpenRC stub uses `respawn_max=5`, `respawn_period=300`, `respawn_delay=5` (parity).
 
