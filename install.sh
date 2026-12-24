@@ -3362,6 +3362,15 @@ daemon_runs_containerd() {
     esac
 }
 
+# drop_other_runtime removes the data/current link if it belongs to another
+# version than the new binary. With docker and podman, v1.1.5 and earlier start
+# the runtime behind this link, whatever its version. Without the link they use
+# their own.
+drop_other_runtime() {
+    [ "$CONTAINER_ENGINE" != "edgelet" ] && [ -n "$1" ] || return 0
+    [ "$(installed_embed_hash)" = "$1" ] || rm -f "$(edgelet_data_root)/data/current"
+}
+
 # replace_staged_edgelet_binary installs a staged thin binary.
 # When the ready embed hash requires a data-plane restart, drain and verify
 # while control is still up, stop the data plane, then replace the binary.
@@ -3393,6 +3402,7 @@ replace_staged_edgelet_binary() {
             rm -f /run/edgelet/hand-over
         else
             stop_edgelet_service "$INIT"
+            drop_other_runtime "$_new_embed"
         fi
     else
         stop_edgelet_daemon_desktop "$OS"
@@ -3496,6 +3506,10 @@ _staged="${TMPDIR}/edgelet-bin"
 download_or_stage_binary "$_staged"
 verify_binary_checksum "$_staged"
 install_dirs "$OS"
+if [ "$OS" = "linux" ]; then
+    chmod 755 "$_staged" || die "Cannot prepare staged binary: ${_staged}"
+    drop_other_runtime "$(binary_embed_hash "$_staged")"
+fi
 install_binary_file "$_staged" "$BINARY_PATH"
 install_config_samples
 apply_container_engine_to_config
@@ -4124,6 +4138,15 @@ daemon_runs_containerd() {
     esac
 }
 
+# drop_other_runtime removes the data/current link if it belongs to another
+# version than the new binary. With docker and podman, v1.1.5 and earlier start
+# the runtime behind this link, whatever its version. Without the link they use
+# their own.
+drop_other_runtime() {
+    [ "$CONTAINER_ENGINE" != "edgelet" ] && [ -n "$1" ] || return 0
+    [ "$(installed_embed_hash)" = "$1" ] || rm -f "$(edgelet_data_root)/data/current"
+}
+
 # replace_staged_edgelet_binary installs a staged thin binary.
 # When the ready embed hash requires a data-plane restart, drain and verify
 # while control is still up, stop the data plane, then replace the binary.
@@ -4155,6 +4178,7 @@ replace_staged_edgelet_binary() {
             rm -f /run/edgelet/hand-over
         else
             stop_edgelet_service "$INIT"
+            drop_other_runtime "$_new_embed"
         fi
     else
         stop_edgelet_daemon_desktop "$OS"
@@ -4258,6 +4282,10 @@ _staged="${TMPDIR}/edgelet-bin"
 download_or_stage_binary "$_staged"
 verify_binary_checksum "$_staged"
 install_dirs "$OS"
+if [ "$OS" = "linux" ]; then
+    chmod 755 "$_staged" || die "Cannot prepare staged binary: ${_staged}"
+    drop_other_runtime "$(binary_embed_hash "$_staged")"
+fi
 install_binary_file "$_staged" "$BINARY_PATH"
 install_config_samples
 apply_container_engine_to_config

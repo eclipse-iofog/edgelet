@@ -250,7 +250,7 @@ A rollback needs the `previous-release` file from the last successful upgrade.
 1. Read `previous_version`, `previous_os`, `previous_arch`, `previous_download_url` and `config_backup_path`.
 2. Use the cached binary `cache/edgelet-<previous_version>-<os>-<arch>` if it exists.
 3. Otherwise use `--bin-path` (with `--airgap` if needed), or download from `previous_download_url`.
-4. Replace the binary as an upgrade does: drain and verify before stopping the data plane when the embed hash requires it, otherwise stop the control service only.
+4. Replace the binary as an upgrade does: drain and verify before stopping the data plane when the embed hash requires it, otherwise stop the control service only. With `docker` or `podman`, an install, upgrade or rollback also removes the `data/current` link if it belongs to another version. v1.1.5 and earlier would otherwise start that runtime instead of their own.
 5. Restore the configuration from `config_backup_path`, unless you pass `--force-config`.
 6. `install_init_unit` starts the services, the data plane first when it had to restart.
 7. After that succeeds, write the install receipt with `install_method=rollback`.

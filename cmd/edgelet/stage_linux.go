@@ -34,24 +34,13 @@ func stageAndRunDaemon(args []string) error {
 		}
 	}
 
-	fatPath, err := dataRuntimeBinary()
+	fatPath, err := embeddedRuntime{
+		isCurrent: dataRuntimeIsCurrent,
+		prepare:   dataEnsureExtracted,
+		binary:    dataRuntimeBinary,
+	}.path(engine)
 	if err != nil {
-		if err := dataEnsureExtracted(); err != nil {
-			return fmt.Errorf("prepare embedded runtime: %w", err)
-		}
-		fatPath, err = dataRuntimeBinary()
-		if err != nil {
-			return fmt.Errorf("locate fat runtime: %w", err)
-		}
-	} else if engine == constants.EngineEdgelet {
-		// Idempotent: refresh CNI/aux paths and current symlink even when fat is already on disk.
-		if err := dataEnsureExtracted(); err != nil {
-			return fmt.Errorf("prepare embedded runtime: %w", err)
-		}
-		fatPath, err = dataRuntimeBinary()
-		if err != nil {
-			return fmt.Errorf("locate fat runtime: %w", err)
-		}
+		return err
 	}
 
 	if len(args) > 1 && subcommand == "daemon" && os.Getenv("EDGELET_DAEMON") == "container" {
@@ -63,4 +52,27 @@ func stageAndRunDaemon(args []string) error {
 		return fmt.Errorf("exec %s: %w", fatPath, err)
 	}
 	return nil
+}
+
+// embeddedRuntime finds the fat runtime that belongs to this thin binary.
+type embeddedRuntime struct {
+	isCurrent func() bool
+	prepare   func() error
+	binary    func() (string, error)
+}
+
+// path returns the fat runtime to start. After an upgrade or a rollback the
+// runtime on disk belongs to another version, so this one is unpacked first,
+// with every engine. The embedded engine prepares its files at every start.
+func (r embeddedRuntime) path(engine string) (string, error) {
+	if engine == constants.EngineEdgelet || !r.isCurrent() {
+		if err := r.prepare(); err != nil {
+			return "", fmt.Errorf("prepare embedded runtime: %w", err)
+		}
+	}
+	path, err := r.binary()
+	if err != nil {
+		return "", fmt.Errorf("locate fat runtime: %w", err)
+	}
+	return path, nil
 }
