@@ -245,6 +245,7 @@ var requiredFiles = []string{
 	"bin/containerd-shim-runc-v2",
 	"bin/crun",
 	"bin/cni",
+	"bin/aux/ipset",
 	"bin/aux/xtables-nft-multi",
 	"bin/ip",
 	"bin/busybox",

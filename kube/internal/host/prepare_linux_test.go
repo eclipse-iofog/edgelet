@@ -52,6 +52,34 @@ func TestPrepareKernelLoadsModuleAndSetsValues(t *testing.T) {
 	}
 }
 
+func TestPrepareKernelFiltersIPv6(t *testing.T) {
+	for name, test := range map[string]struct {
+		filter, hasIPv6 bool
+		want            string
+	}{
+		"on":                {filter: true, hasIPv6: true, want: "1\n"},
+		"off":               {hasIPv6: true, want: "0\n"},
+		"host without IPv6": {filter: true, want: "0\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sys := t.TempDir()
+			for _, key := range []string{ipForward, bridgeCall, bridgeCallIPv6} {
+				writeSysctl(t, sys, key, "0\n")
+			}
+			if test.hasIPv6 {
+				writeSysctl(t, sys, ipv6+"/conf/all/forwarding", "0\n")
+			}
+			if err := prepareKernel(t.Context(), sys, Config{FilterIPv6: test.filter, Log: &bytes.Buffer{}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(filepath.Join(sys, bridgeCallIPv6))
+			if err != nil || string(body) != test.want {
+				t.Fatalf("%s is %q, %v", bridgeCallIPv6, body, err)
+			}
+		})
+	}
+}
+
 func TestPrepareKernelNamesModule(t *testing.T) {
 	sys := t.TempDir()
 	writeSysctl(t, sys, ipForward, "0\n")

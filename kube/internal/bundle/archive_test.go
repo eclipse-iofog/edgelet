@@ -20,6 +20,7 @@ bin/aux/
 bin/aux/ip6tables -> xtables-nft-multi
 bin/aux/ip6tables-restore -> xtables-nft-multi
 bin/aux/ip6tables-save -> xtables-nft-multi
+bin/aux/ipset
 bin/aux/iptables -> xtables-nft-multi
 bin/aux/iptables-restore -> xtables-nft-multi
 bin/aux/iptables-save -> xtables-nft-multi
@@ -196,6 +197,7 @@ func writeStage(t *testing.T) string {
 		"cni",
 		"ip",
 		"busybox",
+		filepath.Join("aux", "ipset"),
 		filepath.Join("aux", "xtables-nft-multi"),
 	}
 	for _, name := range files {

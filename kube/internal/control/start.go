@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
+	"github.com/eclipse-iofog/edgelet-kube/internal/cleanup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/helm"
+	"github.com/eclipse-iofog/edgelet-kube/internal/netpol"
 	"github.com/eclipse-iofog/edgelet-kube/internal/network"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
 	"github.com/eclipse-iofog/edgelet-kube/internal/place"
@@ -118,6 +120,9 @@ func returned(group *sync.WaitGroup, limit time.Duration) bool {
 // once the HelmChart API is served. The load balancer controller starts after
 // the Helm controller and writes the node IP onto LoadBalancer Services.
 // kube-proxy programs forwarding.
+// The network policy controller starts before kubelet, so that after a reboot
+// the pods meet the policies as early as possible. When it is disabled, the
+// rules of an earlier start are removed instead.
 // When servicelb is disabled, the load balancer does not start and those
 // Services stay pending. When the Helm controller is disabled, its CRD is not
 // applied, chart objects are not staged, and the controller does not start.
@@ -204,6 +209,7 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err := applyBundledPath(cfg.Server.PreferBundledBin, flagValue(kArgs, "cni-bin-dir")); err != nil {
 		return stop(err)
 	}
+	rt.launch(ctx, "network-policy", errCh, networkPolicy(cfg.Server, adminKubeconfig, thisNode))
 	rt.launch(ctx, "kubelet", errCh, func(ctx context.Context) error {
 		return startKubelet(ctx, kArgs, func() {
 			waitControllers(ctx, adminKubeconfig, controllerListen)
@@ -241,6 +247,36 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 
 // startLoadBalancer runs the in-process controller.
 var startLoadBalancer = servicelb.Run
+
+// networkPolicy enforces the policies, or removes the rules of an earlier
+// start when that is disabled.
+func networkPolicy(srv config.Server, kubeconfig, node string) func(context.Context) error {
+	if srv.DisableNetworkPolicy {
+		return removePolicies
+	}
+	return func(ctx context.Context) error {
+		startPolicies(ctx, netpol.Config{
+			Kubeconfig:  kubeconfig,
+			Node:        node,
+			ServiceCIDR: srv.ServiceCIDR,
+			NodePorts:   srv.ServiceNodePortRange,
+			Log:         os.Stderr,
+		})
+		return nil
+	}
+}
+
+// startPolicies runs the network policy controller.
+var startPolicies = netpol.Run
+
+// removePolicies removes the rules of the network policy controller. The
+// server works with them too, so a failure only goes to the log.
+var removePolicies = func(ctx context.Context) error {
+	if err := cleanup.RemovePolicies(ctx); err != nil && ctx.Err() == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: error: disable-network-policy is set, but old rules stay active: %v\n", err)
+	}
+	return nil
+}
 
 // startHelm runs the in-process Helm controller after its CRD is applied.
 var startHelm = helm.Run

@@ -59,6 +59,7 @@ aux_ready() {
 	matches_arch "$staged/ip" "$machine" || return 1
 	matches_arch "$staged/busybox" "$machine" || return 1
 	matches_arch "$staged/aux/xtables-nft-multi" "$machine" || return 1
+	matches_arch "$staged/aux/ipset" "$machine" || return 1
 	for name in iptables iptables-save iptables-restore ip6tables ip6tables-save ip6tables-restore; do
 		link_is "$staged/aux/$name" xtables-nft-multi || return 1
 	done
@@ -73,6 +74,14 @@ align_iptables_nft() {
 		rm -f "$aux/$name"
 		ln -s xtables-nft-multi "$aux/$name"
 	done
+}
+
+# stage_ipset adds ipset, which the NetworkPolicy rules need. The k3s-root
+# archive has it in bin/, outside the aux folder that the agent stage extracts.
+stage_ipset() {
+	tar -xf "$1/build/k3s-root-$2.tar" -C "$3" ./bin/ipset
+	mv "$3/bin/ipset" "$3/aux/ipset"
+	rmdir "$3/bin"
 }
 
 deps_present() {
@@ -137,8 +146,9 @@ ensure_aux() {
 		# iptables-save and iptables-restore on xtables-nft-multi. kube-proxy
 		# uses all three, so this bundle keeps the k3s-root nft links.
 		align_iptables_nft "$staged" || true
+		stage_ipset "$root" "$arch" "$staged"
 		if ! aux_ready "$machine" "$staged"; then
-			echo "agent source-build did not produce linux/$arch ip, busybox, and xtables-nft" >&2
+			echo "agent source-build did not produce linux/$arch ip, busybox, ipset, and xtables-nft" >&2
 			exit 1
 		fi
 	fi

@@ -147,6 +147,24 @@ check_apparmor() {
 	fi
 }
 
+# check_network_policy warns when the kernel cannot enforce NetworkPolicy. The
+# server tests it at every start, and names the reason in its log.
+check_network_policy() {
+	case $(config_value disable-network-policy) in
+	true | True | TRUE) return 0 ;;
+	esac
+	modules=$ROOT/lib/modules/$(uname -r)
+	if [ ! -e "$modules/modules.builtin" ]; then return 0; fi
+	missing=''
+	for module in ip_set ip_set_hash_ip ip_set_hash_net xt_set xt_physdev xt_multiport xt_NFLOG; do
+		if [ -d "$ROOT/sys/module/$module" ] || grep -q "/$module\.ko" "$modules/modules.builtin"; then continue; fi
+		if [ -z "$(find "$modules/" -name "$module.ko*" | head -n 1)" ]; then missing="$missing $module"; fi
+	done
+	if [ -n "$missing" ]; then
+		say "WARNING: NetworkPolicy objects will have no effect. The kernel modules are missing:$missing"
+	fi
+}
+
 architecture() {
 	case $(uname -m) in
 	x86_64 | amd64) echo amd64 ;;
@@ -298,6 +316,7 @@ trap 'rm -rf "${WORK:?}"' EXIT
 if [ -z "$BIN_PATH" ]; then fetch_release; fi
 prepare_selinux
 check_apparmor
+check_network_policy
 
 install_binary
 link_clients

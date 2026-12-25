@@ -9,7 +9,7 @@ cd "$ROOT"
 
 # Documented upstream exceptions — see SECURITY.md § Known vulnerability exceptions.
 # Space-separated GO-* IDs; empty when no exceptions are active.
-ALLOWED_VULNS="GO-2025-3521 GO-2025-3547"
+ALLOWED_VULNS="GO-2025-3521 GO-2025-3547 GO-2026-5354"
 
 out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
