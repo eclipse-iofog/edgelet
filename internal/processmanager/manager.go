@@ -966,7 +966,7 @@ func (pm *ProcessManager) reconcileLocalDesiredRunning(item *models.LocalDeploye
 		item.ObservedGeneration = item.Generation
 		item.FailureCount = 0
 	case "created":
-		if err := pm.startLocalMicroservice(item.LocalUUID); err != nil {
+		if err := pm.startStoredLocalMicroservice(item); err != nil {
 			if errors.Is(err, engine.ErrReconcilePaused) {
 				return
 			}
@@ -1008,7 +1008,7 @@ func (pm *ProcessManager) reconcileLocalDesiredRunning(item *models.LocalDeploye
 				return
 			}
 		}
-		if err := pm.startLocalMicroservice(item.LocalUUID); err != nil {
+		if err := pm.startStoredLocalMicroservice(item); err != nil {
 			if errors.Is(err, engine.ErrReconcilePaused) {
 				return
 			}
@@ -1151,6 +1151,17 @@ func (pm *ProcessManager) launchLocalDeployment(item *models.LocalDeployedMicros
 	item.LastTransitionAt = now
 	clearImagePullFailure(item.LocalUUID)
 	_ = persistLocalWorkloadIfPresent(item)
+}
+
+// startStoredLocalMicroservice starts the container of item. A container that cannot
+// start again is replaced, so item gets the container ID that is stored afterwards.
+func (pm *ProcessManager) startStoredLocalMicroservice(item *models.LocalDeployedMicroservice) error {
+	_ = persistLocalWorkloadIfPresent(item)
+	err := pm.startLocalMicroservice(item.LocalUUID)
+	if stored := loadLocalWorkload(item.LocalUUID); stored != nil && stored.ContainerID != "" {
+		item.ContainerID = stored.ContainerID
+	}
+	return err
 }
 
 func (pm *ProcessManager) startLocalMicroservice(microserviceUUID string) error {
@@ -2451,6 +2462,17 @@ func (pm *ProcessManager) RemoveMicroservice(microserviceUUID string) error {
 		return errors.New("process manager is not initialized")
 	}
 	return pm.containerManager.RemoveContainerByMicroserviceUUID(pm.operationContext(microserviceUUID), microserviceUUID, false, false)
+}
+
+// RemoveLocalMicroservice removes the container of a locally deployed microservice.
+// It finds the container by microservice, because the stored container ID can name
+// a container that has been replaced. The stored container is removed as well.
+func (pm *ProcessManager) RemoveLocalMicroservice(microserviceUUID, storedContainerID string) error {
+	err := pm.RemoveMicroservice(microserviceUUID)
+	if id := strings.TrimSpace(storedContainerID); id != "" {
+		err = errors.Join(err, pm.RemoveContainerByContainerID(id))
+	}
+	return err
 }
 
 // RemoveContainerByContainerID removes a runtime container by concrete container id.

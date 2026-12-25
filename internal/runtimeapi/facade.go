@@ -1141,8 +1141,8 @@ func (f *Facade) removeLocalWorkloadRecord(local *models.LocalDeployedMicroservi
 	local.LastTransitionAt = nowSec
 	local.DeletedAt = &nowSec
 	_ = f.db.UpsertLocalWorkload(local)
-	if strings.TrimSpace(local.ContainerID) != "" {
-		_ = processmanager.GetInstance().RemoveContainerByContainerID(local.ContainerID)
+	if err := processmanager.GetInstance().RemoveLocalMicroservice(uuid, local.ContainerID); err != nil {
+		logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("remove container of local microservice %s: %v", uuid, err))
 	}
 	disk := ""
 	if f.cfg != nil {

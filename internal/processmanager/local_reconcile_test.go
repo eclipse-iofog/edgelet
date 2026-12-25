@@ -296,6 +296,51 @@ func TestReconcileLocalDesiredRunning_CreatedNonRestartableRecreates(t *testing.
 	}
 }
 
+func TestReconcileLocalDesiredRunning_KeepsContainerIDOfRecreatedContainer(t *testing.T) {
+	for _, state := range []models.MicroserviceState{models.MicroserviceStateCreated, models.MicroserviceStateExiting} {
+		for _, recreated := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s recreated=%v", state, recreated), func(t *testing.T) {
+				openLocalReconcileTestDB(t)
+				item := &models.LocalDeployedMicroservice{
+					LocalUUID:    "local-recreated",
+					ManifestYAML: minimalLocalManifestYAML(),
+					Generation:   1,
+					ContainerID:  "outdated-container",
+					DesiredState: "running",
+				}
+				if err := store.GetInstance().UpsertLocalWorkload(item); err != nil {
+					t.Fatalf("upsert: %v", err)
+				}
+				pm := &ProcessManager{logger: logging.NewModuleLogger("test-process-manager")}
+				pm.getContainerStatusFn = func(_, _ string) (*models.MicroserviceStatus, error) {
+					return &models.MicroserviceStatus{Status: state}, nil
+				}
+				want := "old-container"
+				if recreated {
+					want = "new-container"
+				}
+				// A start replaces a container that cannot start again.
+				pm.startMicroserviceFn = func(uuid string) error {
+					if recreated {
+						pm.updateLocalContainerAfterRecreate(uuid, "new-container")
+					}
+					return nil
+				}
+
+				pm.reconcileLocalDesiredRunning(item, &engine.Container{ID: "old-container"}, 123)
+
+				got, err := store.GetInstance().GetLocalWorkload(item.LocalUUID)
+				if err != nil || got == nil {
+					t.Fatalf("get local workload: %v", err)
+				}
+				if got.ContainerID != want {
+					t.Fatalf("stored container ID = %q, want %q", got.ContainerID, want)
+				}
+			})
+		}
+	}
+}
+
 func TestReconcileLocalDesiredRunning_CreatedTransientStartErrorBumpsFailure(t *testing.T) {
 	openLocalReconcileTestDB(t)
 
