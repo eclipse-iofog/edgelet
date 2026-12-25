@@ -143,6 +143,10 @@ func ValidateConfig(cfg *Config) error {
 		errors = append(errors, fmt.Sprintf("shutdownPolicy must be %q or %q (got %q)", ShutdownPolicyLeaveRunning, ShutdownPolicyDrainAll, cfg.ShutdownPolicy))
 	}
 
+	if cfg.switchError != nil {
+		errors = append(errors, strings.ReplaceAll(cfg.switchError.Error(), "\n", "; "))
+	}
+
 	// Validate controller timeouts (edge-friendly)
 	if cfg.ControllerRequestTimeoutSeconds < 5 || cfg.ControllerRequestTimeoutSeconds > 300 {
 		errors = append(errors, "controllerRequestTimeoutSeconds must be between 5 and 300")
@@ -250,6 +254,9 @@ func ValidateProperty(key, value string) error {
 		default:
 			return fmt.Errorf("shutdownPolicy must be %q or %q", ShutdownPolicyLeaveRunning, ShutdownPolicyDrainAll)
 		}
+	case "seccompDefault", "selinux":
+		_, err := parseSwitch(key, value)
+		return err
 	}
 
 	return nil

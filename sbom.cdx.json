@@ -876,7 +876,7 @@
       "properties": [
         {
           "name": "edgelet:closures",
-          "value": "linux-fat"
+          "value": "linux-fat,linux-thin"
         }
       ],
       "purl": "pkg:golang/github.com/cyphar/filepath-securejoin@v0.6.0",
@@ -1930,7 +1930,7 @@
       "properties": [
         {
           "name": "edgelet:closures",
-          "value": "linux-fat"
+          "value": "linux-fat,linux-thin"
         }
       ],
       "purl": "pkg:golang/github.com/opencontainers/selinux@v1.13.1",
@@ -3403,7 +3403,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:71161064-e9e2-573a-87bd-789379db0159",
+  "serialNumber": "urn:uuid:2ed1b4d5-b4cb-5d70-a3e6-0e2d655df549",
   "specVersion": "1.6",
   "version": 1
 }

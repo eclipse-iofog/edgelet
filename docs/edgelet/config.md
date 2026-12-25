@@ -168,6 +168,15 @@ Columns:
 
 \*Controller config JSON may expose latitude/longitude separately on GET; Edgelet maps GPS-related pull keys listed above.
 
+### Container security
+
+Both keys apply to the embedded engine (`edgelet`) only, and need a restart of the service. Microservices that already run keep what they have until they are created again. See [Edgelet container security](container-security.md).
+
+| YAML key | CLI / API | Ctrl pull | Ctrl push | Default | Description |
+|----------|-----------|-----------|-----------|---------|-------------|
+| `seccompDefault` | None | No | No | `"on"` | `"on"` or `"off"`, with the quotes: filter the system calls of microservices that are not privileged. YAML only. |
+| `selinux` | None | No | No | `"off"` | `"on"` or `"off"`, with the quotes: give every microservice an SELinux label of its own. Run `edgelet selinux install` first. The daemon does not start with `on` on a host without SELinux. YAML only. |
+
 ### Shutdown and control-plane stop
 
 | YAML key | CLI / API | Ctrl pull | Ctrl push | Default | Description |

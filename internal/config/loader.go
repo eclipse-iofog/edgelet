@@ -216,6 +216,10 @@ func loadConfigValues(cfg *Config) {
 	if cfg.ShutdownPolicy == "" {
 		cfg.ShutdownPolicy = DefaultShutdownPolicy(cfg.ContainerEngine)
 	}
+	var seccompErr, selinuxErr error
+	cfg.SeccompDefault, seccompErr = readSwitch(profile, "seccompDefault", true)
+	cfg.SELinux, selinuxErr = readSwitch(profile, "selinux", false)
+	cfg.switchError = errors.Join(seccompErr, selinuxErr)
 	cfg.ControllerRequestTimeoutSeconds = parseInt("controllerRequestTimeoutSeconds", "30")
 	if cfg.ControllerRequestTimeoutSeconds < 5 {
 		cfg.ControllerRequestTimeoutSeconds = 30
