@@ -66,11 +66,14 @@ type ProcessManager struct {
 	catalogDiskDirectory         string
 	controlPlanePullOnRecreate   bool
 	controlPlanePullOnRecreateMu sync.Mutex
-	execRegistry                 *ExecSessionRegistry
-	watchdogLocalModelsMu        sync.Mutex
-	watchdogLocalModelsFn        func()
-	watchdogLocalKnowledgeMu     sync.Mutex
-	watchdogLocalKnowledgeFn     func()
+	// controlPlaneMu is held while a command or a reconcile replaces the
+	// controller container, so that only one of them starts it.
+	controlPlaneMu           sync.Mutex
+	execRegistry             *ExecSessionRegistry
+	watchdogLocalModelsMu    sync.Mutex
+	watchdogLocalModelsFn    func()
+	watchdogLocalKnowledgeMu sync.Mutex
+	watchdogLocalKnowledgeFn func()
 
 	// reconcileMu guards the dirty set and per-workload deadline timers.
 	reconcileMu            sync.Mutex

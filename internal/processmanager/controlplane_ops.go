@@ -25,6 +25,8 @@ func (pm *ProcessManager) SyncApplyControlPlaneDeployment(item *models.ControlPl
 	if pm.containerManager == nil {
 		return errors.New("process manager is not initialized")
 	}
+	unlock := pm.lockControlPlane(item.ControllerUUID)
+	defer unlock()
 
 	item.NormalizeDefaults()
 	nowSec := time.Now().Unix()
@@ -71,6 +73,8 @@ func (pm *ProcessManager) RestartControlPlaneDeployment(item *models.ControlPlan
 	if pm.containerManager == nil {
 		return errors.New("process manager is not initialized")
 	}
+	unlock := pm.lockControlPlane(item.ControllerUUID)
+	defer unlock()
 
 	nowSec := time.Now().Unix()
 

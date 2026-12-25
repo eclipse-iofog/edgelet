@@ -35,7 +35,24 @@ func (pm *ProcessManager) consumeControlPlanePullOnRecreate() bool {
 	return pull
 }
 
+// lockControlPlane keeps reconcile away while a command replaces the controller
+// container. The returned function ends that and asks for a new pass, because
+// reconcile skipped the ones in between.
+func (pm *ProcessManager) lockControlPlane(controllerUUID string) (unlock func()) {
+	pm.controlPlaneMu.Lock()
+	return func() {
+		pm.controlPlaneMu.Unlock()
+		pm.markReconcile(controllerUUID)
+	}
+}
+
 func (pm *ProcessManager) reconcileControlPlane() {
+	if !pm.controlPlaneMu.TryLock() {
+		pm.logger.Debugf("Skipping control plane reconcile: a command is replacing the controller container")
+		return
+	}
+	defer pm.controlPlaneMu.Unlock()
+
 	item, found, err := store.GetInstance().GetSystemControlPlane()
 	if err != nil {
 		pm.logger.Warnf("control plane reconcile get deployment failed: %v", err)
