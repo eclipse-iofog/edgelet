@@ -3,6 +3,7 @@ package processmanager
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,7 @@ type ProcessManager struct {
 	getContainerStatusFn         func(containerID, microserviceUUID string) (*models.MicroserviceStatus, error)
 	reconcileMonitorTick         uint64
 	localLaunchLocks             sync.Map // microservice UUID -> *sync.Mutex
+	removedLocalMicroservices    sync.Map // microservice UUID -> struct{}, removals since the start
 	catalogDiskDirectory         string
 	controlPlanePullOnRecreate   bool
 	controlPlanePullOnRecreateMu sync.Mutex
@@ -868,6 +870,9 @@ func (pm *ProcessManager) reconcileOneLocalDeployment(item *models.LocalDeployed
 	if err != nil {
 		item.LastError = err.Error()
 		item.RuntimeState = "unknown"
+		if desired == "deleted" {
+			item.RuntimeState = "deleting"
+		}
 		_ = persistLocalWorkloadIfPresent(item)
 		return
 	}
@@ -1140,6 +1145,10 @@ func (pm *ProcessManager) launchLocalDeployment(item *models.LocalDeployedMicros
 		pm.bumpLocalFailure(item, err, item.RuntimeState)
 		item.LastTransitionAt = now
 		_ = persistLocalWorkloadIfPresent(item)
+		return
+	}
+	if localMicroserviceRemoved(item.LocalUUID) {
+		pm.FinishLocalMicroserviceRemoval(item, containerID)
 		return
 	}
 	item.ContainerID = containerID
@@ -2298,7 +2307,11 @@ func (pm *ProcessManager) recreateMicroservice(microserviceUUID string, pullImag
 			s.SetMicroservicesState(microserviceUUID, models.MicroserviceStateUpdating)
 		})
 	}
-	newID, err := pm.containerManager.RecreateContainer(pm.operationContext(microserviceUUID), ms, RecreateOptions{PullImage: pullImage})
+	recreate := pm.containerManager.RecreateContainer
+	if managedMS == nil {
+		recreate = pm.recreateLocalContainer
+	}
+	newID, err := recreate(pm.operationContext(microserviceUUID), ms, RecreateOptions{PullImage: pullImage})
 	if err != nil {
 		return "", err
 	}
@@ -2324,8 +2337,11 @@ func (pm *ProcessManager) recreateLocalDeployment(item *models.LocalDeployedMicr
 		pm.noteLocalVolumeHold(item)
 		return errVolumeInUse
 	}
-	newID, err := pm.containerManager.RecreateContainer(pm.reconcileOperationContext(item.LocalUUID), ms, RecreateOptions{PullImage: pullImage})
+	newID, err := pm.recreateLocalContainer(pm.reconcileOperationContext(item.LocalUUID), ms, RecreateOptions{PullImage: pullImage})
 	if err != nil {
+		if errors.Is(err, ErrLocalMicroserviceRemoved) {
+			return err
+		}
 		if errors.Is(err, engine.ErrReconcilePaused) {
 			pauseLocalLaunch(item, now)
 			return err
@@ -2467,12 +2483,114 @@ func (pm *ProcessManager) RemoveMicroservice(microserviceUUID string) error {
 // RemoveLocalMicroservice removes the container of a locally deployed microservice.
 // It finds the container by microservice, because the stored container ID can name
 // a container that has been replaced. The stored container is removed as well.
+// The record must be marked as deleted before the call.
 func (pm *ProcessManager) RemoveLocalMicroservice(microserviceUUID, storedContainerID string) error {
+	microserviceUUID = strings.TrimSpace(microserviceUUID)
+	id := strings.TrimSpace(storedContainerID)
+	pm.removedLocalMicroservices.Store(microserviceUUID, struct{}{})
 	err := pm.RemoveMicroservice(microserviceUUID)
-	if id := strings.TrimSpace(storedContainerID); id != "" {
+	if id != "" {
 		err = errors.Join(err, pm.RemoveContainerByContainerID(id))
 	}
-	return err
+	if err == nil || pm.containerManager == nil {
+		return err
+	}
+	// An error is harmless when no container is left, for example when another removal was faster.
+	if container, lookupErr := pm.containerManager.GetContainerForMicroservice(microserviceUUID); lookupErr != nil || container != nil {
+		return err
+	}
+	if id != "" {
+		if container, lookupErr := pm.GetContainerByID(id); lookupErr != nil || container != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ErrLocalMicroserviceRemoved means that a local microservice was removed while its
+// container was being created.
+var ErrLocalMicroserviceRemoved = errors.New("microservice was removed")
+
+// LocalMicroserviceRemovalRequested reports whether a removal of the microservice began
+// since Edgelet started. Its UUID is not used again.
+func (pm *ProcessManager) LocalMicroserviceRemovalRequested(microserviceUUID string) bool {
+	_, ok := pm.removedLocalMicroservices.Load(strings.TrimSpace(microserviceUUID))
+	return ok
+}
+
+// localMicroserviceRemoved reports whether the record of a local microservice is gone
+// or marked as deleted. A store error is not a removal.
+func localMicroserviceRemoved(microserviceUUID string) bool {
+	item, err := store.GetInstance().GetLocalWorkload(strings.TrimSpace(microserviceUUID))
+	if err != nil {
+		return errors.Is(err, sql.ErrNoRows)
+	}
+	return strings.EqualFold(strings.TrimSpace(item.DesiredState), "deleted")
+}
+
+// recreateLocalContainer replaces the container of a local microservice. A removal marks
+// the record as deleted before it looks for the container. So either the removal finds
+// the new container, or this function sees the mark and removes the container itself.
+func (pm *ProcessManager) recreateLocalContainer(ctx context.Context, ms *models.Microservice, opts RecreateOptions) (string, error) {
+	item, err := store.GetInstance().GetLocalWorkload(ms.MicroserviceUUID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && strings.EqualFold(strings.TrimSpace(item.DesiredState), "deleted")) {
+		return "", ErrLocalMicroserviceRemoved
+	}
+	newID, err := pm.containerManager.RecreateContainer(ctx, ms, opts)
+	if localMicroserviceRemoved(ms.MicroserviceUUID) {
+		if newID == "" {
+			newID = ms.ContainerID
+		}
+		pm.FinishLocalMicroserviceRemoval(item, newID)
+		return "", ErrLocalMicroserviceRemoved
+	}
+	return newID, err
+}
+
+// FinishLocalMicroserviceRemoval removes a container that was created while its local
+// microservice was being removed. When the record is back, or the container stays,
+// the record says deleting and the next reconcile finishes the removal.
+func (pm *ProcessManager) FinishLocalMicroserviceRemoval(item *models.LocalDeployedMicroservice, containerID string) {
+	if item == nil {
+		return
+	}
+	uuid := strings.TrimSpace(item.LocalUUID)
+	containerID = strings.TrimSpace(containerID)
+	// A redeploy deletes and rewrites its own record. Only a requested removal may end it.
+	requested := pm.LocalMicroserviceRemovalRequested(uuid)
+	// Store the removal first, so that no reconcile restarts the container while it stops.
+	if stored := loadLocalWorkload(uuid); requested && stored != nil {
+		pm.storeLocalRemoval(stored, containerID)
+	}
+	if containerID != "" && pm.containerManager != nil {
+		pm.logger.Infof("Local microservice %s was removed while its container was created; removing container %s", uuid, containerID)
+		if err := pm.containerManager.RemoveContainerRuntimeForEngineSwitch(pm.operationContext(uuid), containerID); err != nil {
+			if container, lookupErr := pm.GetContainerByID(containerID); lookupErr != nil || container != nil {
+				pm.logger.Warnf("Container %s of removed microservice %s is still there: %v", containerID, uuid, err)
+				if requested {
+					pm.storeLocalRemoval(item, containerID)
+				}
+			}
+		}
+	}
+	if requested {
+		pm.markReconcile(uuid)
+	}
+}
+
+func (pm *ProcessManager) storeLocalRemoval(item *models.LocalDeployedMicroservice, containerID string) {
+	pending := *item
+	nowSec := time.Now().Unix()
+	pending.DesiredState = "deleted"
+	pending.RuntimeState = "deleting"
+	pending.State = pending.RuntimeState
+	pending.ContainerID = containerID
+	pending.DeletedAt = &nowSec
+	pending.LastTransitionAt = nowSec
+	pending.Generation++
+	if err := store.GetInstance().UpsertLocalWorkload(&pending); err != nil {
+		pm.logger.Warnf("Store the removal of microservice %s: %v", pending.LocalUUID, err)
+	}
 }
 
 // RemoveContainerByContainerID removes a runtime container by concrete container id.

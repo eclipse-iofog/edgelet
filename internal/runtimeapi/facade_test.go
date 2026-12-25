@@ -969,6 +969,7 @@ func TestRemoveRuntimeMicroservice_LocalRowGoneAndIdempotent(t *testing.T) {
 	if err := f.db.UpsertLocalWorkload(item); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
+	stubRemoveLocalMicroservice(t, func(string, string) error { return nil })
 	if _, err := f.RemoveRuntimeMicroservice("local-rm-1"); err != nil {
 		t.Fatalf("first rm: %v", err)
 	}
@@ -978,6 +979,64 @@ func TestRemoveRuntimeMicroservice_LocalRowGoneAndIdempotent(t *testing.T) {
 	}
 	if _, err := f.RemoveRuntimeMicroservice("local-rm-1"); err != nil {
 		t.Fatalf("second rm should be idempotent, got: %v", err)
+	}
+}
+
+func stubRemoveLocalMicroservice(t *testing.T, fn func(uuid, containerID string) error) {
+	t.Helper()
+	prev := removeLocalMicroservice
+	removeLocalMicroservice = fn
+	t.Cleanup(func() { removeLocalMicroservice = prev })
+}
+
+func TestRemoveRuntimeMicroservice_KeepsRecordWhenContainerStays(t *testing.T) {
+	f := NewFacade()
+	if err := f.db.Open(t.TempDir()); err != nil {
+		t.Fatalf("failed to open test db: %v", err)
+	}
+	t.Cleanup(func() { _ = f.db.Close() })
+	item := &models.LocalDeployedMicroservice{
+		LocalUUID:        "local-rm-fail",
+		ApplicationName:  "edgelet",
+		MicroserviceName: "rm-fail",
+		ManifestYAML:     "kind: Microservice",
+		ContainerID:      "c1",
+		DesiredState:     "running",
+		RuntimeState:     "running",
+		Generation:       3,
+	}
+	if err := f.db.UpsertLocalWorkload(item); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	stubRemoveLocalMicroservice(t, func(uuid, containerID string) error {
+		if uuid != "local-rm-fail" || containerID != "c1" {
+			t.Fatalf("removed %q %q", uuid, containerID)
+		}
+		// A removal that fails halfway can have dropped the record already.
+		_ = f.db.DeleteLocalWorkload(uuid)
+		return errors.New("container is busy")
+	})
+	if _, err := f.RemoveRuntimeMicroservice("local-rm-fail"); err == nil || !strings.Contains(err.Error(), "container is busy") {
+		t.Fatalf("rm error = %v, want the reason", err)
+	}
+	got, err := f.db.GetLocalWorkload("local-rm-fail")
+	if err != nil {
+		t.Fatalf("record is gone, nothing removes the container later: %v", err)
+	}
+	if got.DesiredState != "deleted" || !got.IsDeleting() || got.LastError == "" {
+		t.Fatalf("record = %+v, want a removal in progress", got)
+	}
+	if got.Generation <= 3 {
+		t.Fatalf("generation = %d, a running reconcile could write the old state back", got.Generation)
+	}
+
+	stubRemoveLocalMicroservice(t, func(string, string) error { return nil })
+	if _, err := f.RemoveRuntimeMicroservice("local-rm-fail"); err != nil {
+		t.Fatalf("second rm: %v", err)
+	}
+	if got, err := f.db.GetLocalWorkload("local-rm-fail"); err == nil {
+		t.Fatalf("record left after the removal: %+v", got)
 	}
 }
 
