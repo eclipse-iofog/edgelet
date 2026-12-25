@@ -50,7 +50,7 @@ daemon_pids() {
 # engine, and the shims that hold the containers. A container can outlive its shim.
 microservice_pids() {
     for _proc in /proc/[0-9]*; do
-        _line=$(command_line "${_proc#/proc/}")
+        _line=$(command_line "${_proc#/proc/}") || continue
         # Only the program itself, not a command that names it.
         case "${_line%% *}" in containerd-shim-* | */containerd-shim-*) ;; *) continue ;; esac
         case "$_line" in *\ /run/edgelet/containerd.sock\ *) echo "${_proc#/proc/}" ;; esac
