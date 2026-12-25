@@ -44,6 +44,7 @@ edgelet [flags]
 * [edgelet registry](edgelet_registry.md)	 - Registry operations
 * [edgelet runtime](edgelet_runtime.md)	 - Embedded runtime data-plane operations
 * [edgelet runtimeclass](edgelet_runtimeclass.md)	 - Runtime class operations
+* [edgelet selinux](edgelet_selinux.md)	 - SELinux policy for microservices of the embedded engine
 * [edgelet shutdown](edgelet_shutdown.md)	 - Control-plane stop for init systems
 * [edgelet system](edgelet_system.md)	 - System operations
 * [edgelet version](edgelet_version.md)	 - Print edgelet version

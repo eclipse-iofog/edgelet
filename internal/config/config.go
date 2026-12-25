@@ -20,42 +20,48 @@ type Config struct {
 	configPath     string // Path to the config file
 
 	// Directly configurable params
-	IOFogUUID                       string
-	PrivateKey                      string
-	ControllerURL                   string
-	ContainerEngine                 string
-	ControllerCert                  string
-	NetworkInterface                string
-	ContainerEngineURL              string
-	DiskLimit                       float64
-	MemoryLimit                     float64
-	DiskDirectory                   string
-	CPULimit                        float64
-	LogLimit                        float64
-	LogDirectory                    string
-	LogFileCount                    int
-	LogLevel                        string
-	StatusFrequency                 int
-	ChangeFrequency                 int
-	WatchdogEnabled                 bool
-	EdgeGuardFrequency              int64
-	GPSDevice                       string
-	GPSScanFrequency                int64
-	GPSCoordinates                  string
-	GPSMode                         string
-	Arch                            string
-	SecureMode                      bool
-	IPAddressExternal               string
-	RouterUUID                      string
-	IsRouterInterior                bool
-	PruningFrequency                int64
-	AvailableDiskThreshold          int64
-	UpgradeScanFrequency            int
-	DevMode                         bool
-	TimeZone                        string
-	Namespace                       string
-	ShutdownGracePeriodSeconds      int
-	ShutdownPolicy                  string
+	IOFogUUID                  string
+	PrivateKey                 string
+	ControllerURL              string
+	ContainerEngine            string
+	ControllerCert             string
+	NetworkInterface           string
+	ContainerEngineURL         string
+	DiskLimit                  float64
+	MemoryLimit                float64
+	DiskDirectory              string
+	CPULimit                   float64
+	LogLimit                   float64
+	LogDirectory               string
+	LogFileCount               int
+	LogLevel                   string
+	StatusFrequency            int
+	ChangeFrequency            int
+	WatchdogEnabled            bool
+	EdgeGuardFrequency         int64
+	GPSDevice                  string
+	GPSScanFrequency           int64
+	GPSCoordinates             string
+	GPSMode                    string
+	Arch                       string
+	SecureMode                 bool
+	IPAddressExternal          string
+	RouterUUID                 string
+	IsRouterInterior           bool
+	PruningFrequency           int64
+	AvailableDiskThreshold     int64
+	UpgradeScanFrequency       int
+	DevMode                    bool
+	TimeZone                   string
+	Namespace                  string
+	ShutdownGracePeriodSeconds int
+	ShutdownPolicy             string
+	// SeccompDefault filters the system calls of microservices that are not
+	// privileged. SELinux gives every microservice an SELinux label of its own.
+	// Both apply to the embedded engine only, at the start of the daemon.
+	SeccompDefault                  bool
+	SELinux                         bool
+	switchError                     error
 	ControllerRequestTimeoutSeconds int
 	ControllerPingTimeoutSeconds    int
 	// HWSignature removed - now stored in separate file: /etc/edgelet/agent-{uuid}.jwt

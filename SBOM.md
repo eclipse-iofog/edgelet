@@ -72,7 +72,7 @@ Required 170, optional 0, excluded 233.
 | github.com/containers/ocicrypt | v1.3.2 | Apache-2.0 | linux-fat |
 | github.com/coreos/go-systemd/v22 | v22.7.0 | Apache-2.0 | linux-fat |
 | github.com/cpuguy83/go-md2man/v2 | v2.0.7 | MIT | darwin, linux-fat, linux-thin, windows |
-| github.com/cyphar/filepath-securejoin | v0.6.0 | BSD-3-Clause AND MPL-2.0 | linux-fat |
+| github.com/cyphar/filepath-securejoin | v0.6.0 | BSD-3-Clause AND MPL-2.0 | linux-fat, linux-thin |
 | github.com/davecgh/go-spew | v1.1.2-0.20180830191138-d8f796af33cc | ISC | linux-fat |
 | github.com/distribution/reference | v0.6.0 | Apache-2.0 | darwin, linux-fat, windows |
 | github.com/docker/go-connections | v0.8.2 | Apache-2.0 | darwin, linux-fat, windows |
@@ -127,7 +127,7 @@ Required 170, optional 0, excluded 233.
 | github.com/opencontainers/image-spec | v1.1.1 | Apache-2.0 | darwin, linux-fat, windows |
 | github.com/opencontainers/runtime-spec | v1.3.0 | Apache-2.0 | darwin, linux-fat, windows |
 | github.com/opencontainers/runtime-tools | v0.9.1-0.20251114084447-edf4cb3d2116 | Apache-2.0 | linux-fat |
-| github.com/opencontainers/selinux | v1.13.1 | Apache-2.0 | linux-fat |
+| github.com/opencontainers/selinux | v1.13.1 | Apache-2.0 | linux-fat, linux-thin |
 | github.com/pelletier/go-toml/v2 | v2.3.0 | MIT | linux-fat |
 | github.com/pelletier/go-toml | v1.9.5 | Apache-2.0 OR MIT | darwin, linux-fat, windows |
 | github.com/prometheus/client_golang | v1.24.0 | Apache-2.0 | linux-fat |

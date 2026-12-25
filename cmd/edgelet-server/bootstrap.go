@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet/internal/config"
 	"github.com/eclipse-iofog/edgelet/internal/constants"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/pkg/containerd"
@@ -38,6 +39,9 @@ type bootstrapDeps struct {
 }
 
 func startEmbeddedContainerdWithRetry() (*containerd.Service, error) {
+	if err := setContainerDefaults(config.GetInstance()); err != nil {
+		return nil, err
+	}
 	if err := containerd.UseWasmShimLogDir(); err != nil {
 		return nil, fmt.Errorf("prepare wasm shim log: %w", err)
 	}

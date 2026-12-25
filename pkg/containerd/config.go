@@ -27,6 +27,21 @@ var (
 	containerdLKGSuffix             = ".lkg"
 )
 
+// ContainerDefaults is what confines containers that do not ask for anything
+// themselves. Privileged containers get neither.
+type ContainerDefaults struct {
+	// Seccomp filters system calls with the profile of containerd.
+	Seccomp bool
+	// SELinux gives every container an SELinux label of its own.
+	SELinux bool
+}
+
+var containerDefaults ContainerDefaults
+
+// SetContainerDefaults applies to the next start of containerd. Call it before
+// that start. Containers that already run keep what they have.
+func SetContainerDefaults(defaults ContainerDefaults) { containerDefaults = defaults }
+
 // writeConfigFile generates and writes the containerd config.toml to disk.
 func writeConfigFile() error {
 	if err := os.MkdirAll(filepath.Dir(constants.EdgeletContainerdConfigFile), 0o755); err != nil { // #nosec G301 -- containerd config dir under /etc/edgelet
@@ -216,6 +231,11 @@ func generateConfig() map[string]any {
 	}
 	appendDiscoveredRuntimes(runtimes, systemdCgroup)
 
+	seccompProfile := ""
+	if containerDefaults.Seccomp {
+		seccompProfile = "runtime/default"
+	}
+
 	return map[string]any{
 		"version":          4,
 		"root":             constants.EdgeletContainerdRootDir,
@@ -285,13 +305,13 @@ func generateConfig() map[string]any {
 
 			// --- CRI runtime plugin ---
 			"io.containerd.cri.v1.runtime": map[string]any{
-				"enable_selinux":                         false,
+				"enable_selinux":                         containerDefaults.SELinux,
 				"selinux_category_range":                 1024,
 				"max_container_log_line_size":            16384,
 				"disable_apparmor":                       false,
 				"restrict_oom_score_adj":                 false,
 				"disable_proc_mount":                     false,
-				"unset_seccomp_profile":                  "",
+				"unset_seccomp_profile":                  seccompProfile,
 				"tolerate_missing_hugetlb_controller":    true,
 				"disable_hugetlb_controller":             true,
 				"device_ownership_from_security_context": false,

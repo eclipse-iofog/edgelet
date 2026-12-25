@@ -115,6 +115,7 @@ func newRootCommand() *cobra.Command {
 	cmd.AddCommand(newControlPlaneCommand())
 	cmd.AddCommand(newRuntimeClassCommand())
 	cmd.AddCommand(newRuntimeCommand())
+	cmd.AddCommand(newSELinuxCommand())
 	cmd.AddCommand(newImageCommand())
 	cmd.AddCommand(newModelCommand())
 	cmd.AddCommand(newKnowledgeCommand())
