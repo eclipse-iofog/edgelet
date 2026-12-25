@@ -17,6 +17,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/volumemount"
 	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
+	"github.com/eclipse-iofog/edgelet/pkg/imageref"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
@@ -561,7 +562,7 @@ func shouldAttachContainerExitMessage(status string, exitCode int, oomKilled boo
 }
 
 // AreMicroserviceAndContainerEqual checks if a microservice configuration matches a container
-func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice) bool {
+func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice, registry *models.Registry) bool {
 	cli := c.GetClient()
 	if cli == nil {
 		return false
@@ -574,8 +575,13 @@ func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models
 	}
 	inspect := inspectResult.Container
 
-	// Check port mappings
-	if !c.isPortMappingEqual(inspect, ms) {
+	// Check image
+	if !isImageEqual(inspect, ms, registry) {
+		return false
+	}
+
+	// Check port mappings. They have no effect on the host network, and Podman drops them.
+	if !ms.HostNetworkMode && !c.isPortMappingEqual(inspect, ms) {
 		return false
 	}
 
@@ -598,6 +604,18 @@ func (c *Client) AreMicroserviceAndContainerEqual(containerID string, ms *models
 	}
 
 	return true
+}
+
+// isImageEqual compares the image of the microservice with the image that the container was
+// created for. A tag that moved is not a change. A container without the label, from an
+// earlier version, is not compared, so that an upgrade does not recreate it. Without the
+// registry the names are not comparable.
+func isImageEqual(inspect container.InspectResponse, ms *models.Microservice, registry *models.Registry) bool {
+	if inspect.Config == nil || registry == nil {
+		return true
+	}
+	source := inspect.Config.Labels[containerapply.LabelImage]
+	return source == "" || imageref.MatchSource(source, ms.ImageName, registry.URL)
 }
 
 // isPortMappingEqual compares if microservice port mapping is equal to container port mapping
@@ -629,6 +647,8 @@ func (c *Client) isPortMappingEqual(inspect container.InspectResponse, ms *model
 // isNetworkModeEqual compares if microservice network mode matches container network mode.
 // host-network microservice → container must have NetworkMode "host"
 // non-host-network microservice → container must be on the "edgelet" user-defined bridge
+// Podman reports the mode "bridge" for every bridge network, so the name of the network is
+// read from the network settings then.
 func (c *Client) isNetworkModeEqual(inspect container.InspectResponse, ms *models.Microservice) bool {
 	hostConfig := inspect.HostConfig
 	if hostConfig == nil {
@@ -642,6 +662,10 @@ func (c *Client) isNetworkModeEqual(inspect container.InspectResponse, ms *model
 	}
 
 	expectedNetwork := resolveIofogBridgeNetworkName(ms.ApplicationName, ms.HostNetworkMode)
+	if containerNetworkMode == network.NetworkBridge && inspect.NetworkSettings != nil {
+		_, attached := inspect.NetworkSettings.Networks[expectedNetwork]
+		return attached
+	}
 	return containerNetworkMode == expectedNetwork
 }
 
@@ -726,13 +750,24 @@ func (c *Client) getContainerPorts(inspect container.InspectResponse) []*models.
 	return portMappings
 }
 
-// sortPortMappings sorts port mappings by inside port, then outside port
+// sortPortMappings sorts port mappings by inside port, outside port and protocol. One port
+// number can be mapped for TCP and UDP.
 func sortPortMappings(ports []*models.PortMapping) {
 	slices.SortFunc(ports, func(a, b *models.PortMapping) int {
 		if c := cmp.Compare(a.Inside, b.Inside); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.Outside, b.Outside)
+		if c := cmp.Compare(a.Outside, b.Outside); c != 0 {
+			return c
+		}
+		switch {
+		case a.UDP == b.UDP:
+			return 0
+		case b.UDP:
+			return -1
+		default:
+			return 1
+		}
 	})
 }
 
@@ -822,7 +857,7 @@ func (c *Client) CreateContainer(ms *models.Microservice, hostName string) (stri
 	labels, envVars := buildCanonicalContainerMetadata(ms, cfg)
 
 	config := &container.Config{
-		Image: ms.ImageName,
+		Image: ms.ContainerImage(),
 		Env:   envVars,
 	}
 

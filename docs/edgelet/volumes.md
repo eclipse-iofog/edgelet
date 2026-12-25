@@ -39,6 +39,8 @@ Image layers and container filesystems live under `/var/lib/edgelet-containerd/`
 | `VOLUME_MOUNT` | Controller volume name, for example `my-secret` or `my-secret/key` | Materializes under `volumes/microservices/{ms-uuid}/` from shared `secrets/` or `configMaps/` trees. `scope` is ignored |
 | `BIND` | Absolute host path, for example `/opt/data` | Bind-mounts that path. Use this to pin a path outside `diskDirectory`. Edgelet never deletes it. `scope` is ignored |
 
+A running microservice sees a changed Secret or ConfigMap when it mounts the whole volume (`my-secret`), without a restart. This also works for changes after a restart of Edgelet. A mount of a single key (`my-secret/key`) keeps the content it had when the container was created, until the microservice is created again. Mount the whole volume for files that change, such as certificates.
+
 Local deploy manifests (`edgelet deploy -f`) support `BIND` and `VOLUME` only. Controller workloads may also use `VOLUME_MOUNT` for secrets and configmaps synced from the Controller.
 
 ## VOLUME scope (private vs shared)

@@ -83,26 +83,23 @@ Checks:
 
 5. Non-systemd init (openrc, sysvinit, s6): edgelet uses the cgroupfs driver automatically. Ensure `/sys/fs/cgroup` is writable and controllers are mounted.
 
-6. LXC/VM machine root (`/.lxc`, OpenRC on OrbStack Alpine): error mentions `edgelet-cgroup-prep` or empty `/.lxc/cgroup.controllers` after cold boot:
+6. LXC/VM machine root (`/.lxc`, for example Alpine on OrbStack): the error says `LXC/VM machine root lacks delegated cgroup controllers`. The daemon enables the controllers at each start, but only those that the host gives to the machine. `cpu`, `memory` and `pids` must be in both lists:
 
    ```bash
-   rc-status | grep edgelet-cgroup-prep
-   cat /proc/self/cgroup
+   cat /sys/fs/cgroup/cgroup.controllers
    cat /sys/fs/cgroup/.lxc/cgroup.controllers
    ```
 
-   Reinstall edgelet so `install.sh` registers `edgelet-cgroup-prep` in sysinit, then reboot:
+   If one is missing in the first list, enable it for this machine on the host, then restart the machine.
+
+7. OpenRC, `cgroup mode could not be detected`: the cgroup filesystem is not mounted. The `edgelet` service starts OpenRC's `cgroups` service first. If the message stays, check that service:
 
    ```bash
-   sudo ./install.sh --version=<tag>
-   sudo reboot
+   sudo rc-service cgroups start
+   ls /sys/fs/cgroup
    ```
 
-   After reboot, `edgelet cgroup-preflight` should pass and `rc-service edgelet-containerd start` should succeed without manual cgroup commands.
-
-   If `edgelet-containerd` fails after a prior successful start with `preparing machine-root cgroup delegation` or immediate spawn failure in `/var/log/edgelet/containerd.log`, upgrade to a current beta.2 build (skips reparent when prep already ran and prepares OpenRC staging + `/edgelet` cgroups). Do not run manual Moby reparent commands if `edgelet-cgroup-prep` already ran at sysinit.
-
-7. `RunPodSandbox` / `sd-bus call: Invalid unit name or type`: crun with `SystemdCgroup=true` (manual [`config.d` override](container-engine.md#customise-containerd) or an old edgelet build). Reinstall the current edgelet build: generated config must have `SystemdCgroup = false` for crun; systemd bare-metal hosts must stay in `edgelet.service` with no `cgroup.path`. Verify:
+8. `RunPodSandbox` / `sd-bus call: Invalid unit name or type`: crun with `SystemdCgroup=true` (manual [`config.d` override](container-engine.md#customise-containerd) or an old edgelet build). Reinstall the current edgelet build: generated config must have `SystemdCgroup = false` for crun; systemd bare-metal hosts must stay in `edgelet.service` with no `cgroup.path`. Verify:
 
    ```bash
    edgelet system status -o json | jq '{cgroupDriver,cgroupContainerdPath}'
@@ -110,62 +107,56 @@ Checks:
    cat /proc/$(systemctl show edgelet -p MainPID --value)/cgroup
    ```
 
-8. `bpf pin to /sys/fs/bpf/crun/k8s_io/...`: often appears when `SystemdCgroup=true` was enabled for crun. Use a current edgelet build (`SystemdCgroup = false`). If BPF is still required on your host, ensure `/sys/fs/bpf` is mounted and `/sys/fs/bpf/crun/k8s_io` exists (see [Edgelet cgroups](cgroups.md)).
+9. `bpf pin to /sys/fs/bpf/crun/k8s_io/...`: often appears when `SystemdCgroup=true` was enabled for crun. Use a current edgelet build (`SystemdCgroup = false`). If BPF is still required on your host, ensure `/sys/fs/bpf` is mounted and `/sys/fs/bpf/crun/k8s_io` exists (see [Edgelet cgroups](cgroups.md)).
 
 See [Edgelet cgroups](cgroups.md) for the full matrix.
 
-## Control vs data plane restart
+## Microservices stop when Edgelet restarts
 
-Symptoms: MS disappear after `systemctl restart edgelet`; unexpected downtime during agent OTA.
+Symptoms: microservices stop or restart after `systemctl restart edgelet`, or during an upgrade.
 
 Checks:
 
-1. Identify which unit you restarted:
+1. Look at the policy. `drain-all` stops microservices at every service stop; the default is `leave-running`:
+
+   ```bash
+   grep shutdownPolicy /etc/edgelet/config.yaml
+   edgelet system status -o json | jq '."runtime.shutdownPolicy", ."runtime.agentPhase"'
+   ```
+
+2. Look for a second service. Earlier versions, such as v1.1.5, use one for the embedded engine, and stopping it stops the microservices:
 
    ```bash
    systemctl status edgelet edgelet-containerd --no-pager
    ```
 
-2. docker/podman: control restart should not drain MS (`shutdownPolicy=leave-running` default):
+   To move the node to one service, see [Nodes with a second service](workload-continuity.md#nodes-with-a-second-service).
 
-   ```bash
-   grep shutdownPolicy /etc/edgelet/config.yaml
-   edgelet system status -o json | jq '."runtime.shutdownPolicy", ."runtime.agentPhase"'
-   docker ps --filter label=iofog.org/microservice-uuid
-   ```
+3. Look at the versions. An upgrade from or to a version without `workload handover: yes` in `edgelet version --verbose` restarts each microservice once.
 
-3. embedded split: restart `edgelet` only for control OTA; restart `edgelet-containerd` only when the fat/runtime bundle changed (expect MS stop + reconcile).
+4. A change of `containerEngine` always creates microservices again.
 
-4. Monolithic embedded (no `edgelet-containerd` active): `restart edgelet` still drains MS. Enable runtime split per [Edgelet workload continuity](workload-continuity.md).
-
-5. Cold engine change: changing `containerEngine` always recreates MS. This is expected and unrelated to workload continuity.
-
-6. Legacy unit on VM: if `systemctl cat edgelet-containerd` shows `PartOf=edgelet.service`, reinstall packaging and run `systemctl daemon-reload`. That forces data-plane stop on control restart (embedded control-only restart gate failure).
-
-See [Edgelet workload continuity](workload-continuity.md) for the full OTA matrix.
+WebAssembly microservices whose shim cannot be taken over restart once with Edgelet. See [Edgelet workload continuity](workload-continuity.md#after-a-crash).
 
 ## Embed bundle / data-plane restart
 
-Symptoms: `edgelet-containerd` in a crash loop; journal shows `rename extracted bundle: file exists`; `Preparing data dir` on every start; MS stuck after repeated data-plane restarts.
+Symptoms: `edgelet` in a crash loop; journal shows `rename extracted bundle: file exists`; `Preparing data dir` on every start; microservices stuck after repeated restarts.
 
 Diagnostic:
 
 ```bash
-sudo journalctl -u edgelet-containerd -n 80 --no-pager
+sudo journalctl -u edgelet -n 80 --no-pager
 readlink /var/lib/edgelet/data/current/bin/aux/iptables   # expect xtables-legacy-multi
 ls -la /var/lib/edgelet/data/current /var/lib/edgelet/data/.lock
 ```
 
-Recovery ladder:
+Recovery ladder. On OpenRC, use `rc-service edgelet stop` and `rc-service edgelet start`:
 
-1. Stop both units and clear systemd start-limit (if applicable):
+1. Stop the service:
 
    ```bash
-   sudo systemctl stop edgelet edgelet-containerd
-   sudo systemctl reset-failed edgelet-containerd
+   sudo systemctl stop edgelet
    ```
-
-   OpenRC: `rc-service edgelet stop && rc-service edgelet-containerd stop`
 
 2. In-place repair (aux symlink drift):
 
@@ -173,38 +164,26 @@ Recovery ladder:
    sudo ln -sf xtables-legacy-multi /var/lib/edgelet/data/current/bin/aux/iptables
    ```
 
-3. Start data plane; wait for readiness:
-
-   ```bash
-   sudo systemctl start edgelet-containerd
-   sudo journalctl -u edgelet-containerd -f   # Embedded containerd is ready
-   ```
-
-   OpenRC: `rc-service edgelet-containerd start`
-
-4. Start control plane:
+3. Start the service and wait for containerd:
 
    ```bash
    sudo systemctl start edgelet
+   sudo journalctl -u edgelet -f   # Embedded containerd is ready
    ```
 
-5. Nuclear (last resort: re-extracts bundle; MS stop + reconcile):
+4. Last resort: extract the bundle again.
 
    ```bash
-   sudo systemctl stop edgelet edgelet-containerd
+   sudo systemctl stop edgelet
    sudo rm -rf /var/lib/edgelet/data/<hash-dir> /var/lib/edgelet/data/<hash-dir>-tmp /var/lib/edgelet/data/.lock
-   sudo systemctl start edgelet-containerd
-   sleep 5
    sudo systemctl start edgelet
    ```
 
    Replace `<hash-dir>` with the bundle directory name under `/var/lib/edgelet/data/` (not `current` or `previous` symlinks). After a healthy daemon start, only those two hash trees remain; leftover extracts from older upgrades are removed automatically.
 
-Prefer `systemctl stop` then `systemctl start` over blind `restart` during shim upgrades: see [Edgelet container engines](container-engine.md). After five rapid failures within 300s, systemd stops auto-restarting `edgelet-containerd` until `reset-failed` (openrc: `respawn_max=5` per 300s window).
-
 ## Upgrade stays on the old version
 
-Symptoms: An upgrade finishes without changing the installed version. The data-plane journal or install output contains `exec data-plane drain: permission denied`. `findmnt /run` shows `noexec`. Releases that stage the drain runtime under `/run/edgelet/runtime-drain/` cannot execute it on that mount, so a fat upgrade stops before the thin binary is replaced.
+Symptoms: An upgrade finishes without changing the installed version. The journal or install output contains `exec data-plane drain: permission denied`. `findmnt /run` shows `noexec`. Releases that stage the drain runtime under `/run/edgelet/runtime-drain/` cannot execute it on that mount, so an upgrade that drains stops before the thin binary is replaced.
 
 Checks:
 
@@ -222,49 +201,43 @@ Recovery: Install a release that stages the drain runtime under `diskDirectory` 
 
 ## Catalog runtime / orphan shims after data-plane restart
 
-Symptoms: `device or resource busy` on sandbox or task cleanup; `dial unix:///run/edgelet/containerd.sock: timeout`; journal mentions `left-over process` or `containerd-shim-*` after `edgelet-containerd` stop; catalog workloads (WASM, spin, etc.) fail to start until manual cleanup.
+Symptoms: `device or resource busy` on sandbox or task cleanup; `dial unix:///run/edgelet/containerd.sock: timeout`; journal mentions `left-over process` or `containerd-shim-*` after a stop of the service; catalog workloads (WASM, spin, etc.) fail to start until manual cleanup.
 
 Checks:
 
 ```bash
-sudo journalctl -u edgelet-containerd -n 80 --no-pager
+sudo journalctl -u edgelet -n 80 --no-pager
 pgrep -af 'containerd-shim-.*edgelet/containerd.sock' || true
 pgrep -af -- '--edgelet-containerd-child' || true
 ```
 
 Recovery:
 
-1. Stop both units:
+1. Stop the service:
 
    ```bash
-   sudo systemctl stop edgelet edgelet-containerd
+   sudo systemctl stop edgelet
    ```
 
-   OpenRC: `rc-service edgelet stop && rc-service edgelet-containerd stop`
+   OpenRC: `rc-service edgelet stop`
 
 2. Reap orphaned data-plane processes:
 
    ```bash
-   sudo edgelet runtime reap-orphans
+   sudo edgelet runtime reap-orphans --force
    ```
 
-3. Clear systemd start-limit if the data plane was crash-looping:
+   Without `--force`, the command does nothing unless a drain was verified. With it, all microservices of the embedded engine are stopped too. It refuses while containerd runs.
+
+3. Start the service:
 
    ```bash
-   sudo systemctl reset-failed edgelet-containerd
-   ```
-
-4. Start data plane, then control:
-
-   ```bash
-   sudo systemctl start edgelet-containerd
-   sleep 3
    sudo systemctl start edgelet
    ```
 
 The command only targets edgelet embedded containerd (`--edgelet-containerd-child` and shims referencing `/run/edgelet/containerd.sock`). It does not kill host Docker or Podman shims.
 
-Prefer `stop` then `start` on the data plane when upgrading catalog shims: see [Edgelet container engines](container-engine.md#restart-the-data-plane-and-upgrade-shims).
+To upgrade catalog shims, see [Edgelet container engines](container-engine.md#restart-containerd-and-upgrade-shims).
 
 ## Containerd socket (edgelet engine)
 
@@ -280,12 +253,10 @@ Checks:
 
 2. Check embedded containerd logs in daemon journal output.
 
-3. Shim load errors such as `address: no such file` usually mean stale runtime task metadata. Restart the data plane first (`systemctl restart edgelet-containerd`); stale task cleanup runs on the next data-plane bootstrap. Then restart control if needed:
+3. Shim load errors such as `address: no such file` usually mean stale runtime task metadata. Edgelet clears it when it starts containerd, so restart the service:
 
    ```bash
-   systemctl restart edgelet-containerd.service
-   sleep 3
-   systemctl restart edgelet.service
+   sudo systemctl restart edgelet
    ```
 
 4. Look for orphan overlay mounts blocking cleanup:
@@ -370,7 +341,7 @@ Ensure the configured `containerEngineUrl` matches the running engine socket.
 
 ## Leftover process holding a volume
 
-Symptoms: microservice status or `errorMessage` is `volume in use by a leftover process`; a new container logs `Cannot lock file` or another exclusive-lock error and exits (databases that exclusive-lock a file often do this). Common after a fat OTA or a data-plane stop whose drain did not verify. The volume files are still on disk. A host process still has them open.
+Symptoms: microservice status or `errorMessage` is `volume in use by a leftover process`; a new container logs `Cannot lock file` or another exclusive-lock error and exits (databases that exclusive-lock a file often do this). Common after an upgrade or a stop whose drain did not verify. The volume files are still on disk. A host process still has them open.
 
 Do not run `edgelet volume rm` (or delete `volumes/data/` / `volumes/shared/`) to clear the lock. That destroys retained data and does not stop the process that holds the file.
 
@@ -382,10 +353,11 @@ Checks:
    edgelet ms inspect <uuid|namespace.name> --summary
    ```
 
-2. Read the data-plane journal and the upgrade log. Failed drain is `module=RUNTIME_BOOTSTRAP` with `drain_verify_failed`, `drain_timeout`, or `drain_degraded`, and `data-plane drain did not verify`. `install.sh` prints `Data-plane drain did not verify; binary was not replaced` and leaves the previous thin binary installed.
+2. Read the journal and the upgrade log. `install.sh` prints `Microservices did not stop; nothing was changed` when the drain failed, and keeps the installed version.
 
    ```bash
-   sudo journalctl -u edgelet-containerd -n 200 --no-pager | grep RUNTIME_BOOTSTRAP
+   sudo journalctl -u edgelet -n 200 --no-pager | grep -i drain
+   sudo tail -n 50 /var/log/edgelet/ota-install.log
    ```
 
 3. Find the process that still has the volume open (default `diskDirectory` is `/var/lib/edgelet`):
@@ -397,22 +369,15 @@ Checks:
 
 Recovery: stop the process that holds the volume. Reconcile keeps the current runtime state and the text `volume in use by a leftover process` until that process is gone, including after an operator rebuild. The next cycle creates the container once the path is free.
 
-On a node that is already up, stopping the holder is enough. Do not restart the data plane unless you intend to stop every workload.
+On a node that is already up, stopping the holder is enough.
 
-When an upgrade or `stop edgelet-containerd` aborted, the journal line is `leaving containerd running`. Drain did not verify: `runtime-bootstrap` cleared the drain hold and stayed running with containerd still up (the unit did not exit, so systemd did not restart it). A leftover workload process may still hold the volume. `KillMode=process` means stop only signaled the parent; the containerd child can still be serving CRI. `edgelet runtime reap-orphans` does nothing until `/run/edgelet/drain-verified` exists. Stop the holder, then drain again while the CRI socket is up:
+If an upgrade stopped with this error, stop the holder, then drain again while Edgelet runs:
 
 ```bash
 sudo edgelet runtime drain --direct
 ```
 
-Exit 0 means verify passed. Re-run `install.sh` for an aborted upgrade, or stop and start the data plane only after that:
-
-```bash
-sudo systemctl stop edgelet-containerd
-sudo systemctl start edgelet-containerd
-```
-
-OpenRC: `rc-service edgelet-containerd stop`, then `start`, after `drain --direct` exits 0.
+Exit 0 means that no process holds a volume any more. Then run the upgrade again.
 
 ## Microservice crash / restart loop
 
@@ -435,6 +400,43 @@ Checks:
 3. `STUCK_IN_RESTART` means 10 real restarts in 10 minutes, not status-poll ticks. Use operator rebuild to retry.
 
 4. Last crash text for controller-managed workloads is in-memory. Restarting `edgelet` may drop it until the next failure.
+
+## No microservice starts after a power cut
+
+Symptoms (embedded `edgelet` engine): after a power cut shortly after an image download, every microservice stops again right after its start. A restart or an upgrade of Edgelet doesn't help.
+
+Cause: v1.1.5 and earlier record an image as ready before its files are written to disk. The power cut leaves empty files in the unpacked image. Later versions write the files first, but they don't repair images that are already damaged.
+
+Check for damaged images. On a healthy node this lists a few files at most:
+
+```bash
+sudo find /var/lib/edgelet-containerd/root/io.containerd.snapshotter.v1.overlayfs/snapshots -type f -size 0 | head
+```
+
+To repair the node, remove the image store. This also removes files that containers wrote outside of their volumes. Volumes, configuration and the registration with the Controller stay.
+
+1. Stop the microservices and Edgelet:
+
+   ```bash
+   sudo sh -c 'edgelet shutdown --drain; systemctl stop edgelet'
+   ```
+
+   On a node that still has the `edgelet-containerd` service, run `sudo systemctl stop edgelet edgelet-containerd` instead.
+
+2. Make sure that nothing is mounted any more. This command must print nothing. Don't continue if it does:
+
+   ```bash
+   grep /var/lib/edgelet-containerd/ /proc/mounts
+   ```
+
+3. Remove the image store and start again:
+
+   ```bash
+   sudo rm -rf /var/lib/edgelet-containerd/root /var/lib/edgelet-containerd/state
+   sudo systemctl start edgelet
+   ```
+
+Edgelet downloads the images again. Load images from a local archive again with `edgelet image load`.
 
 ## Image will not download
 

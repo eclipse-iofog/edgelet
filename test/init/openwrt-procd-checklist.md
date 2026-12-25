@@ -9,6 +9,7 @@ Lab gate for OpenWrt (or OpenWrt-derived) devices with **procd** as init. Requir
 
 - [ ] Device runs OpenWrt with `/sbin/procd` and `/etc/rc.common`
 - [ ] Built static linux binary for device arch: `make build-linux-<arch>` (or release artifact)
+- [ ] A disk is mounted at `/var/lib/edgelet` and `/var/lib/edgelet-containerd`. OpenWrt keeps `/var` in memory
 - [ ] Network to Controller (if online provision) or airgap bundle staged
 
 ## Install

@@ -12,10 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/charts"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
@@ -25,6 +27,7 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
 	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
 	"github.com/sirupsen/logrus"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -35,7 +38,7 @@ import (
 func TestMain(m *testing.M) {
 	logrus.SetOutput(io.Discard)
 	klog.SetOutput(io.Discard)
-	startKubelet = func(ctx context.Context, _ []string) error {
+	startKubelet = func(ctx context.Context, _ []string, _ func()) error {
 		<-ctx.Done()
 		return nil
 	}
@@ -202,6 +205,7 @@ func TestReadyz(t *testing.T) {
 	srv.BindAddress = "127.0.0.1"
 	srv.HTTPSListenPort = freePort(t)
 	srv.NodeIP = "192.0.2.10"
+	srv.AdvertiseAddress = "198.51.100.8"
 	srv.ClusterCIDR = "10.20.0.0/16"
 	srv.ServiceCIDR = "10.50.0.0/16"
 	srv.ClusterDNS = "10.50.0.25"
@@ -224,8 +228,8 @@ func TestReadyz(t *testing.T) {
 		startKubeProxy = origProxy
 		startHelm = origHelm
 	})
-	startHelm = func(ctx context.Context, kubeconfig string, srv config.Server) error {
-		err := origHelm(ctx, kubeconfig, srv)
+	startHelm = func(ctx context.Context, kubeconfig string, srv config.Server, elect bool) error {
+		err := origHelm(ctx, kubeconfig, srv, elect)
 		if err != nil && ctx.Err() == nil {
 			select {
 			case helmErr <- err:
@@ -234,11 +238,19 @@ func TestReadyz(t *testing.T) {
 		}
 		return err
 	}
+	runtimeReady := false
 	kubeletStarted := make(chan struct{})
 	proxyStarted := make(chan struct{})
 	var kubeletArgsSeen []string
 	var proxyArgsSeen []string
-	startKubelet = func(ctx context.Context, args []string) error {
+	startKubelet = func(ctx context.Context, args []string, beforeVolumes func()) error {
+		if !runtimeReady {
+			t.Error("kubelet started before the images were ready")
+		}
+		beforeVolumes()
+		if body := controllerHealth(ctx, t, filepath.Join(dir, "server", "tls", "ca.crt"), controllerPort(srv.HTTPSListenPort)); !controllersListed(body) {
+			t.Errorf("kubelet sets up volumes before the controllers were created: %s", body)
+		}
 		if _, err := os.Stat(filepath.Join(cniConf, network.FileName)); err != nil {
 			t.Errorf("conflist missing when kubelet started: %v", err)
 		}
@@ -254,11 +266,21 @@ func TestReadyz(t *testing.T) {
 		return nil
 	}
 	rt, err := Start(ctx, Config{
-		Server:     srv,
-		Store:      store,
-		CNIConfDir: cniConf,
-		CNIBinDir:  cniBin,
-		Manifests:  extra,
+		CgroupDriver: cgroup.Systemd,
+		Server:       srv,
+		Store:        store,
+		CNIConfDir:   cniConf,
+		CNIBinDir:    cniBin,
+		Manifests:    extra,
+		Runtime: func(context.Context) error {
+			time.Sleep(200 * time.Millisecond)
+			if conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(controllerPort(srv.HTTPSListenPort)))); err == nil {
+				_ = conn.Close()
+				t.Error("kube-controller-manager started before the images were ready")
+			}
+			runtimeReady = true
+			return nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -301,6 +323,8 @@ func TestReadyz(t *testing.T) {
 		"--cni-bin-dir=" + cniBin,
 		"--pod-infra-container-image=" + config.DefaultPauseImage,
 		"--proxy-mode=iptables",
+		"--node-ip=" + srv.NodeIP,
+		"--bind-address=" + srv.NodeIP,
 		"--cluster-cidr=" + srv.ClusterCIDR,
 		"--cgroup-driver=systemd",
 	} {
@@ -364,6 +388,8 @@ func TestReadyz(t *testing.T) {
 		t.Fatal("kubelet is running")
 	}
 
+	assertNodeProxy(ctx, t, client, srv)
+
 	addons := kubeClient(t, rt.Kubeconfig)
 	if _, err := addons.kube.CoreV1().ConfigMaps("kube-system").Get(ctx, "caller-addon", metav1.GetOptions{}); err != nil {
 		t.Fatal(err)
@@ -377,9 +403,9 @@ func TestReadyz(t *testing.T) {
 	}
 	assertCharts(t, rt.Kubeconfig, chartNames)
 	assertStagedCharts(t, client)
-	waitHelmLease(t, client)
 	waitHelmJob(t, client, "helm-install-traefik")
 	waitHelmJob(t, client, "helm-install-cert-manager")
+	assertNoHelmLease(t, client)
 	select {
 	case err := <-helmErr:
 		t.Fatal(err)
@@ -434,7 +460,7 @@ func TestKubeletAndProxyUseNodeNetwork(t *testing.T) {
 	}
 	cniConf := filepath.Join(srv.DataDir, "net.d")
 	cniBin := filepath.Join(srv.DataDir, "bin")
-	kubelet, err := kubeletArgs(srv, srv.NodeIP, certs, cniConf, cniBin)
+	kubelet, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, cniConf, cniBin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +517,7 @@ func TestKubeletAndProxyUseNodeNetwork(t *testing.T) {
 	}
 
 	srv.NodeTaint = []string{"dedicated=lab:NoSchedule"}
-	withTaint, err := kubeletArgs(srv, srv.NodeIP, certs, cniConf, cniBin)
+	withTaint, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, cniConf, cniBin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,7 +528,7 @@ func TestKubeletAndProxyUseNodeNetwork(t *testing.T) {
 	if strings.Contains(taintArgs, "control-plane") {
 		t.Fatalf("taint args %s", taintArgs)
 	}
-	if _, err := kubeletArgs(srv, srv.NodeIP, certs, cniConf, "/opt/cni/bin"); err == nil {
+	if _, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, cniConf, "/opt/cni/bin"); err == nil {
 		t.Fatal("accepted the host cni directory")
 	}
 }
@@ -515,7 +541,7 @@ func TestKubeletProtectsKernelDefaults(t *testing.T) {
 	srv.ProtectKernelDefaults = true
 	srv.KubeletArg = []string{"protect-kernel-defaults=false", "v=2"}
 	certs := certPaths{KubeletKubeconfig: filepath.Join(srv.DataDir, "kubelet.kubeconfig")}
-	args, err := kubeletArgs(srv, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin"))
+	args, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +565,7 @@ func TestKubeletProtectsKernelDefaults(t *testing.T) {
 
 	srv.ProtectKernelDefaults = false
 	srv.KubeletArg = []string{"cgroup-driver=cgroupfs"}
-	if _, err := kubeletArgs(srv, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin")); err == nil {
+	if _, err := kubeletArgs(srv, cgroup.Systemd, srv.NodeIP, certs, filepath.Join(srv.DataDir, "net.d"), filepath.Join(srv.DataDir, "bin")); err == nil {
 		t.Fatal("accepted a cgroupfs driver")
 	}
 }
@@ -728,26 +754,13 @@ func waitHelmJob(t *testing.T, client kubernetes.Interface, name string) {
 	}
 }
 
-func waitHelmLease(t *testing.T, client kubernetes.Interface) {
+// assertNoHelmLease runs after the controller created its jobs. SQLite has a
+// single writer, so the controller takes no lease.
+func assertNoHelmLease(t *testing.T, client kubernetes.Interface) {
 	t.Helper()
-	ctx := t.Context()
-	deadline := time.NewTimer(60 * time.Second)
-	defer deadline.Stop()
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-	var last error
-	for {
-		_, last = client.CoordinationV1().Leases("kube-system").Get(ctx, helm.LeaseName, metav1.GetOptions{})
-		if last == nil {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-deadline.C:
-			t.Fatalf("helm controller lease: %v", last)
-		case <-ticker.C:
-		}
+	_, err := client.CoordinationV1().Leases("kube-system").Get(t.Context(), helm.LeaseName, metav1.GetOptions{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("helm controller lease: %v", err)
 	}
 }
 

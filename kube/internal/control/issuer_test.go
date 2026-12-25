@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
@@ -107,6 +108,19 @@ func assertIssuerRetries(ctx context.Context, t *testing.T, kubeconfig string, s
 
 func bootServer(t *testing.T, srv *config.Server) *Runtime {
 	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	rt, err := startServer(ctx, t, srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rt.Stop)
+	return rt
+}
+
+// startServer starts the API processes with a data directory of their own.
+func startServer(ctx context.Context, t *testing.T, srv *config.Server) (*Runtime, error) {
+	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip(runtime.GOOS)
 	}
@@ -117,9 +131,7 @@ func bootServer(t *testing.T, srv *config.Server) *Runtime {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	store, err := datastore.Open(ctx, datastore.Config{DataDir: dir})
+	store, err := datastore.Open(context.WithoutCancel(ctx), datastore.Config{DataDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,17 +147,13 @@ func bootServer(t *testing.T, srv *config.Server) *Runtime {
 	srv.ClusterDomain = "example.test"
 	srv.NodePodCIDR = "10.20.0.0/24"
 	srv.DefaultLocalStoragePath = filepath.Join(dir, "volumes")
-	rt, err := Start(ctx, Config{
-		Server:     *srv,
-		Store:      store,
-		CNIConfDir: filepath.Join(dir, "net.d"),
-		CNIBinDir:  filepath.Join(dir, "bin"),
+	return Start(ctx, Config{
+		CgroupDriver: cgroup.Systemd,
+		Server:       *srv,
+		Store:        store,
+		CNIConfDir:   filepath.Join(dir, "net.d"),
+		CNIBinDir:    filepath.Join(dir, "bin"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(rt.Stop)
-	return rt
 }
 
 func issuerPresent(ctx context.Context, client kubernetes.Interface) bool {

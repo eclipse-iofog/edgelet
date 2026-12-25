@@ -16,6 +16,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/modelpull/format"
 	"github.com/eclipse-iofog/edgelet/internal/modelpull/ocistore"
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -314,6 +315,10 @@ func pullBlob(ctx context.Context, src ArtifactSource, store *ocistore.Store, de
 }
 
 func replaceDir(final, tmp string) error {
+	// The content must be on disk before the model is recorded as ready.
+	if err := fsutil.SyncTree(tmp); err != nil {
+		return fmt.Errorf("sync content directory: %w", err)
+	}
 	if err := os.RemoveAll(final); err != nil {
 		return fmt.Errorf("replace content directory: %w", err)
 	}
@@ -323,5 +328,5 @@ func replaceDir(final, tmp string) error {
 	if err := os.Rename(tmp, final); err != nil {
 		return fmt.Errorf("commit content directory: %w", err)
 	}
-	return nil
+	return fsutil.SyncDir(filepath.Dir(final))
 }

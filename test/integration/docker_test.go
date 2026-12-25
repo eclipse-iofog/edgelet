@@ -63,7 +63,7 @@ func TestDockerImagePull(t *testing.T) {
 
 	// Test pulling a small image
 	testImage := "alpine:latest"
-	err = client.PullImage(testImage, "", "", nil, nil)
+	err = client.PullImage(context.Background(), testImage, "", "", nil, nil)
 	if err != nil {
 		t.Logf("Failed to pull image %s (expected if Docker not running): %v", testImage, err)
 		return
@@ -91,7 +91,7 @@ func TestDockerContainerLifecycle(t *testing.T) {
 
 	// Ensure alpine image exists
 	testImage := "alpine:latest"
-	err = client.PullImage(testImage, "", "", nil, nil)
+	err = client.PullImage(context.Background(), testImage, "", "", nil, nil)
 	if err != nil {
 		t.Logf("Failed to pull image %s (expected if Docker not running): %v", testImage, err)
 		return

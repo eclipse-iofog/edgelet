@@ -18,7 +18,6 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/modelpull"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
-	"github.com/eclipse-iofog/edgelet/internal/serviceaccount"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
@@ -71,6 +70,14 @@ type FieldAgent struct {
 	containerConfigMap map[string]string // microserviceUUID -> config JSON string
 	containerConfigMu  sync.RWMutex
 
+	// postLocalConfigFirst is true from the provisioning as another agent until the
+	// local config is posted. The Controller does not know the settings of this node
+	// before, such as its engine URL, so they must not be replaced.
+	postLocalConfigFirst atomic.Bool
+
+	// clientRefreshMu serializes the creation and replacement of apiClient.
+	clientRefreshMu sync.Mutex
+
 	// bootstrapMu guards bootstrapCacheLoaded (SQLite-first boot sync).
 	bootstrapMu          sync.RWMutex
 	bootstrapCacheLoaded bool
@@ -79,8 +86,13 @@ type FieldAgent struct {
 	reconnect   reconnectState
 	reconcileMu sync.Mutex
 
-	// Provisioning lock
+	// provisioningMu serializes provision and deprovision. A deprovision keeps it
+	// until its background cleanup has ended.
 	provisioningMu sync.Mutex
+	// deprovisionCleanupActive is true while a deprovision cleanup holds provisioningMu.
+	deprovisionCleanupActive atomic.Bool
+	// stopping is set when the daemon begins to stop, before ctx is canceled.
+	stopping atomic.Bool
 
 	// test hook: allows status POST override in unit tests.
 	postStatusFn func(ctx context.Context, status map[string]any) error
@@ -156,13 +168,24 @@ func (fa *FieldAgent) setAPIClient(client *APIClient) {
 	fa.mu.Unlock()
 }
 
-func (fa *FieldAgent) replaceAPIClient(client *APIClient) {
+// refreshAPIClient replaces the client with one for the Controller URL, secure mode
+// and certificate in the current config. The client keeps these from its creation.
+// The lock covers the creation too, so an older client never replaces a newer one.
+func (fa *FieldAgent) refreshAPIClient() (*APIClient, error) {
+	fa.clientRefreshMu.Lock()
+	defer fa.clientRefreshMu.Unlock()
+
+	client, err := NewAPIClient()
+	if err != nil {
+		return nil, err
+	}
 	fa.mu.Lock()
 	fa.apiClient = client
 	if fa.orchestrator != nil {
 		fa.orchestrator = NewOrchestrator(client)
 	}
 	fa.mu.Unlock()
+	return client, nil
 }
 
 // Start starts the FieldAgent and all background workers
@@ -185,6 +208,7 @@ func (fa *FieldAgent) Start() error {
 	logging.LogDebug(moduleName, "Orchestrator initialized")
 
 	// Create context for cancellation
+	fa.stopping.Store(false)
 	fa.ctx, fa.cancel = context.WithCancel(context.Background())
 
 	// Initialize JWT Manager first if we have the private key
@@ -252,6 +276,8 @@ func (fa *FieldAgent) Start() error {
 		})
 	}
 
+	fa.resumeDeprovisionCleanup()
+
 	// Keep edgelet-api token file in sync with current provisioning state.
 	if err := auth.EnsureEdgeletAPITokenForCurrentState(); err != nil {
 		return fmt.Errorf("failed to reconcile edgelet-api JWT token: %w", err)
@@ -273,9 +299,17 @@ func (fa *FieldAgent) Start() error {
 	return nil
 }
 
+// PrepareStop tells the agent that the daemon is about to stop. A provision that
+// waits for a deprovision cleanup returns, and a running cleanup keeps its
+// pending record so that the next start finishes it.
+func (fa *FieldAgent) PrepareStop() {
+	fa.stopping.Store(true)
+}
+
 // Stop stops the FieldAgent and all background workers
 func (fa *FieldAgent) Stop() error {
 	logging.LogDebug(moduleName, "Stopping Field Agent")
+	fa.PrepareStop()
 
 	if fa.cancel != nil {
 		fa.cancel()
@@ -619,12 +653,24 @@ func (fa *FieldAgent) pingWithTransition() (ok bool, transitioned bool) {
 	return false, false
 }
 
-// Provision provisions the agent with the controller
+// Provision provisions the agent with the controller. While an earlier deprovision
+// is still cleaning up it waits, because that cleanup would delete the new state.
+// It returns ErrProvisioningBusy, without using the key, when the wait takes too long.
 func (fa *FieldAgent) Provision(key string) error {
 	fa.setProvisionInFlight(true)
 	defer fa.setProvisionInFlight(false)
 
 	logging.LogDebug(moduleName, "Start provisioning")
+
+	if err := fa.lockProvisioning(); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Provisioning refused: %v", err))
+		return err
+	}
+	defer fa.provisioningMu.Unlock()
+	// A record left from an older deprovision must never apply to the new provisioning.
+	if err := fa.removePendingDeprovision(); err != nil {
+		return fmt.Errorf("failed to remove the record of an earlier deprovision: %w", err)
+	}
 
 	// Use fa.ctx if available (daemon mode), otherwise use context.Background() (CLI mode)
 	parentCtx := fa.ctx
@@ -634,13 +680,11 @@ func (fa *FieldAgent) Provision(key string) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
 
-	// Initialize apiClient if nil (CLI mode - Start() hasn't been called)
-	if fa.getAPIClient() == nil {
-		apiClient, err := NewAPIClient()
-		if err != nil {
-			return fmt.Errorf("failed to initialize API client: %w", err)
-		}
-		fa.setAPIClient(apiClient)
+	// The key belongs to the Controller in the current config, so don't rely on the
+	// client that is there. In CLI mode there is none yet.
+	apiClient, err := fa.refreshAPIClient()
+	if err != nil {
+		return fmt.Errorf("failed to initialize API client: %w", err)
 	}
 
 	body, err := buildProvisionRequestBody(key)
@@ -648,10 +692,6 @@ func (fa *FieldAgent) Provision(key string) error {
 		return err
 	}
 
-	apiClient := fa.getAPIClient()
-	if apiClient == nil {
-		return errors.New("api client is not initialized")
-	}
 	result, err := apiClient.Request(ctx, "provision", POST, nil, body)
 	if err != nil {
 		return fmt.Errorf("provisioning failed: %w", err)
@@ -662,6 +702,9 @@ func (fa *FieldAgent) Provision(key string) error {
 	updated := false
 
 	if uuid, ok := result["uuid"].(string); ok && uuid != "" {
+		if uuid != cfg.IOFogUUID {
+			fa.postLocalConfigFirst.Store(true)
+		}
 		cfg.IOFogUUID = uuid
 		if err = cfg.SetProperty("iofogUuid", uuid); err != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("Failed to set iofogUuid in YAML config: %v", err))
@@ -716,12 +759,10 @@ func (fa *FieldAgent) Provision(key string) error {
 
 	// Recreate API client with new credentials
 	// This is critical because the API client was created before provisioning (without UUID/privateKey)
-	newAPIClient, err := NewAPIClient()
-	if err != nil {
+	if _, err := fa.refreshAPIClient(); err != nil {
 		logging.LogError(moduleName, "Failed to recreate API client after provisioning", err)
 		return fmt.Errorf("provisioning succeeded but failed to recreate API client: %w", err)
 	}
-	fa.replaceAPIClient(newAPIClient)
 
 	// Test JWT generation to ensure it works
 	if _, testErr := auth.GetJWTManager().GenerateJWT(); testErr != nil {
@@ -735,7 +776,7 @@ func (fa *FieldAgent) Provision(key string) error {
 
 	// If daemon is running (ctx is set), load controller data and post config.
 	// API client and JWT were already refreshed synchronously above; do not call Update()
-	// here — its async client swap races with postFogConfig and duplicates work.
+	// here: it would post the fog config a second time.
 	if fa.ctx != nil {
 		fa.loadInitialControllerData(true)
 
@@ -834,23 +875,43 @@ func (fa *FieldAgent) DeprovisionWithOptions(clearCredentials bool, scope string
 	preserveLocal := normalizedScope == DeprovisionScopeLocal
 	logging.LogInfo(moduleName, "Start Deprovisioning")
 
+	// Checked before the lock too: the cleanup of an earlier deprovision holds it.
+	errNotProvisioned := errors.New("\nFailure - not provisioned")
+	if fa.NotProvisioned() {
+		logging.LogInfo(moduleName, "Finished Deprovisioning : Failure - not provisioned")
+		return errNotProvisioned
+	}
+
 	// Acquire provisioning lock
 	if !fa.provisioningMu.TryLock() {
 		msg := "Provisioning in progress"
 		logging.LogInfo(moduleName, msg)
 		return fmt.Errorf("%s", msg)
 	}
-	defer fa.provisioningMu.Unlock()
+	cleanupStarted := false
+	defer func() {
+		// The cleanup goroutine releases the lock when it ends.
+		if !cleanupStarted {
+			fa.provisioningMu.Unlock()
+		}
+	}()
 
 	// Check if already not provisioned
 	if fa.NotProvisioned() {
 		logging.LogInfo(moduleName, "Finished Deprovisioning : Failure - not provisioned")
-		return errors.New("\nFailure - not provisioned")
+		return errNotProvisioned
 	}
 
 	// Store configuration values before clearing them
-	iofogUUID := fa.config.IOFogUUID
 	// Note: privateKey and namespace are stored but not used in Go
+	pending := pendingDeprovision{
+		IOFogUUID:     fa.config.IOFogUUID,
+		PreserveLocal: preserveLocal,
+		PurgeVolumes:  purgeVolumes,
+	}
+	if err := fa.writePendingDeprovision(pending); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Failed to record the deprovision; a daemon stop during the cleanup will leave it unfinished: %v", err))
+	}
 
 	// Deprovision invariant: force edge guard disabled and clear DB-backed secret state.
 	fa.config.EdgeGuardFrequency = 0
@@ -890,7 +951,51 @@ func (fa *FieldAgent) DeprovisionWithOptions(clearCredentials bool, scope string
 	})
 
 	// Clear configuration AFTER the deprovision request attempt
-	configUpdated := true
+	configUpdated := fa.clearProvisioningConfig()
+
+	// The credentials are gone, so the cleanup runs even when this fails.
+	tokenErr := auth.EnsureEdgeletAPITokenForCurrentState()
+
+	if configUpdated {
+		// Update config backup file
+		// Note: This might not be implemented in Go yet, but we'll log it
+		logging.LogDebug(moduleName, "Config backup file update requested")
+	}
+
+	// Set state early so NotProvisioned() is true before slow cleanup — avoids 401 handler
+	// re-entering Deprovision while this call still holds the lock
+	fa.state.SetControllerStatus(models.ControllerStatusNotProvisioned)
+	fa.state.SetControllerVerified(false)
+
+	// Clear microservice manager
+	fa.Clear()
+	// Clear stale runtime status cache so /v1/ms and CLI cannot show ghost entries
+	// after deprovision while cleanup continues in background.
+	statusreporter.GetInstance().ResetProcessManagerStatus()
+
+	// Run slow cleanup in background so HTTP handler can return quickly (avoids CLI timeout).
+	// It keeps provisioningMu, so a new provision cannot start before the cleanup has ended.
+	resultMessage := deprovisionResultMessage(preserveLocal, deprovisionRequestSuccessful, clearCredentials)
+	cleanupStarted = true
+	fa.deprovisionCleanupActive.Store(true)
+	go func() {
+		defer fa.endDeprovisionCleanup()
+		if fa.runDeprovisionCleanup(pending) {
+			logging.LogInfo(moduleName, fmt.Sprintf("Finished Deprovisioning : %s", resultMessage))
+		}
+	}()
+
+	logging.LogInfo(moduleName, "Deprovision accepted — cleanup running in background")
+	if tokenErr != nil {
+		return fmt.Errorf("deprovisioning succeeded but failed to rotate edgelet-api JWT: %w", tokenErr)
+	}
+	return nil
+}
+
+// clearProvisioningConfig removes the node identity from the running and saved
+// configuration. It reports whether the configuration was saved.
+func (fa *FieldAgent) clearProvisioningConfig() (configUpdated bool) {
+	configUpdated = true
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -949,118 +1054,7 @@ func (fa *FieldAgent) DeprovisionWithOptions(clearCredentials bool, scope string
 			logging.LogDebug(moduleName, "JWT Manager reset completed")
 		}()
 	}()
-
-	if err := auth.EnsureEdgeletAPITokenForCurrentState(); err != nil {
-		return fmt.Errorf("deprovisioning succeeded but failed to rotate edgelet-api JWT: %w", err)
-	}
-
-	if configUpdated {
-		// Update config backup file
-		// Note: This might not be implemented in Go yet, but we'll log it
-		logging.LogDebug(moduleName, "Config backup file update requested")
-	}
-
-	// Set state early so NotProvisioned() is true before slow cleanup — avoids 401 handler
-	// re-entering Deprovision while this call still holds the lock
-	fa.state.SetControllerStatus(models.ControllerStatusNotProvisioned)
-	fa.state.SetControllerVerified(false)
-
-	// Clear microservice manager
-	fa.Clear()
-	// Clear stale runtime status cache so /v1/ms and CLI cannot show ghost entries
-	// after deprovision while cleanup continues in background.
-	statusreporter.GetInstance().ResetProcessManagerStatus()
-
-	// Run slow cleanup in background so HTTP handler can return quickly (avoids CLI timeout)
-	go func() {
-		// For scope=all, purge persisted local desired-state first so local reconciler
-		// cannot recreate workloads while cleanup is still in progress.
-		fa.clearSQLiteCacheTablesOnDeprovision(preserveLocal)
-
-		// Stop running microservices
-		if fa.processManager != nil {
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						logging.LogError(moduleName, "Error stopping running microservices", fmt.Errorf("%v", r))
-					}
-				}()
-				if err := fa.processManager.StopRunningMicroservicesWithScope(iofogUUID, true, !preserveLocal); err != nil {
-					logging.LogError(moduleName, "Error stopping running microservices", err)
-				}
-			}()
-		}
-
-		// Lite all-scope deprovision: prune residual containers after workload removal.
-		// Do not prune persistent VOLUME data here.
-		fa.clearLiteRuntimeArtifactsOnDeprovision(preserveLocal, func() error {
-			if fa.processManager == nil {
-				return nil
-			}
-			_, err := fa.processManager.PruneContainers()
-			return err
-		})
-
-		// Persistent VOLUME trees under volumes/data and volumes/shared stay unless
-		// the operator asked to purge workload claims. Ledger rows keep
-		// unreferenced_at NULL so re-provision remounts the same host paths
-		// and orphan prune does not start a grace clock.
-		fa.applyDeprovisionVolumePolicy(preserveLocal, purgeVolumes)
-
-		// Clear service-account token projections and metadata.
-		serviceaccount.GetInstance().Clear()
-
-		fa.resetControllerRegisterState()
-
-		// Run again after runtime cleanup for best-effort convergence.
-		fa.clearSQLiteCacheTablesOnDeprovision(preserveLocal)
-
-		// Notify modules AFTER configuration is cleared
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					logging.LogWarn(moduleName, fmt.Sprintf("Some module notifications failed during deprovisioning: %v", r))
-				}
-			}()
-			logging.LogDebug(moduleName, "Notifying modules after configuration update")
-			if fa.onMicroservicesUpdate != nil {
-				if err := fa.onMicroservicesUpdate([]*models.Microservice{}); err != nil {
-					logging.LogWarn(moduleName, fmt.Sprintf("Error notifying microservices update: %v", err))
-				}
-			}
-			if fa.onRegistriesUpdate != nil {
-				if err := fa.onRegistriesUpdate([]*models.Registry{}); err != nil {
-					logging.LogWarn(moduleName, fmt.Sprintf("Error notifying registries update: %v", err))
-				}
-			}
-			if fa.onConfigsUpdate != nil {
-				if err := fa.onConfigsUpdate(nil); err != nil {
-					logging.LogWarn(moduleName, fmt.Sprintf("Error notifying configs update: %v", err))
-				}
-			}
-			logging.LogDebug(moduleName, "Module notification completed")
-		}()
-
-		resultMessage := "Success - cleaned up locally"
-		if preserveLocal {
-			resultMessage = "Success - deprovisioned while preserving local microservices"
-		}
-		if deprovisionRequestSuccessful {
-			resultMessage = "Success - deprovisioned from controller and cleaned up locally"
-			if preserveLocal {
-				resultMessage = "Success - deprovisioned from controller and preserved local microservices"
-			}
-		} else if !clearCredentials {
-			resultMessage = "Success - cleaned up locally (controller deprovision failed)"
-			if preserveLocal {
-				resultMessage = "Success - preserved local microservices (controller deprovision failed)"
-			}
-		}
-		logging.LogInfo(moduleName, fmt.Sprintf("Finished Deprovisioning : %s", resultMessage))
-	}()
-
-	logging.LogInfo(moduleName, "Deprovision accepted — cleanup running in background")
-	return nil
+	return configUpdated
 }
 
 func (fa *FieldAgent) clearSQLiteCacheTablesOnDeprovision(preserveLocal bool) {
@@ -1153,8 +1147,9 @@ func (fa *FieldAgent) clearLiteRuntimeArtifactsOnDeprovision(preserveLocal bool,
 // Update updates the FieldAgent when configuration changes.
 // Most workers re-read config on every tick; upgradeScanWorker is notified
 // explicitly when upgradeScanFrequency changes so its timer is reset immediately.
-// NewAPIClient() is moved into the background goroutine so the SIGHUP handler
-// goroutine is never blocked by DNS resolution for the new controller URL.
+// The API client is replaced before Update returns, so the next request goes to the
+// Controller in the new config. This needs no network access. postFogConfig does,
+// so it runs in the background.
 func (fa *FieldAgent) Update() error {
 	logging.LogDebug(moduleName, "Updating Field Agent due to config change")
 
@@ -1166,7 +1161,7 @@ func (fa *FieldAgent) Update() error {
 	}
 
 	// Reset JWT so it is reloaded from the updated credentials on next use.
-	// Only the Reset itself needs the lock; client creation is done async.
+	// Only the Reset itself needs the lock.
 	fa.mu.Lock()
 	auth.GetJWTManager().Reset()
 	fa.mu.Unlock()
@@ -1175,17 +1170,14 @@ func (fa *FieldAgent) Update() error {
 		return fmt.Errorf("failed to reconcile edgelet-api JWT token during update: %w", err)
 	}
 
-	// Recreate the API client and post fog config asynchronously so that the
-	// SIGHUP handler goroutine returns immediately (no DNS / TLS blocking).
-	go func() {
-		logging.LogDebug(moduleName, "Recreating API client after config change")
-		apiClient, err := NewAPIClient()
-		if err != nil {
-			logging.LogError(moduleName, fmt.Sprintf("Failed to recreate API client: %v", err), err)
-			return
-		}
-		fa.replaceAPIClient(apiClient)
+	if _, err := fa.refreshAPIClient(); err != nil {
+		logging.LogError(moduleName, "Failed to recreate API client after config change", err)
+		return fmt.Errorf("failed to recreate API client during update: %w", err)
+	}
 
+	// Post the fog config asynchronously so that the caller does not wait for DNS,
+	// TLS or the Controller.
+	go func() {
 		if !fa.shouldPostFogConfigAfterUpdate() {
 			logging.LogWarn(moduleName, "Skipping postFogConfig because last config reload was rejected")
 			return

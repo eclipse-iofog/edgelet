@@ -131,7 +131,7 @@ func newExecSessionWebSocketHandler(sessionID, microserviceUUID string) *ExecSes
 		return nil
 	}
 
-	wsURL := convertToWebSocketURL(controllerURL)
+	wsURL := controllerWebSocketBaseURL(controllerURL)
 	controllerWsURL := wsURL + "/agent/exec/microservice/" + microserviceUUID + "/" + sessionID
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -156,6 +156,12 @@ func newExecSessionWebSocketHandler(sessionID, microserviceUUID string) *ExecSes
 	}
 
 	return handler
+}
+
+// controllerWebSocketBaseURL returns the WebSocket base URL of the controller without a
+// trailing slash, so that session paths can be appended to it.
+func controllerWebSocketBaseURL(controllerURL string) string {
+	return convertToWebSocketURL(strings.TrimSuffix(controllerURL, "/"))
 }
 
 // convertToWebSocketURL converts HTTP/HTTPS URL to WebSocket URL

@@ -11,15 +11,15 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 )
 
-func TestFreshStoreSchemaVersionIs5(t *testing.T) {
+func TestFreshStoreSchemaVersionIs6(t *testing.T) {
 	db := openFreshStoreDB(t)
 
 	var maxVersion int
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected schema version 5, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected schema version 6, got %d", maxVersion)
 	}
 	cols := tableColumns(t, db, "controller_microservices")
 	assertHasColumns(t, "controller_microservices", cols, []string{"supplemental_groups"})
@@ -49,8 +49,8 @@ func TestSchemaV4DatabaseGainsSupplementalGroups(t *testing.T) {
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected schema version 5 after upgrade, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected schema version 6 after upgrade, got %d", maxVersion)
 	}
 
 	var groupsJSON string

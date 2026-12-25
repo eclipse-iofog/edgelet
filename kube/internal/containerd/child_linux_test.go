@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,7 +17,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// parentEnv makes this binary a server that starts containerd with the
+// arguments in it, prints the process id, and waits to be killed.
+const parentEnv = "EDGELET_KUBE_TEST_PARENT"
+
 func TestMain(m *testing.M) {
+	if args := os.Getenv(parentEnv); args != "" && len(os.Args) == 1 {
+		child, err := StartChild(strings.Fields(args), nil, nil)
+		if err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_, _ = fmt.Println(child.Pid())
+		time.Sleep(5 * time.Minute)
+		child.Stop()
+		os.Exit(1)
+	}
 	handled, err := MaybeRunChild(os.Args)
 	if handled {
 		if err != nil {
@@ -54,6 +70,7 @@ func TestChildServesCRI(t *testing.T) {
 		"--shim", filepath.Join(dir, "containerd-shim-runc-v2"),
 		"--cni-bin-dir", filepath.Join(dir, "bin"),
 		"--cni-conf-dir", filepath.Join(dir, "net.d"),
+		"--cgroup-driver", "systemd",
 	)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -115,6 +132,99 @@ func TestChildServesCRI(t *testing.T) {
 	}
 }
 
+func TestChildStopsWhenServerIsKilled(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ek")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	logPath := filepath.Join(dir, "child.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logFile.Close() })
+	childLog := func() string {
+		body, _ := os.ReadFile(logPath)
+		return string(body)
+	}
+	sock := filepath.Join(dir, "containerd.sock")
+	server := exec.Command(os.Args[0])
+	server.Env = append(os.Environ(), parentEnv+"="+strings.Join([]string{
+		"--address", sock,
+		"--root", filepath.Join(dir, "root"),
+		"--state", filepath.Join(dir, "state"),
+		"--cni-bin-dir", filepath.Join(dir, "bin"),
+		"--cni-conf-dir", filepath.Join(dir, "net.d"),
+		"--cgroup-driver", "systemd",
+	}, " "))
+	server.Stderr = logFile
+	stdout, err := server.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Process.Kill() })
+	var pid int
+	if _, err := fmt.Fscanln(stdout, &pid); err != nil {
+		t.Fatalf("child pid: %v\n%s", err, childLog())
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+	for deadline := time.Now().Add(45 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if _, err = RuntimeVersion(t.Context(), sock); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("containerd is not ready: %v\n%s", err, childLog())
+		}
+	}
+	if !closedOnExec(t, pid, parentFD) {
+		t.Fatal("shims inherit the pipe")
+	}
+
+	if err := server.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = server.Wait()
+	for deadline := time.Now().Add(2 * stopTimeout); running(pid); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("containerd is still running\n%s", childLog())
+		}
+	}
+}
+
+// running reports whether pid is a process that has not ended. A process
+// that nothing has waited for yet has ended.
+func running(pid int) bool {
+	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	_, rest, _ := strings.Cut(string(body), ") ")
+	return !strings.HasPrefix(rest, "Z") && !strings.HasPrefix(rest, "X")
+}
+
+func closedOnExec(t *testing.T, pid, fd int) bool {
+	t.Helper()
+	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		if value, ok := strings.CutPrefix(line, "flags:"); ok {
+			flags, err := strconv.ParseInt(strings.TrimSpace(value), 8, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return flags&unix.O_CLOEXEC != 0
+		}
+	}
+	t.Fatalf("no flags in %s", body)
+	return false
+}
+
 func TestChildUsesRuntimePaths(t *testing.T) {
 	for _, path := range []string{paths.ContainerdSocket, paths.ContainerdRoot, paths.ContainerdState, paths.CNIConfDir} {
 		if _, err := os.Lstat(path); err == nil {
@@ -132,7 +242,7 @@ func TestChildUsesRuntimePaths(t *testing.T) {
 		_ = os.Remove(logFile.Name())
 	}()
 
-	cmd := exec.Command(os.Args[0], ChildArg)
+	cmd := exec.Command(os.Args[0], ChildArg, "--cgroup-driver=systemd")
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

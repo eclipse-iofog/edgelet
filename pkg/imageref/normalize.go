@@ -1,14 +1,36 @@
 package imageref
 
 import (
+	"slices"
 	"strings"
 )
 
+const (
+	dockerHubHost = "docker.io"
+	// dockerHubLibrary is the namespace of official Docker Hub images.
+	dockerHubLibrary = "library/"
+)
+
+// canonicalHost returns docker.io for every host name of Docker Hub.
+func canonicalHost(host string) string {
+	switch strings.ToLower(host) {
+	case dockerHubHost, "index.docker.io", "registry-1.docker.io":
+		return dockerHubHost
+	}
+	return host
+}
+
 // SanitizeRegistryHost normalizes a registry URL-like value to a plain host[:port].
+// Docker Hub is always docker.io.
 // Examples:
 //   - https://docker.io/ -> docker.io
 //   - http://registry.local:5000/v2 -> registry.local:5000
+//   - https://index.docker.io/v1/ -> docker.io
 func SanitizeRegistryHost(raw string) string {
+	return canonicalHost(registryHost(raw))
+}
+
+func registryHost(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
@@ -40,67 +62,93 @@ func HasRegistryHost(imageRef string) bool {
 }
 
 // Resolve returns pull and lookup references for an image.
-// - fromCache=true never mutates the returned pull ref (it is not used for pulling)
-// - lookup refs include safe aliases to improve local cache matching.
+//   - fromCache=true never mutates the returned pull ref (it is not used for pulling)
+//   - lookup refs include safe aliases to improve local cache matching. The first ones are
+//     preferred: with a registry, that is the image of this registry.
 func Resolve(imageRef, registryURL string, fromCache bool) (string, []string) {
 	orig := strings.TrimSpace(imageRef)
 	if orig == "" {
 		return "", []string{}
 	}
 	host := SanitizeRegistryHost(registryURL)
-	hasHost := HasRegistryHost(orig)
+	if FromCacheRegistry(host) {
+		host = ""
+	}
+	refHost, path := splitHost(orig)
+	path = dropTagOfDigest(path)
 
 	pullRef := orig
-	if !fromCache && !hasHost && host != "" {
-		pullRef = host + "/" + orig
+	switch {
+	case fromCache:
+	case refHost != "":
+		pullRef = qualify(refHost, path)
+	case host != "":
+		pullRef = qualify(host, path)
 	}
 
-	lookup := make([]string, 0, 8)
+	lookup := make([]string, 0, 12)
 	add := func(v string) {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return
+		if !slices.Contains(lookup, v) {
+			lookup = append(lookup, v)
 		}
-		for _, e := range lookup {
-			if e == v {
-				return
-			}
-		}
-		lookup = append(lookup, v)
-	}
-	addWithLatest := func(v string) {
-		add(v)
-		if !strings.Contains(v, "@sha256:") && !hasTag(v) {
-			add(v + ":latest")
+		if !strings.Contains(v, "@") && !hasTag(v) && !slices.Contains(lookup, v+":latest") {
+			lookup = append(lookup, v+":latest")
 		}
 	}
 
-	addWithLatest(orig)
-	if pullRef != orig {
-		addWithLatest(pullRef)
-	}
-	// For from_cache, include host-injected alias as a lookup candidate.
-	if fromCache && !hasHost && host != "" {
-		addWithLatest(host + "/" + orig)
-	}
-
-	// Safe Docker Hub aliases for hostless names.
-	if !hasHost {
-		addWithLatest("docker.io/" + orig)
-		if singleComponentRepo(orig) {
-			addWithLatest("docker.io/library/" + orig)
+	add(pullRef)
+	if refHost == "" {
+		add(path)
+		if host != "" {
+			add(host + "/" + path)
 		}
+	} else {
+		add(refHost + "/" + path)
 	}
-
-	// Docker tags official library images under short names (alpine:3.19) even when
-	// the manifest uses the fully qualified ref (docker.io/library/alpine:3.19).
-	if strings.HasPrefix(orig, "docker.io/library/") {
-		addWithLatest(strings.TrimPrefix(orig, "docker.io/library/"))
-	} else if strings.HasPrefix(orig, "docker.io/") {
-		addWithLatest(strings.TrimPrefix(orig, "docker.io/"))
+	// Safe Docker Hub aliases. Docker lists official images under short names (alpine:3.19)
+	// even when the manifest uses the fully qualified ref (docker.io/library/alpine:3.19).
+	if refHost == "" || refHost == dockerHubHost {
+		short := path
+		if name := strings.TrimPrefix(path, dockerHubLibrary); singleComponentRepo(name) {
+			short = name
+			add(dockerHubHost + "/" + dockerHubLibrary + name)
+			add(dockerHubLibrary + name)
+		}
+		add(dockerHubHost + "/" + short)
+		add(short)
 	}
 
 	return pullRef, lookup
+}
+
+// splitHost splits an image reference into its registry host, if it has one, and the rest.
+func splitHost(ref string) (host, path string) {
+	if !HasRegistryHost(ref) {
+		return "", ref
+	}
+	host, path, _ = strings.Cut(ref, "/")
+	return canonicalHost(host), path
+}
+
+// dropTagOfDigest returns name@digest for name:tag@digest. The digest decides, and engines
+// list and find such an image without the tag.
+func dropTagOfDigest(path string) string {
+	name, digest, found := strings.Cut(path, "@")
+	if !found {
+		return path
+	}
+	if hasTag(name) {
+		name = name[:strings.LastIndex(name, ":")]
+	}
+	return name + "@" + digest
+}
+
+// qualify puts the registry host in front. Docker Hub has official images only under library/.
+func qualify(host, path string) string {
+	if host == dockerHubHost && singleComponentRepo(path) {
+		path = dockerHubLibrary + path
+	}
+	return host + "/" + path
 }
 
 // Match reports whether two image refs refer to the same image when resolved
@@ -120,7 +168,7 @@ func Match(a, b, registryURL string, fromCache bool) bool {
 		return true
 	}
 	host := SanitizeRegistryHost(registryURL)
-	if !fromCache && host != "" && host != "docker.io" {
+	if !fromCache && host != "" && host != dockerHubHost {
 		aliasesA = qualifiedRegistryAliases(aliasesA, host)
 		aliasesB = qualifiedRegistryAliases(aliasesB, host)
 	}
@@ -155,7 +203,7 @@ func hasTag(ref string) bool {
 }
 
 func singleComponentRepo(ref string) bool {
-	if idx := strings.Index(ref, "@sha256:"); idx >= 0 {
+	if idx := strings.Index(ref, "@"); idx >= 0 {
 		ref = ref[:idx]
 	}
 	// remove tag from last component for slash counting

@@ -47,7 +47,7 @@ volumes/
 
 Persistent `VOLUME` data under `volumes/data/` and `volumes/shared/` is not owned by this manager and is not deleted by `Clear()`. See [Edgelet volumes](../volumes.md).
 
-Internal dirs: mode 0750. Bind-mount targets exposed to containers: 0755 dirs, 0644 files (non-root readable).
+Internal dirs: mode 0750. Bind-mount targets exposed to containers: 0755 dirs and files, so a non-root process can read them and run a mounted script. Only their owner, the user that runs Edgelet, can change them. At start, Edgelet applies these modes to files that an earlier version wrote.
 
 Atomic update pattern uses `..data` symlink (see `dataSymlink` constant).
 
@@ -58,7 +58,7 @@ Atomic update pattern uses `..data` symlink (see `dataSymlink` constant).
 `GetInstance()` on first use:
 
 1. `MkdirAll` volumes base
-2. `loadFromStore()`: hydrate from SQLite
+2. `loadFromStore()`: hydrate from SQLite, restore damaged files, and bring microservice copies that missed a change to the current version. Copies that are current are not touched
 3. `rebuildTypeCache()`
 
 Not a Supervisor `Module` with explicit Start: initialized lazily when first referenced.
@@ -68,6 +68,7 @@ Not a Supervisor `Module` with explicit Start: initialized lazily when first ref
 `ProcessVolumeMountChanges(records)`:
 
 - Upsert new/changed volume mounts from Controller
+- Bring the copies of all microservices to the new version. The copies are found on disk, so microservices that started before Edgelet are included
 - Remove deleted mounts
 - Update StatusReporter active mount count
 

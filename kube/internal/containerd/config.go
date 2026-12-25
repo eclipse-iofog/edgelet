@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
 	"github.com/eclipse-iofog/edgelet-kube/internal/registries"
@@ -48,7 +49,16 @@ type Settings struct {
 	DisableDefaultEndpoint bool
 	// PauseImage is the sandbox image.
 	PauseImage string
+	// CgroupDriver is used by crun and every discovered runc-type runtime.
+	// Kubelet asks containerd for it. The server always passes it.
+	CgroupDriver cgroup.Driver
+	// StopWithParent stops containerd when the server that started it ends.
+	// StartChild sets it and passes the pipe it needs.
+	StopWithParent bool
 }
+
+// stopWithParentFlag sets Settings.StopWithParent.
+const stopWithParentFlag = "stop-with-parent"
 
 // ParseChildArgs reads the containerd child command line.
 // args[0] is the executable and args[1] is ChildArg.
@@ -88,12 +98,24 @@ func ParseChildArgs(args []string) (Settings, error) {
 			settings.RegistryFile = value
 		case "pause-image":
 			settings.PauseImage = value
+		case "cgroup-driver":
+			driver, err := cgroup.Parse(value)
+			if err != nil {
+				return Settings{}, err
+			}
+			settings.CgroupDriver = driver
 		case "disable-default-registry-endpoint":
 			flag, err := strconv.ParseBool(value)
 			if err != nil {
 				return Settings{}, errors.New("disable-default-registry-endpoint requires true or false")
 			}
 			settings.DisableDefaultEndpoint = flag
+		case stopWithParentFlag:
+			flag, err := strconv.ParseBool(value)
+			if err != nil {
+				return Settings{}, fmt.Errorf("%s requires true or false", stopWithParentFlag)
+			}
+			settings.StopWithParent = flag
 		default:
 			return Settings{}, fmt.Errorf("unknown containerd child flag %q", name)
 		}
@@ -255,11 +277,14 @@ func (s Settings) validate() error {
 	if s.Snapshotter == "" {
 		return errors.New("snapshotter is required")
 	}
+	if s.CgroupDriver == "" {
+		return errors.New("cgroup driver is required")
+	}
 	return nil
 }
 
 // WriteConfig writes the containerd config for these settings.
-// crun is the CRI runtime and SystemdCgroup is enabled.
+// crun is the CRI runtime. SystemdCgroup follows the cgroup driver.
 // A missing registries file leaves the hosts directory empty so containerd uses upstream endpoints.
 func WriteConfig(s Settings) error {
 	if err := s.validate(); err != nil {
@@ -297,7 +322,7 @@ func configMap(s Settings, auths map[string]registries.Auth) map[string]any {
 	runtimes := map[string]any{
 		RuntimeName: crunRuntime(s),
 	}
-	appendDiscoveredRuntimes(runtimes, s.ShimBinary)
+	appendDiscoveredRuntimes(runtimes, s)
 	return map[string]any{
 		"version":          4,
 		"root":             s.Root,
@@ -314,6 +339,10 @@ func configMap(s Settings, auths map[string]registries.Auth) map[string]any {
 				"address": s.Socket + ".ttrpc",
 				"uid":     os.Getuid(),
 				"gid":     os.Getgid(),
+			},
+			// The default is /opt/containerd, which every containerd shares.
+			"io.containerd.internal.v1.opt": map[string]any{
+				"path": filepath.Join(s.Root, "opt"),
 			},
 			"io.containerd.nri.v1.nri": map[string]any{
 				"disable": true,
@@ -387,12 +416,12 @@ func crunRuntime(s Settings) map[string]any {
 		"runtime_path": s.ShimBinary,
 		"options": map[string]any{
 			"BinaryName":    s.CrunBinary,
-			"SystemdCgroup": true,
+			"SystemdCgroup": s.CgroupDriver == cgroup.Systemd,
 		},
 	}
 }
 
-func appendDiscoveredRuntimes(runtimes map[string]any, shimBinary string) {
+func appendDiscoveredRuntimes(runtimes map[string]any, s Settings) {
 	for _, entry := range BuildRuntimeCatalog() {
 		if entry.Handler == "" || entry.Path == "" || entry.Handler == RuntimeName {
 			continue
@@ -400,18 +429,18 @@ func appendDiscoveredRuntimes(runtimes map[string]any, shimBinary string) {
 		if _, exists := runtimes[entry.Handler]; exists {
 			continue
 		}
-		runtimes[entry.Handler] = discoveredRuntime(entry, shimBinary)
+		runtimes[entry.Handler] = discoveredRuntime(entry, s)
 	}
 }
 
-func discoveredRuntime(entry RuntimeCatalogEntry, shimBinary string) map[string]any {
+func discoveredRuntime(entry RuntimeCatalogEntry, s Settings) map[string]any {
 	if entry.Family == RuntimeFamilyRunc {
 		return map[string]any{
 			"runtime_type": entry.RuntimeType,
-			"runtime_path": shimBinary,
+			"runtime_path": s.ShimBinary,
 			"options": map[string]any{
 				"BinaryName":    entry.Path,
-				"SystemdCgroup": true,
+				"SystemdCgroup": s.CgroupDriver == cgroup.Systemd,
 			},
 		}
 	}

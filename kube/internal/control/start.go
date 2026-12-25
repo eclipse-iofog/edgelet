@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/helm"
@@ -27,6 +31,8 @@ import (
 type Config struct {
 	// Server is the loaded server configuration.
 	Server config.Server
+	// CgroupDriver is the detected driver, the same one containerd got.
+	CgroupDriver cgroup.Driver
 	// Store is the open datastore. The API processes use its endpoint.
 	Store *datastore.Store
 	// CNIConfDir is the conflist directory. Empty uses the installed directory.
@@ -40,6 +46,9 @@ type Config struct {
 	// Manifests are additional YAML documents applied after the built-in addons.
 	// Chart objects are supplied by the caller.
 	Manifests []byte
+	// Runtime returns once containerd and the imported images are ready for
+	// kubelet. Nil starts kubelet and kube-controller-manager without waiting.
+	Runtime func(ctx context.Context) error
 }
 
 // Runtime is the running API processes.
@@ -47,31 +56,61 @@ type Runtime struct {
 	// Kubeconfig is the admin client file.
 	Kubeconfig string
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// cancel stops all processes except the API server, and stopAPI stops that.
+	cancel  context.CancelFunc
+	stopAPI context.CancelFunc
+	// clients are all processes except the API server.
+	clients sync.WaitGroup
+	api     sync.WaitGroup
+
+	mu      sync.Mutex
+	running map[string]struct{}
 }
 
-// Stop asks the API processes to exit and waits for them to return.
+const (
+	// stopTimeout limits a stop.
+	stopTimeout = 20 * time.Second
+	// clientsStopTimeout is the part of it before the API server stops.
+	clientsStopTimeout = 10 * time.Second
+)
+
+// Stop asks the API processes to exit and waits for them to return. The API
+// server stops last: kube-controller-manager ends this process when it cannot
+// reach the API server while it creates its controllers.
 func (r *Runtime) Stop() {
 	if r == nil || r.cancel == nil {
 		return
 	}
+	deadline := time.Now().Add(stopTimeout)
 	r.cancel()
-	done := make(chan struct{})
-	go func() {
-		r.wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
+	returned(&r.clients, clientsStopTimeout)
+	r.stopAPI()
+	if !returned(&r.api, time.Until(deadline)) || !returned(&r.clients, time.Until(deadline)) {
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: still running after %s, stopping anyway: %s\n", stopTimeout, strings.Join(r.active(), ", "))
 	}
 	r.cancel = nil
 }
 
+// returned waits for the group and reports whether it ended within limit.
+func returned(group *sync.WaitGroup, limit time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		group.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(limit):
+		return false
+	}
+}
+
 // Start runs kube-apiserver against the open datastore, writes the bridge
 // conflist, then starts kube-controller-manager, kubelet, and kube-proxy.
-// Image import has already finished. The conflist write does not wait on the
+// The last three start once Config.Runtime returns, which waits for containerd
+// and the image import. Kubelet sets up its volume plugins once
+// kube-controller-manager has created its controllers. The conflist write does not wait on the
 // apiserver and finishes before kubelet creates a sandbox.
 // Addon manifests are applied after those processes, once the apiserver is ready.
 // The placement loop starts with kube-controller-manager and binds a pod that
@@ -85,6 +124,8 @@ func (r *Runtime) Stop() {
 // The cluster issuers are applied after the chart objects and retry until
 // cert-manager serves its CRDs. selfsigned is written whenever cert-manager
 // is staged. An empty email writes no letsencrypt-prod.
+// The end of ctx does not stop kube-apiserver. The caller calls Stop, and
+// Start itself stops everything when it returns an error.
 func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err := CheckSELinux(cfg.Server.SELinux); err != nil {
 		return nil, err
@@ -107,27 +148,31 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	address, err := nodeIP(cfg.Server)
+	if err != nil {
+		return nil, err
+	}
 	paths, err := ensureCerts(cfg.Server)
 	if err != nil {
 		return nil, err
 	}
-	kArgs, err := kubeletArgs(cfg.Server, advertise, paths, cfg.CNIConfDir, cfg.CNIBinDir)
+	kArgs, err := kubeletArgs(cfg.Server, cfg.CgroupDriver, address, paths, cfg.CNIConfDir, cfg.CNIBinDir)
 	if err != nil {
 		return nil, err
 	}
-	pArgs, err := kubeProxyArgs(cfg.Server, advertise, paths)
+	pArgs, err := kubeProxyArgs(cfg.Server, address, paths)
 	if err != nil {
 		return nil, err
 	}
+	apiCtx, stopAPI := context.WithCancel(context.WithoutCancel(ctx))
 	ctx, cancel := context.WithCancel(ctx)
-	rt := &Runtime{Kubeconfig: paths.AdminKubeconfig, cancel: cancel}
+	rt := &Runtime{Kubeconfig: paths.AdminKubeconfig, cancel: cancel, stopAPI: stopAPI}
 	errCh := make(chan error, 9)
 	stop := func(err error) (*Runtime, error) {
-		cancel()
 		rt.Stop()
 		return nil, err
 	}
-	rt.launch(ctx, "kube-apiserver", errCh, func(ctx context.Context) error {
+	rt.launchIn(apiCtx, &rt.api, "kube-apiserver", errCh, func(ctx context.Context) error {
 		return runAPIServer(ctx, thisNode, apiServerArgs(cfg.Server, cfg.Store.Endpoint, advertise, encPath, paths))
 	})
 	write := cfg.PodNetwork
@@ -139,6 +184,13 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	}
 	if err := waitReady(ctx, paths.AdminKubeconfig, errCh); err != nil {
 		return stop(err)
+	}
+	// The controllers would mark the node NotReady while a long import holds
+	// kubelet back, and later evict its pods.
+	if cfg.Runtime != nil {
+		if err := cfg.Runtime(ctx); err != nil {
+			return stop(err)
+		}
 	}
 	controllerListen := controllerPort(cfg.Server.HTTPSListenPort)
 	controllerArgs, err := controllerManagerArgs(cfg.Server, cfg.Store.LeaderElect, controllerListen, paths)
@@ -156,7 +208,9 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 		return stop(err)
 	}
 	rt.launch(ctx, "kubelet", errCh, func(ctx context.Context) error {
-		return startKubelet(ctx, kArgs)
+		return startKubelet(ctx, kArgs, func() {
+			waitControllers(ctx, adminKubeconfig, controllerListen)
+		})
 	})
 	rt.launch(ctx, "kube-proxy", errCh, func(ctx context.Context) error {
 		return startKubeProxy(ctx, pArgs)
@@ -170,15 +224,12 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if !cfg.Server.DisableHelmController {
 		kubeconfig := paths.AdminKubeconfig
 		server := cfg.Server
+		elect := cfg.Store.LeaderElect
 		rt.launch(ctx, "helm-controller", errCh, func(ctx context.Context) error {
-			return startHelm(ctx, kubeconfig, server)
+			return startHelm(ctx, kubeconfig, server, elect)
 		})
 	}
 	if !addonDisabled(cfg.Server.Disable, "servicelb") {
-		address, err := nodeIP(cfg.Server)
-		if err != nil {
-			return stop(err)
-		}
 		rt.launch(ctx, "servicelb", errCh, func(ctx context.Context) error {
 			return startLoadBalancer(ctx, paths.AdminKubeconfig, address)
 		})
@@ -206,10 +257,32 @@ func addonDisabled(names []string, name string) bool {
 	return false
 }
 
+// active are the launched processes that have not returned.
+func (r *Runtime) active() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.running))
+}
+
 func (r *Runtime) launch(ctx context.Context, name string, errCh chan<- error, run func(context.Context) error) {
-	r.wg.Add(1)
+	r.launchIn(ctx, &r.clients, name, errCh, run)
+}
+
+func (r *Runtime) launchIn(ctx context.Context, group *sync.WaitGroup, name string, errCh chan<- error, run func(context.Context) error) {
+	group.Add(1)
+	r.mu.Lock()
+	if r.running == nil {
+		r.running = map[string]struct{}{}
+	}
+	r.running[name] = struct{}{}
+	r.mu.Unlock()
 	go func() {
-		defer r.wg.Done()
+		defer group.Done()
+		defer func() {
+			r.mu.Lock()
+			delete(r.running, name)
+			r.mu.Unlock()
+		}()
 		defer func() {
 			if rec := recover(); rec != nil {
 				report(errCh, name, fmt.Errorf("%v", rec))
@@ -282,6 +355,71 @@ func waitReady(ctx context.Context, kubeconfig string, errCh <-chan error) error
 		case <-ticker.C:
 		}
 	}
+}
+
+// controllersWait limits how long the kubelet volume plugins are held back. With leader election a
+// lease left by the previous process can take longer to expire than a start.
+var controllersWait = 30 * time.Second
+
+// waitControllers returns once kube-controller-manager has created its
+// controllers. Its volume controllers and kubelet set the same package
+// variable in k8s.io/kubernetes/pkg/volume/csi, and the controllers set it
+// without a node name. When they set it last, kubelet cannot create its CSINode
+// and the node stays NotReady, so the kubelet volume plugins come after them.
+func waitControllers(ctx context.Context, kubeconfig string, port int) {
+	if err := controllersCreated(ctx, kubeconfig, port); err != nil && ctx.Err() == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: starting kubelet without waiting for the controllers: %v\n", err)
+	}
+}
+
+func controllersCreated(ctx context.Context, kubeconfig string, port int) error {
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return err
+	}
+	cfg.Host = "https://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	cfg.Timeout = 5 * time.Second
+	client, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	deadline := time.NewTimer(controllersWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		// A failing check answers with an error status and the same list.
+		body, err := client.Discovery().RESTClient().Get().AbsPath("/healthz").Param("verbose", "true").DoRaw(ctx)
+		if controllersListed(body) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			if err == nil {
+				err = errors.New("its health answer lists none")
+			}
+			return fmt.Errorf("kube-controller-manager has no controllers after %s: %w", controllersWait, err)
+		case <-ticker.C:
+		}
+	}
+}
+
+// controllersListed reports whether a verbose health answer names a controller.
+// The checks of all controllers are added together after the last one is created.
+func controllersListed(body []byte) bool {
+	for line := range strings.Lines(string(body)) {
+		name, found := strings.CutPrefix(line, "[+]")
+		if !found {
+			name, found = strings.CutPrefix(line, "[-]")
+		}
+		name, _, _ = strings.Cut(strings.TrimSpace(name), " ")
+		if found && strings.HasSuffix(name, "-controller") {
+			return true
+		}
+	}
+	return false
 }
 
 func waitPort(ctx context.Context, port int, errCh <-chan error) error {

@@ -1630,7 +1630,10 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 			return deploymentID, doc, nil
 		}
 		localItem.State = "failed"
-		localItem.RuntimeState = "failed"
+		if errors.Is(launchErr, engine.ErrReconcilePaused) {
+			localItem.State = "queued"
+		}
+		localItem.RuntimeState = localItem.State
 		localItem.LastError = launchErr.Error()
 		localItem.LastTransitionAt = time.Now().Unix()
 		emitDeployProgress(progress, DeployStagePersisting, "saving failed deployment state")

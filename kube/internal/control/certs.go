@@ -1,6 +1,7 @@
 package control
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,7 +14,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/eclipse-iofog/edgelet-kube/internal/bundle"
@@ -97,13 +100,7 @@ func ensureCerts(srv config.Server) (certPaths, error) {
 	}); err != nil {
 		return certPaths{}, err
 	}
-	if _, _, err := ensurePair(paths.KubeletServingCert, paths.KubeletServingKey, func() (*x509.Certificate, *ecdsa.PrivateKey, error) {
-		tmpl, err := kubeletServingCertificate(srv)
-		if err != nil {
-			return nil, nil, err
-		}
-		return sign(caCert, caKey, tmpl)
-	}); err != nil {
+	if err := ensureKubeletServing(srv, caCert, caKey, paths); err != nil {
 		return certPaths{}, err
 	}
 	if _, _, err := ensurePair(paths.APIServerCert, paths.APIServerKey, func() (*x509.Certificate, *ecdsa.PrivateKey, error) {
@@ -200,6 +197,52 @@ func ensureClient(ca *x509.Certificate, caKey *ecdsa.PrivateKey, certPath, keyPa
 		return err
 	}
 	return writeKubeconfig(kubeconfig, ca, cert, key, server, mode)
+}
+
+// ensureKubeletServing issues the kubelet serving certificate. It is issued
+// again, for the same key, when the node name or address is no longer in it.
+func ensureKubeletServing(srv config.Server, ca *x509.Certificate, caKey *ecdsa.PrivateKey, paths certPaths) error {
+	tmpl, err := kubeletServingCertificate(srv)
+	if err != nil {
+		return err
+	}
+	cert, key, err := ensurePair(paths.KubeletServingCert, paths.KubeletServingKey, func() (*x509.Certificate, *ecdsa.PrivateKey, error) {
+		return sign(ca, caKey, tmpl)
+	})
+	if err != nil {
+		return err
+	}
+	if coversNames(cert, tmpl) {
+		return nil
+	}
+	cert, err = signFor(ca, caKey, tmpl, key.Public())
+	if err != nil {
+		return err
+	}
+	// A rename keeps the old certificate whole if the process stops here.
+	next := paths.KubeletServingCert + ".new"
+	if err := writeCert(next, cert); err != nil {
+		return err
+	}
+	if err := os.Rename(next, paths.KubeletServingCert); err != nil {
+		return fmt.Errorf("replace certificate %s: %w", paths.KubeletServingCert, err)
+	}
+	return nil
+}
+
+// coversNames reports whether cert has every name and address in want.
+func coversNames(cert, want *x509.Certificate) bool {
+	for _, name := range want.DNSNames {
+		if !slices.ContainsFunc(cert.DNSNames, func(have string) bool { return strings.EqualFold(have, name) }) {
+			return false
+		}
+	}
+	for _, ip := range want.IPAddresses {
+		if !slices.ContainsFunc(cert.IPAddresses, ip.Equal) {
+			return false
+		}
+	}
+	return true
 }
 
 func ensurePair(certPath, keyPath string, issue func() (*x509.Certificate, *ecdsa.PrivateKey, error)) (*x509.Certificate, *ecdsa.PrivateKey, error) {
@@ -356,20 +399,24 @@ func sign(ca *x509.Certificate, caKey *ecdsa.PrivateKey, tmpl *x509.Certificate)
 	if err != nil {
 		return nil, nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, nil, err
-	}
-	tmpl.SerialNumber = serial
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, key.Public(), caKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	cert, err := x509.ParseCertificate(der)
+	cert, err := signFor(ca, caKey, tmpl, key.Public())
 	if err != nil {
 		return nil, nil, err
 	}
 	return cert, key, nil
+}
+
+func signFor(ca *x509.Certificate, caKey *ecdsa.PrivateKey, tmpl *x509.Certificate, public crypto.PublicKey) (*x509.Certificate, error) {
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, err
+	}
+	tmpl.SerialNumber = serial
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, public, caKey)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParseCertificate(der)
 }
 
 func loadPair(certPath, keyPath string) (*x509.Certificate, *ecdsa.PrivateKey, error) {

@@ -512,7 +512,7 @@ rm -rf \"\${shim_dir}\"
 mkdir -p \"\${shim_dir}\"
 
 spin_url='https://github.com/spinframework/containerd-shim-spin/releases/download/v0.24.0/containerd-shim-spin-v2-linux-aarch64.tar.gz'
-edgelet_url='https://github.com/Datasance/containerd-shim-edgelet/releases/download/v0.1.0/containerd-shim-edgelet-wasm-v2-aarch64-linux-gnu.tar.gz'
+edgelet_url='https://github.com/Datasance/containerd-shim-edgelet/releases/download/v0.1.1/containerd-shim-edgelet-wasm-v2-aarch64-linux-gnu.tar.gz'
 
 curl -fsSL \"\${spin_url}\" -o \"\${shim_dir}/spin.tar.gz\"
 curl -fsSL \"\${edgelet_url}\" -o \"\${shim_dir}/edgelet.tar.gz\"

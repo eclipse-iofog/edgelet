@@ -281,6 +281,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
@@ -297,27 +298,47 @@ jobs:
       - name: Set container image tag
         run: echo "CONTAINER_TAG=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+      - id: build
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
           context: .
           file: Dockerfile
           platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/riscv64
           push: true
+          provenance: true
+          sbom: true
           build-args: |
             VERSION=${{ github.ref_name }}
             GIT_COMMIT=${{ github.sha }}
+          # A pre-release such as v1.2.0-rc.1 does not become latest.
           tags: |
             ${{ env.IMAGE }}:${{ env.CONTAINER_TAG }}
-            ${{ env.IMAGE }}:latest
+            ${{ !contains(github.ref_name, '-') && format('{0}:latest', env.IMAGE) || '' }}
           labels: |
             org.opencontainers.image.version=${{ env.CONTAINER_TAG }}
             org.opencontainers.image.revision=${{ github.sha }}
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SIGN_IMAGE: ${{ env.IMAGE }}
+        run: |
+          set -euo pipefail
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "image digest is missing" >&2; exit 1 ;;
+          esac
+          cosign sign --yes "${SIGN_IMAGE}@${DIGEST}"
+          printf '%s@%s\n' "$SIGN_IMAGE" "$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
 
   container-debugger:
     name: Push debugger image
     runs-on: ubuntu-latest
     permissions:
       packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
@@ -334,15 +355,34 @@ jobs:
       - name: Set container image tag
         run: echo "CONTAINER_TAG=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+      - id: build
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
           context: .
           file: Dockerfile.debugger
           platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/riscv64
           push: true
+          provenance: true
+          sbom: true
+          # A pre-release such as v1.2.0-rc.1 does not become latest.
           tags: |
             ${{ env.DEBUGGER_IMAGE }}:${{ env.CONTAINER_TAG }}
-            ${{ env.DEBUGGER_IMAGE }}:latest
+            ${{ !contains(github.ref_name, '-') && format('{0}:latest', env.DEBUGGER_IMAGE) || '' }}
           labels: |
             org.opencontainers.image.version=${{ env.CONTAINER_TAG }}
             org.opencontainers.image.revision=${{ github.sha }}
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SIGN_IMAGE: ${{ env.DEBUGGER_IMAGE }}
+        run: |
+          set -euo pipefail
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "image digest is missing" >&2; exit 1 ;;
+          esac
+          cosign sign --yes "${SIGN_IMAGE}@${DIGEST}"
+          printf '%s@%s\n' "$SIGN_IMAGE" "$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"

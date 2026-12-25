@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestEmptyDirectoryPullsAndPins(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	dir := t.TempDir()
-	if err := run(ctx, dir, time.Second, io.Discard, store, ""); err != nil {
+	if err := runAll(ctx, dir, time.Second, store, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := airgap.ImagesFor(runtime.GOARCH)
@@ -72,7 +73,7 @@ func TestDirectoryWithFileDoesNotPull(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "readme.txt"), []byte("notes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(ctx, dir, time.Second, io.Discard, store, ""); err != nil {
+	if err := runAll(ctx, dir, time.Second, store, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.pulled()) != 0 {
@@ -89,7 +90,7 @@ func TestArchiveIsImportedAndPinned(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "already.tar"), []byte(ref), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(ctx, dir, time.Second, io.Discard, store, ""); err != nil {
+	if err := runAll(ctx, dir, time.Second, store, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.pulled()) != 0 {
@@ -108,7 +109,7 @@ func TestTarAddedAfterStartIsImported(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "readme.txt"), []byte("notes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(ctx, dir, 50*time.Millisecond, io.Discard, store, ""); err != nil {
+	if err := runAll(ctx, dir, 50*time.Millisecond, store, ""); err != nil {
 		t.Fatal(err)
 	}
 	const ref = "example.com/added:1"
@@ -161,7 +162,7 @@ func TestPrefixRetagsPinList(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	const registry = "registry.example"
-	if err := run(ctx, t.TempDir(), time.Second, io.Discard, store, registry); err != nil {
+	if err := runAll(ctx, t.TempDir(), time.Second, store, registry); err != nil {
 		t.Fatal(err)
 	}
 	pulled := airgap.ImagesFor(runtime.GOARCH)
@@ -197,7 +198,7 @@ func TestEmptyRegistryLeavesPinList(t *testing.T) {
 	store := newMemStore()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if err := run(ctx, t.TempDir(), time.Second, io.Discard, store, ""); err != nil {
+	if err := runAll(ctx, t.TempDir(), time.Second, store, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := airgap.ImagesFor(runtime.GOARCH)
@@ -227,7 +228,7 @@ func TestOperatorImageIsNotRewritten(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "operator.tar"), []byte(operator), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(ctx, dir, time.Second, io.Discard, store, registry); err != nil {
+	if err := runAll(ctx, dir, time.Second, store, registry); err != nil {
 		t.Fatal(err)
 	}
 	if !store.isPinned(operator) {
@@ -253,7 +254,7 @@ func TestImportRetagsListedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	const registry = "registry.example"
-	if err := run(ctx, dir, time.Second, io.Discard, store, registry); err != nil {
+	if err := runAll(ctx, dir, time.Second, store, registry); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.pulled()) != 0 {
@@ -311,7 +312,7 @@ func pinnedNames(t *testing.T, dir, registry string) []string {
 	store := newMemStore()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if err := run(ctx, dir, time.Second, io.Discard, store, registry); err != nil {
+	if err := runAll(ctx, dir, time.Second, store, registry); err != nil {
 		t.Fatal(err)
 	}
 	names := store.pinnedNames()
@@ -358,7 +359,7 @@ func TestAirgapArchiveImportsPinList(t *testing.T) {
 	store := newMemStore()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if err := run(ctx, dir, time.Second, io.Discard, store, ""); err != nil {
+	if err := runAll(ctx, dir, time.Second, store, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.pulled()) != 0 {
@@ -390,6 +391,119 @@ func TestArchiveNames(t *testing.T) {
 	}
 }
 
+// runAll returns after the downloads as well.
+func runAll(ctx context.Context, dir string, settle time.Duration, store Store, registry string) error {
+	r, err := run(ctx, Config{Dir: dir, Settle: settle, Log: io.Discard, Registry: registry, Images: airgap.ImagesFor(runtime.GOARCH)}, store)
+	if err != nil {
+		return err
+	}
+	r.downloads.Wait()
+	return nil
+}
+
+func TestPresentImagesAreNotPulled(t *testing.T) {
+	refs := airgap.ImagesFor(runtime.GOARCH)
+	store := newMemStore()
+	for _, ref := range refs {
+		store.present[ref] = true
+	}
+	// The first one is an older image under the same tag.
+	store.digests[refs[0]] = "sha256:old"
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	if err := runAll(ctx, t.TempDir(), time.Second, store, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(store.pulled(), refs[:1]) {
+		t.Fatalf("pulled %v", store.pulled())
+	}
+	for _, ref := range refs {
+		if !store.isPinned(ref) {
+			t.Fatalf("%s is not pinned", ref)
+		}
+	}
+}
+
+func TestFailedPullDoesNotStopTheOthers(t *testing.T) {
+	refs := airgap.ImagesFor(runtime.GOARCH)
+	store := newMemStore()
+	store.pullErr = map[string]error{refs[0]: errors.New("registry is unreachable")}
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	var log bytes.Buffer
+	r, err := run(ctx, Config{Dir: t.TempDir(), Settle: time.Second, Log: &log, Images: refs}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.downloads.Wait()
+	if store.isPinned(refs[0]) || !store.isPinned(refs[1]) {
+		t.Fatalf("pinned %v", store.pinnedNames())
+	}
+	if !strings.Contains(log.String(), "registry is unreachable") {
+		t.Fatalf("log %q", log.String())
+	}
+}
+
+func TestRunDoesNotWaitForDownloads(t *testing.T) {
+	store := newMemStore()
+	store.block = make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	refs := airgap.ImagesFor(runtime.GOARCH)
+	r, err := run(ctx, Config{Dir: t.TempDir(), Settle: time.Second, Log: io.Discard, Images: refs}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store.pulled()) != 0 {
+		t.Fatalf("pulled %v", store.pulled())
+	}
+	close(store.block)
+	r.downloads.Wait()
+	if !slices.Equal(store.pulled(), refs) {
+		t.Fatalf("pulled %v", store.pulled())
+	}
+}
+
+func TestUnchangedArchiveIsImportedOnce(t *testing.T) {
+	const ref = "example.com/already:1"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "already.tar")
+	if err := os.WriteFile(path, []byte(ref), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newMemStore()
+	start := func(want int, why string) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if err := runAll(ctx, dir, time.Second, store, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(store.imported()); got != want {
+			t.Fatalf("%s: %d imports, want %d", why, got, want)
+		}
+		if !store.isPinned(ref) {
+			t.Fatalf("%s: image is not pinned", why)
+		}
+	}
+	start(1, "first start")
+	store.pinned = map[string]bool{}
+	start(1, "unchanged")
+	if err := os.Chtimes(path, time.Time{}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	start(2, "changed archive")
+	delete(store.present, ref)
+	start(3, "image is gone")
+	if err := os.WriteFile(filepath.Join(dir, importsFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start(4, "unreadable record")
+	if len(store.pulled()) != 0 {
+		t.Fatalf("pulled %v", store.pulled())
+	}
+}
+
 type memStore struct {
 	mu         sync.Mutex
 	pulls      []string
@@ -397,19 +511,49 @@ type memStore struct {
 	importRefs []string
 	present    map[string]bool
 	pinned     map[string]bool
+	// digests replaces the digest Lookup reports for a present image.
+	digests map[string]string
+	pullErr map[string]error
+	// block holds Pull until it is closed.
+	block chan struct{}
 }
 
 func newMemStore() *memStore {
 	return &memStore{
 		present: map[string]bool{},
 		pinned:  map[string]bool{},
+		digests: map[string]string{},
 	}
 }
 
+func (m *memStore) Lookup(_ context.Context, name string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.present[name] {
+		return "", nil
+	}
+	if digest := m.digests[name]; digest != "" {
+		return digest, nil
+	}
+	if _, digest, ok := strings.Cut(name, "@"); ok {
+		return digest, nil
+	}
+	return "sha256:" + name, nil
+}
+
+func (m *memStore) Keep(context.Context, string) error { return nil }
+
 func (m *memStore) Pull(_ context.Context, ref string) error {
+	if m.block != nil {
+		<-m.block
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pulls = append(m.pulls, ref)
+	if err := m.pullErr[ref]; err != nil {
+		return err
+	}
+	delete(m.digests, ref)
 	m.present[ref] = true
 	return nil
 }

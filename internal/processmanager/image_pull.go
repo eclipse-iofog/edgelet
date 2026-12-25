@@ -1,6 +1,7 @@
 package processmanager
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -82,11 +83,11 @@ func clearImagePullFailure(uuid string) {
 	GetRestartStuckChecker().ClearPullWait(uuid)
 }
 
-func (pm *ProcessManager) noteImagePullMiss(uuid string, cause error) {
-	image := ""
+// noteImagePullMiss records the miss for the image that was pulled. The latest list can
+// already have another one, which must not wait.
+func (pm *ProcessManager) noteImagePullMiss(uuid, image string, cause error) {
 	if pm != nil && pm.microserviceManager != nil {
 		if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(uuid); ms != nil {
-			image = ms.ImageName
 			ms.SetIsUpdating(false)
 		}
 	}
@@ -244,10 +245,14 @@ func (pm *ProcessManager) ensureControllerImage(ms *models.Microservice, registr
 		return err
 	}
 	pullRef, lookupRefs, fromCache := imageref.ResolveForRegistry(ms.ImageName, registry.URL)
+	ms.SourceImage = pullRef
 	var pullErr error
 	pullSucceeded := false
 	if !fromCache {
-		if err := pm.engine.PullImage(pullRef, registry, &engine.PullImageOptions{Platform: msPlatform(ms)}); err != nil {
+		if err := pullImageUntilStop(pm.ctx, pm.engine, pullRef, registry, &engine.PullImageOptions{Platform: msPlatform(ms)}); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return err
+			}
 			pullErr = err
 			if pm.logger != nil {
 				pm.logger.Warnf("unable to pull %s, trying local cache: %v", pullRef, err)
@@ -277,9 +282,26 @@ func (pm *ProcessManager) ensureControllerImage(ms *models.Microservice, registr
 		return newImagePullMiss(pullRef, pullErr)
 	}
 	if pullSucceeded {
-		ms.ImageName = pullRef
+		ms.RunImage = pullRef
 		return nil
 	}
-	ms.ImageName = matched
+	ms.RunImage = matched
 	return nil
+}
+
+// pullImageUntilStop pulls an image until ctx ends. ctx is the context of the
+// process manager or one derived from it, so a daemon stop does not wait for a
+// slow registry or for a containerd that has already stopped. A pull that ends
+// this way is a pause, not a failure: the caller must not fall back to the
+// cached image and start a container.
+func pullImageUntilStop(ctx context.Context, eng engine.ContainerEngine, ref string, registry *models.Registry, opts *engine.PullImageOptions) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opts.Ctx = ctx
+	err := eng.PullImage(ref, registry, opts)
+	if ctx.Err() != nil {
+		return fmt.Errorf("pull image %s: %w", ref, engine.ErrReconcilePaused)
+	}
+	return err
 }

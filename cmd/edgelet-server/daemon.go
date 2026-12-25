@@ -10,14 +10,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet"
 	"github.com/eclipse-iofog/edgelet/internal/branding"
 	"github.com/eclipse-iofog/edgelet/internal/buildmeta"
 	"github.com/eclipse-iofog/edgelet/internal/cgroups"
 	"github.com/eclipse-iofog/edgelet/internal/config"
 	"github.com/eclipse-iofog/edgelet/internal/constants"
+	"github.com/eclipse-iofog/edgelet/internal/processmanager"
+	"github.com/eclipse-iofog/edgelet/internal/stopintent"
 	"github.com/eclipse-iofog/edgelet/internal/supervisor"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
+	otaversion "github.com/eclipse-iofog/edgelet/internal/version"
 	"github.com/eclipse-iofog/edgelet/pkg/containerd"
 )
 
@@ -51,6 +55,12 @@ func runDaemon() {
 		exitDaemon(1)
 	}
 	defer func() { _ = utils.RemovePIDFile() }()
+	if err := stopintent.Clear(stopintent.Drain); err != nil {
+		logging.LogWarn("MAIN_DAEMON", fmt.Sprintf("failed to clear an old drain request: %v", err))
+	}
+	if err := otaversion.RenewInstallScripts(edgelet.InstallScript, edgelet.UninstallScript); err != nil {
+		logging.LogWarn("MAIN_DAEMON", fmt.Sprintf("failed to renew the install scripts: %v", err))
+	}
 
 	cfg := config.GetInstance()
 
@@ -89,6 +99,17 @@ func runDaemon() {
 			if err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "Failed to start embedded containerd: %v\n", err)
 				exitDaemon(1)
+			}
+			// A runtime-bootstrap that ran before this daemon leaves its reconcile
+			// pause and drain receipt. No other process clears them.
+			if err := processmanager.EndDataPlaneDrainHold(); err != nil {
+				logging.LogWarn("MAIN_DAEMON", fmt.Sprintf("failed to clear data-plane drain hold: %v", err))
+			}
+			if err := containerd.ClearDrainVerifiedMarker(); err != nil {
+				logging.LogWarn("MAIN_DAEMON", fmt.Sprintf("failed to clear drain-verified marker: %v", err))
+			}
+			if err := stopintent.Clear(stopintent.HandOver); err != nil {
+				logging.LogWarn("MAIN_DAEMON", fmt.Sprintf("failed to clear an old hand-over request: %v", err))
 			}
 			logging.LogInfo("MAIN_DAEMON", "Embedded containerd started before Supervisor (monolithic)")
 		}

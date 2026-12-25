@@ -9,14 +9,14 @@ import (
 const (
 	// ShutdownPolicyLeaveRunning skips runtime drain on control-plane stop; MS reattach on start.
 	ShutdownPolicyLeaveRunning = "leave-running"
-	// ShutdownPolicyDrainAll stops managed MS containers during shutdown (embedded monolith / data-plane stop).
+	// ShutdownPolicyDrainAll stops managed MS containers at every service stop.
 	ShutdownPolicyDrainAll = "drain-all"
 )
 
 // DefaultShutdownPolicy returns the engine-appropriate default when shutdownPolicy is unset.
 func DefaultShutdownPolicy(containerEngine string) string {
 	switch strings.ToLower(strings.TrimSpace(containerEngine)) {
-	case constants.EngineDocker, constants.EnginePodman:
+	case constants.EngineDocker, constants.EnginePodman, constants.EngineEdgelet:
 		return ShutdownPolicyLeaveRunning
 	default:
 		return ShutdownPolicyDrainAll

@@ -3,11 +3,13 @@ package docker
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/eclipse-iofog/edgelet/internal/models"
@@ -32,14 +34,17 @@ func parsePullPlatform(platform string) (ocispec.Platform, error) {
 	}
 }
 
-// PullImage pulls an image from a registry with authentication
-func (c *Client) PullImage(imageName, _ string, platform string, registry *models.Registry, progressCallback func(float32)) error {
+// PullImage pulls an image from a registry with authentication. A nil ctx uses
+// the context of the client.
+func (c *Client) PullImage(ctx context.Context, imageName, _ string, platform string, registry *models.Registry, progressCallback func(float32)) error {
 	cli := c.GetClient()
 	if cli == nil {
 		return errors.New("docker client not initialized")
 	}
 
-	ctx := c.GetContext()
+	if ctx == nil {
+		ctx = c.GetContext()
+	}
 	c.logger.Infof("Pull image name \"%s\"", imageName)
 
 	pullRef := strings.TrimSpace(imageName)
@@ -57,15 +62,12 @@ func (c *Client) PullImage(imageName, _ string, platform string, registry *model
 		opts.Platforms = []ocispec.Platform{p}
 	}
 
-	if registry != nil && !registry.IsPublic && registry.URL != "from_cache" {
-		serverAddress := imageref.SanitizeRegistryHost(registry.URL)
-		if serverAddress == "" {
-			serverAddress = registry.URL
-		}
+	// The login belongs to the registry, so it is used only for an image of this registry.
+	if registry != nil && !registry.IsPublic && imageref.InRegistry(pullRef, registry.URL) {
 		authConfig := dockerregistry.AuthConfig{
 			Username:      registry.UserName,
 			Password:      registry.Password,
-			ServerAddress: serverAddress,
+			ServerAddress: imageref.SanitizeRegistryHost(registry.URL),
 		}
 
 		authJSON, err := json.Marshal(authConfig) // #nosec G117 -- Docker registry API requires password in auth JSON blob
@@ -90,12 +92,15 @@ func (c *Client) PullImage(imageName, _ string, platform string, registry *model
 	} else {
 		_, _ = io.Copy(io.Discard, pullResp)
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("failed to pull image: %w", err)
+	}
 
 	c.logger.Infof("Successfully pulled image \"%s\"", imageName)
 	return nil
 }
 
-// FindLocalImage checks if an image exists locally
+// FindLocalImage checks if an image exists locally under this name, with a tag or a digest.
 func (c *Client) FindLocalImage(imageName string) (bool, error) {
 	cli := c.GetClient()
 	if cli == nil {
@@ -109,10 +114,8 @@ func (c *Client) FindLocalImage(imageName string) (bool, error) {
 	}
 
 	for _, img := range listResult.Items {
-		for _, tag := range img.RepoTags {
-			if tag == imageName || strings.HasPrefix(tag, imageName+":") {
-				return true, nil
-			}
+		if slices.Contains(img.RepoTags, imageName) || slices.Contains(img.RepoDigests, imageName) {
+			return true, nil
 		}
 	}
 

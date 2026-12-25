@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/eclipse-iofog/edgelet/internal/utils"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 )
 
@@ -96,7 +97,7 @@ func (ltm *LocalTokenManager) SaveToken(token string) error {
 	defer ltm.mu.Unlock()
 
 	// Write token to file with secure permissions (0600)
-	err := os.WriteFile(ltm.path, []byte(token), 0600)
+	err := fsutil.WriteFile(ltm.path, []byte(token), 0600)
 	if err != nil {
 		return fmt.Errorf("failed to write token file: %w", err)
 	}

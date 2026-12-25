@@ -125,7 +125,17 @@ func TestReconcileControllerMicroservice_HonorsLaterRebuild(t *testing.T) {
 	}
 }
 
-func TestReconcileControllerMicroservice_IgnoresEquivalentDockerHubImageRef(t *testing.T) {
+func TestReconcileControllerMicroservice_IgnoresLocalImageName(t *testing.T) {
+	for name, runImage := range map[string]string{
+		"docker hub name":                    "docker.io/emirhandurmus/controller:3.8.0-beta.1",
+		"cached image from another registry": "registry.local:5000/emirhandurmus/controller:3.8.0-beta.1",
+	} {
+		t.Run(name, func(t *testing.T) { testLocalImageNameIsIgnored(t, runImage) })
+	}
+}
+
+func testLocalImageNameIsIgnored(t *testing.T, runImage string) {
+	t.Helper()
 	openFieldAgentTestDB(t)
 	if err := store.GetInstance().EnsureDefaultLocalRegistries(); err != nil {
 		t.Fatalf("seed registries: %v", err)
@@ -155,7 +165,7 @@ spec:
 		Generation:         1,
 		ObservedGeneration: 1,
 		RuntimeState:       "running",
-		Image:              "docker.io/emirhandurmus/controller:3.8.0-beta.1",
+		Image:              runImage,
 	}
 	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
 		t.Fatalf("upsert control plane: %v", err)
@@ -313,5 +323,55 @@ func TestControllerRegistryDrift(t *testing.T) {
 	}
 	if !controllerRegistryDrift(1, &models.ControlPlaneManifest{}) {
 		t.Fatal("expected registry drift when manifest registry is unset")
+	}
+}
+
+// The Controller sends a rebuild request once. A restart must not repeat it.
+func TestReconcileControllerMicroservice_RestartDoesNotRepeatRebuild(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		initialSkipped bool
+		wantGeneration int64
+	}{
+		{"initial rebuild is skipped", false, 1},
+		{"later rebuild is done once", true, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			openFieldAgentTestDB(t)
+			const uuid = "cp-reconcile-restart"
+			db := store.GetInstance()
+			cp := minimalControlPlaneForReconcileTest(uuid)
+			if err := db.UpsertSystemControlPlane(cp); err != nil {
+				t.Fatal(err)
+			}
+			ms := models.NewMicroservice(uuid, cp.Image)
+			ms.IsController = true
+			ms.Rebuild = true
+			if err := db.SaveControllerMicroservices([]*models.Microservice{ms}); err != nil {
+				t.Fatal(err)
+			}
+			initialSkipped := tt.initialSkipped
+			for range 3 { // the request, then two restarts that load the stored list
+				stored, err := db.LoadControllerMicroservices()
+				if err != nil {
+					t.Fatal(err)
+				}
+				fa := &FieldAgent{controllerRegister: newControllerRegisterState()}
+				fa.controllerRegister.markSucceeded(uuid)
+				if initialSkipped {
+					fa.controllerRegister.markInitialRebuildSkipped(uuid)
+				}
+				fa.reconcileControllerMicroservice(stored)
+				initialSkipped = true
+			}
+
+			got, found, err := db.GetSystemControlPlane()
+			if err != nil || !found {
+				t.Fatalf("get control plane: found=%v err=%v", found, err)
+			}
+			if int64(got.Generation) != tt.wantGeneration {
+				t.Fatalf("generation %d, want %d", got.Generation, tt.wantGeneration)
+			}
+		})
 	}
 }

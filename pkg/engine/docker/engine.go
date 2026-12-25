@@ -101,11 +101,13 @@ func (e *Engine) RemoveContainer(containerID string, removeVolumes bool) error {
 func (e *Engine) PullImage(imageRef string, registry *models.Registry, opts *engine.PullImageOptions) error {
 	var cb func(float32)
 	var platform string
+	var ctx context.Context
 	if opts != nil {
+		ctx = opts.Ctx
 		cb = opts.ProgressCallback
 		platform = opts.Platform
 	}
-	return e.client.PullImage(imageRef, "", platform, registry, cb)
+	return e.client.PullImage(ctx, imageRef, "", platform, registry, cb)
 }
 
 func (e *Engine) FindLocalImage(imageRef, _ string, _ bool) (bool, error) {
@@ -307,8 +309,8 @@ func (e *Engine) TailContainerLogs(containerID, sessionID, microserviceUUID stri
 
 // --- Configuration drift ---
 
-func (e *Engine) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice, _ *models.Registry) bool {
-	return e.client.AreMicroserviceAndContainerEqual(containerID, ms)
+func (e *Engine) AreMicroserviceAndContainerEqual(containerID string, ms *models.Microservice, registry *models.Registry) bool {
+	return e.client.AreMicroserviceAndContainerEqual(containerID, ms, registry)
 }
 
 // --- Network ---

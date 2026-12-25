@@ -49,8 +49,6 @@ var containerdReconfigureStabilityWindow = 3 * time.Second
 var containerdReconfigureRetryDelay = 500 * time.Millisecond
 var containerdReconfigureMaxAttempts = 2
 
-const runtimeV2TaskDirName = "io.containerd.runtime.v2.task"
-
 const (
 	staleTaskCleanupMaxPasses  = 6
 	staleTaskCleanupRetryDelay = 2 * time.Second
@@ -100,6 +98,10 @@ type Service struct {
 
 	unexpectedExitHandler func(error)
 	attachOnly            bool
+
+	// stopped is closed by Stop. KeepRunning starts nothing after that.
+	stopped  chan struct{}
+	stopOnce sync.Once
 }
 
 type ErrContainerdReconfigureOperation struct {
@@ -144,6 +146,7 @@ func NewAttachedService() *Service {
 		cancel:     cancel,
 		ready:      make(chan struct{}),
 		done:       make(chan struct{}),
+		stopped:    make(chan struct{}),
 		attachOnly: true,
 	}
 	return svc
@@ -161,10 +164,11 @@ func (s *Service) IsAttachOnly() bool {
 func NewService() *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	svc := &Service{
-		ctx:    ctx,
-		cancel: cancel,
-		ready:  make(chan struct{}),
-		done:   make(chan struct{}),
+		ctx:     ctx,
+		cancel:  cancel,
+		ready:   make(chan struct{}),
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
 	}
 	svc.runFn = svc.Run
 	return svc
@@ -419,27 +423,54 @@ func (s *Service) WaitReady(timeout time.Duration) error {
 
 // StopGraceful requests a graceful shutdown and waits for completion.
 func (s *Service) StopGraceful() error {
-	s.cancel()
+	done := s.cancelRun()
 	_ = s.signalProcess(syscall.SIGTERM)
-	if !waitForDone(s.done, containerdShutdownWaitTimeout) {
+	if !waitForDone(done, containerdShutdownWaitTimeout) {
 		return fmt.Errorf("%w: graceful stop exceeded %s", ErrContainerdStopTimeout, containerdShutdownWaitTimeout)
 	}
-	return s.reapManagedShims()
+	return nil
 }
 
 // StopForce force-kills the child process and waits for completion.
 func (s *Service) StopForce() error {
-	s.cancel()
+	done := s.cancelRun()
 	_ = s.signalProcess(syscall.SIGKILL)
-	if !waitForDone(s.done, containerdShutdownWaitTimeout) {
+	if !waitForDone(done, containerdShutdownWaitTimeout) {
 		return fmt.Errorf("%w: force stop exceeded %s", ErrContainerdStopTimeout, containerdShutdownWaitTimeout)
 	}
-	return s.reapManagedShims()
+	return nil
+}
+
+// cancelRun ends the current run and returns its done channel.
+func (s *Service) cancelRun() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel()
+	return s.done
 }
 
 func (s *Service) resetForRestart() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.resetLocked()
+}
+
+// resetUnlessStopped readies the service for another run. It returns false
+// after Stop. Stop closes stopped before it takes the lock, so it ends either
+// the old run or the new one.
+func (s *Service) resetUnlessStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.stopped:
+		return false
+	default:
+	}
+	s.resetLocked()
+	return true
+}
+
+func (s *Service) resetLocked() {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.cmd = nil
 	s.waitErr = nil
@@ -464,6 +495,7 @@ func (s *Service) Stop() {
 	if s.attachOnly {
 		return
 	}
+	s.stopOnce.Do(func() { close(s.stopped) })
 	err := s.StopGraceful()
 	if err == nil {
 		return
@@ -743,10 +775,6 @@ func ResetShimReapRemainingBudget() {
 	shimReapRemainingBudget = DefaultShimReapBudgetCap
 }
 
-func (s *Service) reapManagedShims() error {
-	return reapManagedShimsForSocket(constants.EdgeletContainerdSocket, shimReapRemainingBudget)
-}
-
 // StopOrphanedEmbeddedContainerd stops leftover embedded containerd children from /proc.
 func StopOrphanedEmbeddedContainerd() error {
 	return stopOrphanedEmbeddedContainerdFromProc()
@@ -813,9 +841,15 @@ func cleanupStaleRuntimeTasksInDir(base string) staleTaskCleanupResult {
 				ebusyDirs = append(ebusyDirs, nested.ebusyDirs...)
 				continue
 			}
-			logger.Warnf("Removing stale runtime task directory without address file: %s", taskDir)
+			logger.Infof("Removing runtime task directory of a stopped containerd: %s", taskDir)
 		} else {
 			logger.Warnf("Removing stale runtime task directory with unreadable address file %s: %v", addressPath, statErr)
+		}
+		// Keep the directory while its container runs: without it, containerd
+		// cannot find and end that container.
+		if stopErr := stopContainers(entry.Name(), DefaultShimReapBudgetCap); stopErr != nil {
+			logger.Warnf("Keeping runtime task directory %s: %v", taskDir, stopErr)
+			continue
 		}
 		if prepErr := prepareStaleRuntimeTaskDirRemoval(taskDir); prepErr != nil {
 			logger.Warnf("Stale runtime task pre-removal failed for %s: %v", taskDir, prepErr)
@@ -961,18 +995,41 @@ func CleanupStaleRuntimeTasksWithRetry() error {
 	return nil
 }
 
-// PrepareEmbeddedContainerdBootstrap stops orphans, reaps shims, and cleans stale tasks
-// before embedded containerd start or retry.
+// PrepareEmbeddedContainerdBootstrap readies the host for a containerd start.
+// Containers of the previous containerd keep running when the next one can take
+// them over. The others are stopped, so that Edgelet starts each of them once.
 func PrepareEmbeddedContainerdBootstrap() {
 	if err := stopOrphanedEmbeddedContainerdFromProc(); err != nil {
 		logger.Warnf("orphan embedded containerd stop before bootstrap failed: %v", err)
 	}
+	if hostRebooted(constants.EdgeletContainerdStateDir) {
+		// The state directory survives a reboot, the containers in it do not.
+		logger.Info("Host started since the last containerd start; clearing the runtime state")
+		if err := resetEmbeddedRuntime(); err != nil {
+			logger.Warnf("runtime state after a host start: %v", err)
+		}
+	} else {
+		prepareShims(context.Background(), constants.EdgeletContainerdStateDir)
+		if err := stopUnknownContainers(DefaultShimReapBudgetCap); err != nil {
+			logger.Warnf("containers unknown to containerd did not stop: %v", err)
+		}
+	}
+	if err := recordBoot(constants.EdgeletContainerdStateDir); err != nil {
+		logger.Warnf("record host boot: %v", err)
+	}
+}
+
+// resetEmbeddedRuntime stops every container and shim that is left and removes
+// the containerd state. Images and container records are kept.
+func resetEmbeddedRuntime() error {
 	if err := ReapManagedShimsUntilClear(constants.EdgeletContainerdSocket, DefaultShimReapBudgetCap); err != nil {
-		logger.Warnf("managed shim reap before bootstrap incomplete: %v", err)
+		return err
 	}
-	if err := CleanupStaleRuntimeTasksWithRetry(); err != nil {
-		logger.Warnf("stale runtime task cleanup before bootstrap failed: %v", err)
+	// Removing a directory with a mounted root filesystem would empty that filesystem.
+	if err := detachStaleRuntimeTaskMounts(runtimeArtifactCleanupStateDir); err != nil {
+		return err
 	}
+	return CleanupRuntimeArtifacts()
 }
 
 func logStaleTaskMetadataHintIfPresent(err error) {

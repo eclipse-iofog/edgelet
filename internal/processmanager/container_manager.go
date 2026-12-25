@@ -134,7 +134,10 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 			},
 		}
 		pullStart := time.Now()
-		if err := cm.engine.PullImage(pullRef, registry, opts); err != nil {
+		if err := pullImageUntilStop(ctx, cm.engine, pullRef, registry, opts); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return err
+			}
 			pullErr = err
 			cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 				Event:      runtimeops.EventContainerPullCompleted,
@@ -181,7 +184,15 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 	}
 	effectiveRunRef := matchedRef
 	if pullSucceeded {
-		effectiveRunRef = pullRef
+		// Docker and Podman can list the pulled image under another name only. The create
+		// step looks it up again, after the old container is gone.
+		_, listed, err := cm.findFirstLocalImageRef([]string{pullRef}, registry)
+		if err != nil {
+			return err
+		}
+		if listed {
+			effectiveRunRef = pullRef
+		}
 	}
 
 	// Step 2: Now stop and remove old container (releases ports)
@@ -202,7 +213,7 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 
 	// Step 3: Create and start from the image already on disk.
 	// The registry pull finished while the old container was still running.
-	ms.ImageName = effectiveRunRef
+	ms.RunImage = effectiveRunRef
 	cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 		Event:   runtimeops.EventContainerUpdatePhase,
 		MsUUID:  ms.MicroserviceUUID,
@@ -538,7 +549,7 @@ func (cm *ContainerManager) RecreateContainer(ctx context.Context, ms *models.Mi
 	if err != nil {
 		return "", err
 	}
-	if err := cm.ensureImageLocal(ms, opts.PullImage); err != nil {
+	if err := cm.ensureImageLocal(ctx, ms, opts.PullImage); err != nil {
 		return "", err
 	}
 	if container != nil {
@@ -603,7 +614,10 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 			},
 		}
 		pullStart := time.Now()
-		if err := cm.engine.PullImage(pullRef, registry, opts); err != nil {
+		if err := pullImageUntilStop(ctx, cm.engine, pullRef, registry, opts); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return err
+			}
 			cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 				Event:      runtimeops.EventContainerPullCompleted,
 				Level:      runtimeops.LevelWarn,
@@ -659,7 +673,8 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 	if pullSucceeded {
 		effectiveRunRef = pullRef
 	}
-	ms.ImageName = effectiveRunRef
+	ms.RunImage = effectiveRunRef
+	ms.SourceImage = pullRef
 
 	cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 		Event:   runtimeops.EventContainerCreating,
@@ -790,7 +805,10 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 	})
 
 	// Clear rebuild flag after successful creation
-	ms.Rebuild = false
+	if ms.Rebuild {
+		ms.Rebuild = false
+		cm.clearStoredRebuild(ms.MicroserviceUUID)
+	}
 
 	// Set status to RUNNING via status reporter. Keep the previous current error
 	// until the running grace window elapses.
@@ -813,9 +831,22 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 	return nil
 }
 
+// clearStoredRebuild clears the stored rebuild request, so that the next start of Edgelet
+// does not repeat it. A newer request that arrived in the meantime is kept.
+func (cm *ContainerManager) clearStoredRebuild(microserviceUUID string) {
+	if cm.microserviceManager != nil {
+		if latest := cm.microserviceManager.FindLatestMicroserviceByUUID(microserviceUUID); latest != nil && latest.Rebuild {
+			return
+		}
+	}
+	if err := store.GetInstance().ClearControllerMicroserviceRebuild(microserviceUUID); err != nil {
+		cm.logger.Warnf("Unable to clear the rebuild request of microservice %s: %v", microserviceUUID, err)
+	}
+}
+
 // ensureImageLocal pulls when asked, then requires the image to be on disk.
 // The current container is left running when the image is still absent.
-func (cm *ContainerManager) ensureImageLocal(ms *models.Microservice, pull bool) error {
+func (cm *ContainerManager) ensureImageLocal(ctx context.Context, ms *models.Microservice, pull bool) error {
 	if ms == nil {
 		return errors.New("microservice is nil")
 	}
@@ -829,7 +860,10 @@ func (cm *ContainerManager) ensureImageLocal(ms *models.Microservice, pull bool)
 	if pull && !fromCache {
 		clearImagePullStatus(ms.MicroserviceUUID)
 		opts := &engine.PullImageOptions{Platform: cm.platformForPull(ms)}
-		if err := cm.engine.PullImage(pullRef, registry, opts); err != nil {
+		if err := pullImageUntilStop(ctx, cm.engine, pullRef, registry, opts); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return err
+			}
 			pullErr = err
 			cm.logger.Warnf("Unable to pull \"%s\" from registry. Trying local cache: %v", pullRef, err)
 		} else {
@@ -847,9 +881,9 @@ func (cm *ContainerManager) ensureImageLocal(ms *models.Microservice, pull bool)
 		return newImagePullMiss(pullRef, pullErr)
 	}
 	if pullSucceeded {
-		ms.ImageName = pullRef
+		ms.RunImage = pullRef
 	} else if strings.TrimSpace(matchedRef) != "" {
-		ms.ImageName = matchedRef
+		ms.RunImage = matchedRef
 	}
 	return nil
 }

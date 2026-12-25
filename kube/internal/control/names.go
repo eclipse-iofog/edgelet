@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,13 +15,17 @@ import (
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 )
 
-// hostIPs lists addresses on this host. The serving certificate includes
-// them only when tls-san-security is false.
+// hostIPs lists addresses on this host. The default node IP is one of them.
+// The serving certificate includes all of them only when tls-san-security is
+// false.
 var hostIPs = hostInterfaceIPs
 
 // nodeIPForKubelet is the address kubelet uses as the node IP when node-ip
 // is unset.
 var nodeIPForKubelet = kubeletNodeIP
+
+// lookupIP resolves the node name.
+var lookupIP = net.LookupIP
 
 func advertiseAddress(srv config.Server) (string, error) {
 	if srv.AdvertiseAddress != "" {
@@ -32,8 +37,9 @@ func advertiseAddress(srv config.Server) (string, error) {
 	return nodeIP(srv)
 }
 
-// nodeIP is the address published on LoadBalancer Services.
-// It is node-ip when that is set, otherwise the address kubelet uses.
+// nodeIP is the address of this node, for kubelet, kube-proxy, and LoadBalancer
+// Services. It is node-ip when that is set. Otherwise it is advertise-address
+// when this host has that address, and the default node address when not.
 func nodeIP(srv config.Server) (string, error) {
 	if srv.NodeIP != "" {
 		ip := net.ParseIP(srv.NodeIP)
@@ -41,6 +47,15 @@ func nodeIP(srv config.Server) (string, error) {
 			return "", fmt.Errorf("node-ip %q is not an IP", srv.NodeIP)
 		}
 		return ip.String(), nil
+	}
+	if ip := net.ParseIP(srv.AdvertiseAddress); ip != nil {
+		local, err := hostIPs()
+		if err != nil {
+			return "", err
+		}
+		if ip = pickNodeIP([]net.IP{ip}, local); ip != nil {
+			return ip.String(), nil
+		}
 	}
 	name, err := nodeName(srv)
 	if err != nil {
@@ -79,17 +94,11 @@ func servingCertificate(srv config.Server) (*x509.Certificate, error) {
 	} else {
 		names.addDNS(name)
 	}
-	if srv.NodeIP != "" {
-		if err := names.addRequiredIP("node-ip", srv.NodeIP); err != nil {
-			return nil, err
-		}
-	} else {
-		ip, err := nodeIPForKubelet(name)
-		if err != nil {
-			return nil, err
-		}
-		names.addIP(ip)
+	node, err := nodeIP(srv)
+	if err != nil {
+		return nil, err
 	}
+	names.addIP(net.ParseIP(node))
 	if srv.NodeExternalIP != "" {
 		if err := names.addRequiredIP("node-external-ip", srv.NodeExternalIP); err != nil {
 			return nil, err
@@ -125,8 +134,9 @@ func servingCertificate(srv config.Server) (*x509.Certificate, error) {
 }
 
 // kubeletServingCertificate is the certificate kubelet presents on its port.
-// The API verifies it with the cluster CA, so the node name and node address
-// are the names the API dials.
+// The API verifies it with the cluster CA. It dials the node address, or the
+// node name when the node reports no address, so both are in the certificate.
+// A node-ip in kubelet-arg is what kubelet reports, so it is included too.
 func kubeletServingCertificate(srv config.Server) (*x509.Certificate, error) {
 	names := newNameSet()
 	name, err := nodeName(srv)
@@ -138,16 +148,17 @@ func kubeletServingCertificate(srv config.Server) (*x509.Certificate, error) {
 	} else {
 		names.addDNS(name)
 	}
-	node := srv.NodeIP
-	if node == "" {
-		ip, err := nodeIPForKubelet(name)
-		if err != nil {
-			return nil, err
-		}
-		node = ip.String()
-	}
-	if err := names.addRequiredIP("node-ip", node); err != nil {
+	node, err := nodeIP(srv)
+	if err != nil {
 		return nil, err
+	}
+	names.addIP(net.ParseIP(node))
+	for _, raw := range srv.KubeletArg {
+		if key, value := splitArg(raw); key == "node-ip" {
+			for _, ip := range strings.Split(value, ",") {
+				names.addIP(net.ParseIP(strings.TrimSpace(ip)))
+			}
+		}
 	}
 	cert := names.certificate()
 	cert.Subject.CommonName = name
@@ -167,26 +178,21 @@ func kubernetesServiceNames(domain string) []string {
 	return names
 }
 
+// kubeletNodeIP is the node IP when node-ip is unset. Kubelet refuses an
+// address that is not on this host, so a name that resolves to another
+// machine is skipped and the default route address is used.
 func kubeletNodeIP(nodeName string) (net.IP, error) {
-	if ip := net.ParseIP(nodeName); validNodeIP(ip) {
-		return canonicalIP(ip), nil
+	local, err := hostIPs()
+	if err != nil {
+		return nil, err
 	}
-	if ips, err := net.LookupIP(nodeName); err == nil {
-		var fallback net.IP
-		for _, ip := range ips {
-			if !validNodeIP(ip) {
-				continue
-			}
-			if ip.To4() != nil {
-				return canonicalIP(ip), nil
-			}
-			if fallback == nil {
-				fallback = ip
-			}
-		}
-		if fallback != nil {
-			return canonicalIP(fallback), nil
-		}
+	candidates := []net.IP{net.ParseIP(nodeName)}
+	if candidates[0] == nil {
+		// A name that does not resolve leaves the default route address.
+		candidates, _ = lookupIP(nodeName)
+	}
+	if ip := pickNodeIP(candidates, local); ip != nil {
+		return ip, nil
 	}
 	ip, err := utilnet.ChooseHostInterface()
 	if err != nil {
@@ -196,6 +202,24 @@ func kubeletNodeIP(nodeName string) (net.IP, error) {
 		return nil, fmt.Errorf("node IP %s is not usable", ip)
 	}
 	return canonicalIP(ip), nil
+}
+
+// pickNodeIP returns the first usable candidate that is also in local.
+// IPv4 is preferred to IPv6.
+func pickNodeIP(candidates, local []net.IP) net.IP {
+	var fallback net.IP
+	for _, ip := range candidates {
+		if !validNodeIP(ip) || !slices.ContainsFunc(local, ip.Equal) {
+			continue
+		}
+		if ip.To4() != nil {
+			return canonicalIP(ip)
+		}
+		if fallback == nil {
+			fallback = ip
+		}
+	}
+	return canonicalIP(fallback)
 }
 
 func validNodeIP(ip net.IP) bool {

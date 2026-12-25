@@ -38,7 +38,7 @@ func IsMachineRootCgroupPath(unifiedPath string) bool {
 	case "/", "/.lxc", "/init.scope":
 		return true
 	}
-	// OrbStack/Moby staging after edgelet-cgroup-prep (e.g. /.lxc/init); not workload-nested.
+	// OrbStack/Moby staging (e.g. /.lxc/init); not workload-nested.
 	if strings.HasPrefix(clean, "/.lxc/") {
 		return true
 	}

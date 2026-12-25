@@ -13,7 +13,7 @@ const (
 )
 
 // ErrReconcilePaused is returned when container create must wait because a
-// data-plane drain is in progress. It is not a crash.
+// data-plane drain or a stop of Edgelet is in progress. It is not a crash.
 var ErrReconcilePaused = errors.New("reconcile paused for data-plane drain")
 
 // NonRestartableContainerError signals that a runtime container object is in a

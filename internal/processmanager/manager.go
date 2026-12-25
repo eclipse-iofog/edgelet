@@ -136,6 +136,7 @@ func (pm *ProcessManager) Start(eng engine.ContainerEngine, microserviceManager 
 
 	pm.ctx, pm.cancel = context.WithCancel(context.Background())
 	pm.taskQueue = NewTaskQueue(100)
+	processManagerStartedAt.Store(time.Now().Unix())
 	if pm.runtimeEvents == nil {
 		pm.runtimeEvents = make(chan runtimeEventSignal, 32)
 	}
@@ -148,6 +149,15 @@ func (pm *ProcessManager) Start(eng engine.ContainerEngine, microserviceManager 
 
 	pm.logger.Info("Process Manager started")
 	return nil
+}
+
+// PrepareStop holds reconcile and ends image pulls. Call it before the API
+// server stops: a request that waits for a pull would hold the server open.
+func (pm *ProcessManager) PrepareStop() {
+	SetQuiesced(true)
+	if pm.cancel != nil {
+		pm.cancel()
+	}
 }
 
 // Stop stops the ProcessManager
@@ -520,20 +530,21 @@ func (pm *ProcessManager) GetLatestMicroservices() []*models.Microservice {
 func (pm *ProcessManager) ConfiguredMicroserviceImages() []string {
 	seen := make(map[string]struct{})
 	names := make([]string, 0)
-	add := func(name string) {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			return
+	add := func(image string) {
+		// The engine can list the image under another of its names.
+		_, aliases := imageref.Resolve(image, "", true)
+		for _, name := range aliases {
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			names = append(names, name)
 		}
-		if _, ok := seen[name]; ok {
-			return
-		}
-		seen[name] = struct{}{}
-		names = append(names, name)
 	}
 	for _, ms := range pm.GetLatestMicroservices() {
 		if ms != nil {
 			add(ms.ImageName)
+			add(ms.ContainerImage())
 		}
 	}
 	items, err := store.GetInstance().ListLocalWorkloads()
@@ -956,6 +967,9 @@ func (pm *ProcessManager) reconcileLocalDesiredRunning(item *models.LocalDeploye
 		item.FailureCount = 0
 	case "created":
 		if err := pm.startLocalMicroservice(item.LocalUUID); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return
+			}
 			if errors.Is(err, errVolumeInUse) {
 				pm.noteLocalVolumeHold(item)
 				return
@@ -995,6 +1009,9 @@ func (pm *ProcessManager) reconcileLocalDesiredRunning(item *models.LocalDeploye
 			}
 		}
 		if err := pm.startLocalMicroservice(item.LocalUUID); err != nil {
+			if errors.Is(err, engine.ErrReconcilePaused) {
+				return
+			}
 			if errors.Is(err, errVolumeInUse) {
 				pm.noteLocalVolumeHold(item)
 				return
@@ -1184,9 +1201,20 @@ func (pm *ProcessManager) checkTasks() {
 			return
 		}
 
-		if err := pm.executeTask(task); err != nil {
-			pm.finishTask(task, err)
-		}
+		pm.runTask(task)
+	}
+}
+
+func (pm *ProcessManager) runTask(task *ContainerTask) {
+	if err := pm.executeTask(task); err != nil {
+		pm.finishTask(task, err)
+	} else if task.createsContainer() {
+		// An older attempt that still waits would recreate the new container.
+		GetRestartStuckChecker().DropParkedTask(task.MicroserviceUUID)
+	}
+	// A change that arrived while the task was running is applied now.
+	if pm.taskQueue.Done(task) {
+		pm.markReconcile(task.MicroserviceUUID)
 	}
 }
 
@@ -1213,7 +1241,7 @@ func (pm *ProcessManager) finishTask(task *ContainerTask, err error) {
 	}
 	if isImagePullMiss(err) {
 		pm.logger.Warnf("image pull failed for %s: %v", task.MicroserviceUUID, err)
-		pm.noteImagePullMiss(task.MicroserviceUUID, err)
+		pm.noteImagePullMiss(task.MicroserviceUUID, task.image, err)
 		return
 	}
 	pm.logger.Errorf("Error executing task %s for microservice %s: %v", task.Action, task.MicroserviceUUID, err)
@@ -1238,21 +1266,28 @@ func (pm *ProcessManager) retryTask(task *ContainerTask) {
 	pm.emitTaskRetry(task)
 	checker := GetRestartStuckChecker()
 	delay := checker.ArmFailure(task.MicroserviceUUID)
-	if delay <= 0 {
-		pm.taskQueue.Add(task)
-		return
-	}
 	checker.ParkTask(task)
 	pm.armReconcileDeadline(task.MicroserviceUUID, delay)
 }
 
-func (pm *ProcessManager) enqueueDueRetries() {
+// enqueueDueRetries queues the retries whose wait has elapsed and returns the
+// microservices that they update. A retry for a deleted microservice is dropped.
+func (pm *ProcessManager) enqueueDueRetries() []string {
+	var queued []string
 	for _, task := range GetRestartStuckChecker().TakeDueTasks() {
 		if task == nil {
 			continue
 		}
-		pm.addTask(task)
+		if task.createsContainer() && pm.microserviceManager != nil {
+			if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil && ms.Delete {
+				continue
+			}
+		}
+		if pm.addTask(task) && task.createsContainer() {
+			queued = append(queued, task.MicroserviceUUID)
+		}
 	}
+	return queued
 }
 
 func (pm *ProcessManager) emitTaskRetry(task *ContainerTask) {
@@ -1334,6 +1369,9 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 	pm.logger.Debugf("Executing task %s for microservice %s", task.Action, task.MicroserviceUUID)
 
 	ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID)
+	if ms != nil {
+		task.image = ms.ImageName
+	}
 
 	var err error
 	switch task.Action {
@@ -1381,15 +1419,16 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 }
 
 // addTask adds a task to the queue and emits a structured enqueue audit event.
-func (pm *ProcessManager) addTask(task *ContainerTask) {
+// It reports whether the task was added.
+func (pm *ProcessManager) addTask(task *ContainerTask) bool {
 	if task.OperationID == "" {
 		task.OperationID = uuid.NewString()
 	}
-	pm.taskQueue.Add(task)
-	queueDepth := 0
-	if pm.taskQueue != nil {
-		queueDepth = pm.taskQueue.Size()
+	if !pm.taskQueue.Add(task) {
+		pm.logger.Debugf("Task %s for microservice %s not queued", task.Action, task.MicroserviceUUID)
+		return false
 	}
+	queueDepth := pm.taskQueue.Size()
 	runtimeops.Emit(pm.ctx, runtimeops.RuntimeEvent{
 		Event:       runtimeops.EventTaskEnqueued,
 		Level:       runtimeops.LevelInfo,
@@ -1404,6 +1443,7 @@ func (pm *ProcessManager) addTask(task *ContainerTask) {
 			"queueDepth": queueDepth,
 		},
 	})
+	return true
 }
 
 // handleLatestMicroservices is the core reconciliation loop.
@@ -1442,6 +1482,16 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		// IsUpdating is set before enqueueing and cleared when the task finishes,
 		// ensuring we never flood the queue with duplicate tasks.
 		if ms.GetIsUpdating() {
+			continue
+		}
+		// A new list from the Controller has new objects without the flag. The task in
+		// flight is found by UUID, and the microservice is reconciled again after it.
+		// A delete does not wait for the task.
+		if pm.taskQueue.SkipInFlight(ms.MicroserviceUUID) && !ms.Delete {
+			continue
+		}
+		if holdReconcile() {
+			pm.addReconcileDirty(ms.MicroserviceUUID)
 			continue
 		}
 		if pm.isControlPlaneManagedMicroservice(ms) {
@@ -2266,6 +2316,7 @@ func (pm *ProcessManager) recreateLocalDeployment(item *models.LocalDeployedMicr
 	newID, err := pm.containerManager.RecreateContainer(pm.reconcileOperationContext(item.LocalUUID), ms, RecreateOptions{PullImage: pullImage})
 	if err != nil {
 		if errors.Is(err, engine.ErrReconcilePaused) {
+			pauseLocalLaunch(item, now)
 			return err
 		}
 		if errors.Is(err, errVolumeInUse) {
@@ -2448,7 +2499,7 @@ func (pm *ProcessManager) PullImage(imageRef string, registry *models.Registry, 
 	if pm.engine == nil {
 		return errors.New("process manager engine is not initialized")
 	}
-	return pm.engine.PullImage(imageRef, registry, &engine.PullImageOptions{Platform: platform})
+	return pullImageUntilStop(pm.ctx, pm.engine, imageRef, registry, &engine.PullImageOptions{Platform: platform})
 }
 
 // PullImageWithProgress pulls an image and reports progress percent when available.
@@ -2459,7 +2510,7 @@ func (pm *ProcessManager) PullImageWithProgress(imageRef string, registry *model
 	if pm.engine == nil {
 		return errors.New("process manager engine is not initialized")
 	}
-	return pm.engine.PullImage(imageRef, registry, &engine.PullImageOptions{
+	return pullImageUntilStop(pm.ctx, pm.engine, imageRef, registry, &engine.PullImageOptions{
 		Platform:         platform,
 		ProgressCallback: onProgress,
 	})
@@ -2569,7 +2620,10 @@ func (pm *ProcessManager) launchLocalMicroserviceWithProgressLocked(ms *models.M
 		var pullErr error
 		opts := &engine.PullImageOptions{Platform: msPlatform(ms)}
 		if !fromCache {
-			if err := pm.engine.PullImage(pullRef, registry, opts); err != nil {
+			if err := pullImageUntilStop(pm.ctx, pm.engine, pullRef, registry, opts); err != nil {
+				if errors.Is(err, engine.ErrReconcilePaused) {
+					return "", err
+				}
 				pullErr = err
 				pm.logger.Warnf("local pull failed for %s, continuing with cache: %v", pullRef, err)
 			} else {
@@ -2595,10 +2649,11 @@ func (pm *ProcessManager) launchLocalMicroserviceWithProgressLocked(ms *models.M
 			return "", newImagePullMiss(pullRef, pullErr)
 		}
 		if pullSucceeded {
-			ms.ImageName = pullRef
+			ms.RunImage = pullRef
 		} else {
-			ms.ImageName = matchedRef
+			ms.RunImage = matchedRef
 		}
+		ms.SourceImage = pullRef
 	}
 	emitLocalDeployProgress(progress, "creating", "creating container")
 	containerID, err := pm.engine.CreateContainer(ms, hostIP)

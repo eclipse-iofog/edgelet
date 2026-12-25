@@ -24,3 +24,25 @@ func ResolveForRegistry(imageName, registryURL string) (pullRef string, lookup [
 	pullRef, lookup = Resolve(imageName, url, fromCache)
 	return pullRef, lookup, fromCache
 }
+
+// MatchSource reports whether source, the pull ref that a container was created for, is
+// still the pull ref of imageName. A change of the registry is a change of the image, so
+// the registry is not applied to source. Without a host, source is a local or Docker Hub name.
+func MatchSource(source, imageName, registryURL string) bool {
+	pullRef, _, _ := ResolveForRegistry(imageName, registryURL)
+	return Match(source, pullRef, "", true)
+}
+
+// defaultPort is the port of a registry host without a port.
+const defaultPort = ":443"
+
+// InRegistry reports whether an engine pulls imageRef from the registry at registryURL.
+// An image without a host is pulled from Docker Hub.
+func InRegistry(imageRef, registryURL string) bool {
+	host, _ := splitHost(strings.TrimSpace(imageRef))
+	if host == "" {
+		host = dockerHubHost
+	}
+	registry := SanitizeRegistryHost(registryURL)
+	return strings.EqualFold(strings.TrimSuffix(host, defaultPort), strings.TrimSuffix(registry, defaultPort))
+}

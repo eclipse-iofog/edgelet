@@ -51,12 +51,13 @@ const (
 var startLeading = lead
 
 // Run starts the Helm controller. It returns before any watch when the
-// HelmChart API is not served.
-func Run(ctx context.Context, kubeconfig string, srv config.Server) error {
+// HelmChart API is not served. elect is false when the datastore has a single
+// writer. No lease is taken then.
+func Run(ctx context.Context, kubeconfig string, srv config.Server, elect bool) error {
 	if err := waitChartAPI(ctx, kubeconfig); err != nil {
 		return err
 	}
-	return startLeading(ctx, kubeconfig, srv)
+	return startLeading(ctx, kubeconfig, srv, elect)
 }
 
 func waitChartAPI(ctx context.Context, kubeconfig string) error {
@@ -107,7 +108,7 @@ func chartAPIServed(ctx context.Context, kubeconfig string) error {
 	return nil
 }
 
-func lead(ctx context.Context, kubeconfig string, srv config.Server) error {
+func lead(ctx context.Context, kubeconfig string, srv config.Server, elect bool) error {
 	opts, port, err := controllerOptions(srv)
 	if err != nil {
 		return err
@@ -137,6 +138,10 @@ func lead(ctx context.Context, kubeconfig string, srv config.Server) error {
 				watching <- fmt.Errorf("helm controller: %v", rec)
 			}
 		}()
+		if !elect {
+			watching <- runControllers(ctx, cfg, opts, port)
+			return
+		}
 		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
 			Lock:            leaseLock(kube),
 			LeaseDuration:   45 * time.Second,

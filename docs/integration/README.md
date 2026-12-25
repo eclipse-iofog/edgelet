@@ -9,14 +9,14 @@ This document describes how to run Edgelet integration and end-to-end test suite
 | Unit + package tests | `./...` via `make test-unit` | Fast regression gate |
 | Docker integration | [`test/integration/`](../../test/integration/) | External engine connectivity and controller HTTP |
 | Embedded engine IT | [`test/embedded/`](../../test/embedded/) | Lima VM pipeline for `containerEngine: edgelet` |
-| Control plane IT | [`test/control-plane/`](../../test/control-plane/) | PoT controller reconciliation flows |
+| Control plane IT | [`test/control-plane/`](../../test/control-plane/) | Controller reconciliation flows |
 | Release smoke | [`test/release/`](../../test/release/) | Per-arch binary smoke after release build |
 
 See each directory's README for prerequisites and commands.
 
 ## Docker integration tests
 
-Requires a running Docker (or compatible) daemon and optional PoT controller for controller tests.
+Requires a running Docker (or compatible) daemon and an optional Controller for controller tests.
 
 ```bash
 go test -v ./test/integration/...
@@ -56,7 +56,7 @@ Hybrid cgroup v1 coverage:
 Integration tests may require:
 
 - Docker or Podman daemon access (desktop and external-engine paths)
-- Network connectivity to a PoT controller (controller tests only)
+- Network connectivity to a Controller (controller tests only)
 - Edgelet configuration under `/etc/edgelet/` (embedded IT installs via `install.sh`)
 - Lima on macOS for embedded suites
 

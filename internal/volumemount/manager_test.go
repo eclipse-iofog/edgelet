@@ -222,7 +222,7 @@ func TestUpdateVolumeMount_NoDeadlockWhenIndexLockHeld(t *testing.T) {
 
 	dataV1 := map[string]any{"key": base64.StdEncoding.EncodeToString([]byte("v1"))}
 	mountPath := filepath.Join(vmm.baseDirectory, configMapsDir, name)
-	if _, err := vmm.createMainStructureFromData(mountPath, dataV1, VolumeMountTypeConfigMap, false); err != nil {
+	if _, err := vmm.createMainStructureFromData(mountPath, dataV1, VolumeMountTypeConfigMap, nil); err != nil {
 		t.Fatalf("failed creating v1 main structure: %v", err)
 	}
 

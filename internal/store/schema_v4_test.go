@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestSchemaV3FixtureUpgradesToV5(t *testing.T) {
+func TestSchemaV3FixtureUpgradesToV6(t *testing.T) {
 	dir := t.TempDir()
 	writeStoreFixtureThrough(t, dir, 3)
 
@@ -16,8 +16,8 @@ func TestSchemaV3FixtureUpgradesToV5(t *testing.T) {
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected schema version 5 after upgrade, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected schema version 6 after upgrade, got %d", maxVersion)
 	}
 	msHeadCols := tableColumns(t, db, "controller_microservices")
 	assertHasColumns(t, "controller_microservices", msHeadCols, []string{"supplemental_groups", "knowledge"})
@@ -62,7 +62,7 @@ func TestSchemaV4_KnowledgeTablesExist(t *testing.T) {
 	assertHasColumns(t, "controller_microservices", msCols, []string{"knowledge", "models"})
 }
 
-func TestSchemaVersionIs5(t *testing.T) {
+func TestSchemaVersionIs6(t *testing.T) {
 	entries, err := migrationFiles.ReadDir("migrations")
 	if err != nil {
 		t.Fatalf("read migrations: %v", err)
@@ -75,7 +75,7 @@ func TestSchemaVersionIs5(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %s: %v", entry.Name(), err)
 		}
-		if version > 5 {
+		if version > 6 {
 			t.Fatalf("schema version must stay at 5; found %s", entry.Name())
 		}
 	}
@@ -85,8 +85,8 @@ func TestSchemaVersionIs5(t *testing.T) {
 	if err := db.Conn().QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_versions`).Scan(&maxVersion); err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if maxVersion != 5 {
-		t.Fatalf("expected schema version 5, got %d", maxVersion)
+	if maxVersion != 6 {
+		t.Fatalf("expected schema version 6, got %d", maxVersion)
 	}
 
 	var description string

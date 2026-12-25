@@ -142,22 +142,25 @@ func (fa *FieldAgent) persistControllerRegistered(uuid string) {
 	}
 }
 
-func (fa *FieldAgent) persistControllerInitialRebuildSkipped(uuid string) {
+// persistControllerInitialRebuildSkipped reports whether the marker was saved.
+func (fa *FieldAgent) persistControllerInitialRebuildSkipped(uuid string) bool {
 	uuid = strings.TrimSpace(uuid)
 	if uuid == "" {
-		return
+		return false
 	}
 	cp, found, err := store.GetInstance().GetSystemControlPlane()
 	if err != nil || !found || cp == nil {
-		return
+		return false
 	}
 	if strings.TrimSpace(cp.ControllerUUID) != uuid {
-		return
+		return false
 	}
 	cp.InitialRebuildSkipped = true
 	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("persist controller initial rebuild skipped uuid=%s err=%v", uuid, err))
+		return false
 	}
+	return true
 }
 
 func (fa *FieldAgent) controllerRegisterWorker() {

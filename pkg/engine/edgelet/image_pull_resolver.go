@@ -57,7 +57,7 @@ func imagePullCredentials(registry *models.Registry) func(string) (string, strin
 	}
 	expectedHost := imageref.SanitizeRegistryHost(registry.URL)
 	return func(host string) (string, string, error) {
-		if expectedHost != "" && imageref.SanitizeRegistryHost(host) != expectedHost {
+		if imageref.SanitizeRegistryHost(host) != expectedHost {
 			return "", "", nil
 		}
 		return registry.UserName, registry.Password, nil

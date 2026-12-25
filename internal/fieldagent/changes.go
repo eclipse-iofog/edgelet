@@ -42,8 +42,15 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 			}
 		}
 
-		// Process config change
-		if configChange, ok := changes["config"].(bool); ok && configChange && !initialization {
+		// Process config change, also at the first poll after a start: the flag stands
+		// for a change that was made on the Controller while Edgelet was not running.
+		configChange, ok := changes["config"].(bool)
+		configChange = ok && configChange
+		if fa.postLocalConfigFirst.Load() {
+			if !fa.postFirstLocalConfig() && configChange {
+				resetChanges = false
+			}
+		} else if configChange {
 			logging.LogDebug(moduleName, "Processing config change")
 			if err := fa.getFogConfig(); err != nil {
 				logging.LogError(moduleName, "Unable to get config", err)
@@ -387,11 +394,6 @@ func (fa *FieldAgent) getFogConfig() error {
 		return nil
 	}
 
-	if fa.state.IsInitialization() {
-		// Post config instead
-		return fa.postFogConfig()
-	}
-
 	ctx, cancel := context.WithTimeout(fa.ctx, 30*time.Second)
 	client := fa.getAPIClient()
 	if client == nil {
@@ -447,7 +449,8 @@ func (fa *FieldAgent) getFogConfig() error {
 	}
 
 	for k, v := range configs {
-		if shortKey, ok := keyMapping[k]; ok {
+		// A value that is not set on the Controller, such as the time zone, is null.
+		if shortKey, ok := keyMapping[k]; ok && v != nil {
 			configMap[shortKey] = v
 		}
 	}
@@ -475,7 +478,36 @@ func (fa *FieldAgent) getFogConfig() error {
 	return nil
 }
 
-// postFogConfig posts the fog configuration to controller
+// postFirstLocalConfig repeats the post of a first provisioning that has not succeeded.
+// It returns false when the post must be tried again. A rejected post ends the attempts,
+// so that an invalid local value does not block the other changes.
+func (fa *FieldAgent) postFirstLocalConfig() bool {
+	err := fa.postFogConfig()
+	if err == nil {
+		return true
+	}
+	if strings.Contains(err.Error(), "bad request") {
+		logging.LogWarn(moduleName, fmt.Sprintf("Controller rejected the local config: %v", err))
+		fa.postLocalConfigFirst.Store(false)
+		return true
+	}
+	return false
+}
+
+// controllerConfigChangePending reports whether the Controller has a config change
+// that this node has not applied yet.
+func (fa *FieldAgent) controllerConfigChangePending(ctx context.Context, client *APIClient) (bool, error) {
+	changes, err := client.Request(ctx, "config/changes", GET, nil, nil)
+	if err != nil {
+		return false, err
+	}
+	pending, ok := changes["config"].(bool)
+	return ok && pending, nil
+}
+
+// postFogConfig posts the fog configuration to controller. The post replaces all
+// values there, so it is skipped while a change from the Controller waits to be
+// applied. The changes worker applies it at its next poll.
 func (fa *FieldAgent) postFogConfig() error {
 	logging.LogDebug(moduleName, "Post ioFog config")
 
@@ -483,6 +515,31 @@ func (fa *FieldAgent) postFogConfig() error {
 	if fa.NotProvisioned() || !fa.IsControllerConnected(false) {
 		logging.LogDebug(moduleName, "Skipping postFogConfig: not provisioned or not connected")
 		return nil
+	}
+
+	// Use context from FieldAgent (daemon mode) or create new one (CLI mode)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if fa.ctx != nil {
+		ctx, cancel = context.WithTimeout(fa.ctx, 30*time.Second)
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+	}
+	defer cancel()
+
+	client := fa.getAPIClient()
+	if client == nil {
+		return errors.New("api client is not initialized")
+	}
+	if !fa.postLocalConfigFirst.Load() {
+		pending, err := fa.controllerConfigChangePending(ctx, client)
+		if err != nil {
+			return fmt.Errorf("unable to check for a config change on the controller: %w", err)
+		}
+		if pending {
+			logging.LogInfo(moduleName, "Skipping postFogConfig: a config change from the controller is pending")
+			return nil
+		}
 	}
 
 	cfg := config.GetInstance()
@@ -534,20 +591,6 @@ func (fa *FieldAgent) postFogConfig() error {
 		"upgradeScanFrequency":   cfg.UpgradeScanFrequency,
 	}
 
-	// Use context from FieldAgent (daemon mode) or create new one (CLI mode)
-	var ctx context.Context
-	var cancel context.CancelFunc
-	if fa.ctx != nil {
-		ctx, cancel = context.WithTimeout(fa.ctx, 30*time.Second)
-	} else {
-		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	}
-	defer cancel()
-
-	client := fa.getAPIClient()
-	if client == nil {
-		return errors.New("api client is not initialized")
-	}
 	// Post config using PATCH method
 	_, err := client.Request(ctx, "config", PATCH, nil, configData)
 	if err != nil {
@@ -555,6 +598,7 @@ func (fa *FieldAgent) postFogConfig() error {
 		return err
 	}
 
+	fa.postLocalConfigFirst.Store(false)
 	logging.LogInfo(moduleName, "Fog config posted to controller successfully")
 	return nil
 }

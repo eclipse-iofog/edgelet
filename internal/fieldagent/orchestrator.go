@@ -16,6 +16,7 @@ import (
 
 	"github.com/eclipse-iofog/edgelet/internal/auth"
 	"github.com/eclipse-iofog/edgelet/internal/config"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 )
 
@@ -197,7 +198,7 @@ func (o *Orchestrator) renewCertificateIfNeeded() error {
 			}
 
 			// Write certificate to file
-			if err := os.WriteFile(cfg.ControllerCert, certBytes, 0600); err != nil {
+			if err := fsutil.WriteFile(cfg.ControllerCert, certBytes, 0600); err != nil {
 				return fmt.Errorf("failed to write certificate file: %w", err)
 			}
 
@@ -257,7 +258,7 @@ func (o *Orchestrator) renewCertificate() error {
 	cfg := config.GetInstance()
 
 	// Write certificate to file
-	if err := os.WriteFile(cfg.ControllerCert, certBytes, 0600); err != nil {
+	if err := fsutil.WriteFile(cfg.ControllerCert, certBytes, 0600); err != nil {
 		return fmt.Errorf("failed to write certificate file: %w", err)
 	}
 

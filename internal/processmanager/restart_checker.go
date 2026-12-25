@@ -406,6 +406,13 @@ func (r *RestartStuckChecker) ParkTask(task *ContainerTask) {
 	r.parked[task.MicroserviceUUID] = task
 }
 
+// DropParkedTask forgets a retry that waits.
+func (r *RestartStuckChecker) DropParkedTask(microserviceUUID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.parked, microserviceUUID)
+}
+
 // TakeDueTasks returns parked retries whose wait has elapsed.
 func (r *RestartStuckChecker) TakeDueTasks() []*ContainerTask {
 	r.mu.Lock()

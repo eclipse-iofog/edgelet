@@ -93,17 +93,17 @@ address = "/run/edgelet/containerd.sock"
 
 The CNI configuration is `/var/lib/edgelet-containerd/cni/conf/10-edgelet.conflist`.
 
-When the data plane starts (`edgelet runtime-bootstrap`, or the embedded start of a single binary), Edgelet prepares the runtime in this order:
+When the daemon starts, Edgelet prepares the runtime in this order:
 
 1. Stop orphaned containerd child processes.
-2. Reap the managed shims for the Edgelet socket.
-3. Remove stale task directories under the state tree (`io.containerd.runtime.v2.task/`). A task directory without a valid `address` file is removed. A removal that fails with `EBUSY` is retried and logged, and doesn't stop the start.
+2. If the host has started since the last containerd start, clear the runtime state under `/var/lib/edgelet-containerd/state`. The containers in it are gone.
+3. Otherwise keep the running containers, and stop only those that the new containerd cannot take over. See [Edgelet workload continuity](workload-continuity.md#after-a-crash).
 
-The image cache under `/var/lib/edgelet-containerd/root` is kept. Edgelet wipes all containerd state (`CleanupRuntimeArtifacts`) only when containerd fails to start, the start is retried, and the shim reap reports no remaining processes.
+The image cache under `/var/lib/edgelet-containerd/root` is kept. When containerd fails to start twice, Edgelet stops all containers and shims, clears the runtime state and tries a last time.
 
 ### Customise containerd
 
-Edgelet writes `/var/lib/edgelet-containerd/config.toml` on every data-plane start (`edgelet-containerd` or `runtime-bootstrap`). Don't edit it: your changes are lost at the next start. Use drop-in files instead.
+Edgelet writes `/var/lib/edgelet-containerd/config.toml` at every start. Don't edit it: your changes are lost at the next start. Use drop-in files instead.
 
 | File | Purpose | What you do with it |
 | --- | --- | --- |
@@ -127,14 +127,13 @@ To add a drop-in file:
      config_path = "/etc/containerd/certs.d"
    ```
 
-3. Restart the data plane. Restarting the control service isn't enough.
+3. Restart Edgelet. Microservices keep running:
 
    ```bash
-   sudo systemctl stop edgelet-containerd
-   sudo systemctl start edgelet-containerd
+   sudo systemctl restart edgelet
    ```
 
-   On OpenRC, run `rc-service edgelet-containerd stop`, then `rc-service edgelet-containerd start`.
+   On OpenRC, run `rc-service edgelet restart`.
 
 Drop-in files survive regeneration because the generated file always contains:
 
@@ -164,7 +163,7 @@ To prepare a host for the embedded engine:
    grep enable_cdi /var/lib/edgelet-containerd/config.toml
    ```
 
-3. Optionally, add more spec directories with a `config.d` file, then restart the data plane:
+3. Optionally, add more spec directories with a `config.d` file, then restart Edgelet:
 
    ```toml
    [plugins."io.containerd.cri.v1.runtime"]
@@ -240,7 +239,7 @@ RuntimeClasses work with the `edgelet` engine only. You add one with a local dep
 
 Each `metadata.name` registers one runtime handler. Its `source` is `local` (applied through the CLI or API) or `managed` (from the Controller). While the node is provisioned, a managed class owns its name, and a local apply with that name is rejected. Docker and Podman ignore RuntimeClasses from the Controller, and report `runtimeClasses` as `[]`.
 
-Handlers from the built-in catalog (`spin`, `edgelet-wasmtime`, `wasmtime`, `wasmedge`, `nvidia-cdi` and others) are applied without restarting the data plane. A handler outside the catalog can restart the data plane. Edgelet refuses to delete a class while a microservice uses it.
+Handlers from the built-in catalog (`spin`, `edgelet-wasmtime`, `wasmtime`, `wasmedge`, `nvidia-cdi` and others) are applied without a restart. A handler outside the catalog can restart the data plane. Edgelet refuses to delete a class while a microservice uses it.
 
 Node and local status show two lists:
 
@@ -278,28 +277,28 @@ Error[INVALID_ARGUMENT]: runtimeclass is supported only when containerEngine=edg
 
 For the API routes and RBAC, see [EdgeletAPI v1 RBAC resources](edgelet-api-v1-rbac-resources.md).
 
-## Restart the data plane and upgrade shims
+## Restart containerd and upgrade shims
 
-To restart `edgelet-containerd`, run `stop` and then `start` rather than `restart`, especially during shim or catalog upgrades. A stop and start lets `runtime-bootstrap` drain the microservices and avoids a race with the bundle extract.
+Embedded containerd runs in the `edgelet` service. A restart of the service restarts containerd, and microservices keep running:
 
 ```bash
-sudo systemctl stop edgelet-containerd
-sudo systemctl start edgelet-containerd
-sudo journalctl -u edgelet-containerd -n 20 --no-pager   # look for "Embedded containerd is ready"
+sudo systemctl restart edgelet
+sudo journalctl -u edgelet -n 50 --no-pager   # look for "Embedded containerd is ready"
 ```
 
-On OpenRC, run `rc-service edgelet-containerd stop`, then `rc-service edgelet-containerd start`.
+On OpenRC, run `rc-service edgelet restart`.
 
 To upgrade shims without reconfiguring Edgelet:
 
-1. Run `systemctl stop edgelet`. This stops the control service only; microservices keep running on the data plane.
-2. Copy the new shim binaries into the active bundle's `bin/` directory, by an upgrade or by hand.
-3. Run `systemctl stop edgelet-containerd`, then `systemctl start edgelet-containerd`.
-4. Run `systemctl start edgelet`.
+1. Run `systemctl stop edgelet`. Microservices keep running.
+2. Copy the new shim binaries into the active bundle's `bin/` directory.
+3. Run `systemctl start edgelet`.
 
-Catalog runtimes registered in `/var/lib/edgelet-containerd/config.toml` pick up new shims on `PATH` only after a data-plane restart.
+A running microservice keeps its old shim until it is created again.
 
-If the data plane crash-loops with `rename extracted bundle: file exists` or repeated `Preparing data dir`, see [Troubleshoot Edgelet](troubleshooting.md#embed-bundle--data-plane-restart). To recover orphan shims after a failed stop, see [Troubleshoot Edgelet](troubleshooting.md#catalog-runtime--orphan-shims-after-data-plane-restart).
+Catalog runtimes registered in `/var/lib/edgelet-containerd/config.toml` pick up new shims on `PATH` only after this restart.
+
+If Edgelet crash-loops with `rename extracted bundle: file exists` or repeated `Preparing data dir`, see [Troubleshoot Edgelet](troubleshooting.md#embed-bundle--data-plane-restart). To recover orphan shims after a failed stop, see [Troubleshoot Edgelet](troubleshooting.md#catalog-runtime--orphan-shims-after-data-plane-restart).
 
 ## ContainerEngine interface
 

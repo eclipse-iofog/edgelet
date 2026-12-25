@@ -32,6 +32,7 @@ type lifecycleTestEngine struct {
 	status        *models.MicroserviceStatus
 	startErr      error
 	createErr     error
+	removeErr     error
 	configDrifted bool
 	startCalls    int
 	pullErr       error
@@ -120,6 +121,9 @@ func (e *lifecycleTestEngine) StopContainer(string) error { return nil }
 
 func (e *lifecycleTestEngine) RemoveContainer(string, bool) error {
 	e.note("remove")
+	if e.removeErr != nil {
+		return e.removeErr
+	}
 	e.workload = nil
 	return nil
 }

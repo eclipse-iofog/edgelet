@@ -20,7 +20,7 @@ func newRuntimeCommand() *cobra.Command {
 		Short: "Embedded runtime data-plane operations",
 		Long: strings.TrimSpace(`Operations for the embedded containerd data plane.
 
-Used by edgelet-containerd.service stop hooks and operators during maintenance.`),
+Used by install.sh and by operators during maintenance.`),
 	}
 
 	drainCmd := &cobra.Command{
@@ -45,10 +45,11 @@ exit 1 on timeout or verify failure.`),
 		Use:   "reap-orphans",
 		Short: "Reap orphaned edgelet data-plane shims and containerd children",
 		Long: strings.TrimSpace(`Last-resort cleanup for edgelet-scoped containerd-shim and --edgelet-containerd-child
-processes bound to /run/edgelet/containerd.sock. Used by edgelet-containerd stop hooks and operators during recovery.`),
+processes bound to /run/edgelet/containerd.sock. Used by install.sh and by operators during recovery.`),
 		Args: cobra.NoArgs,
 		RunE: runRuntimeReapOrphans,
 	}
+	reapCmd.Flags().Bool("force", false, "Stop containers left without containerd, also when no drain was verified")
 	cmd.AddCommand(reapCmd)
 
 	return cmd
@@ -102,10 +103,15 @@ func runRuntimeReapOrphans(cmd *cobra.Command, args []string) error {
 		return run.NewCLIError(run.CodeInternal, "cli context is nil", nil)
 	}
 
+	force, err := cmd.Flags().GetBool("force")
+	if err != nil {
+		return run.NewCLIError(run.CodeInvalidArgument, fmt.Sprintf("invalid --force: %v", err), err)
+	}
+
 	var result *runtimecmd.ReapOrphansResult
 	reqErr := run.WithSpinner(appCtx, "Reaping data-plane orphans...", func() error {
 		var err error
-		result, err = runtimecmd.ReapOrphans()
+		result, err = runtimecmd.ReapOrphans(force)
 		return err
 	})
 	if reqErr != nil {

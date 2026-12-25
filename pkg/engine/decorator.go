@@ -55,7 +55,7 @@ func (l *loggingEngine) CreateContainer(ms *models.Microservice, hostname string
 	start := time.Now()
 	image := ""
 	if ms != nil {
-		image = ms.ImageName
+		image = ms.ContainerImage()
 	}
 	containerID, err = l.inner.CreateContainer(ms, hostname)
 	if errors.Is(err, ErrReconcilePaused) {

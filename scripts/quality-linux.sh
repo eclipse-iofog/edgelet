@@ -9,6 +9,7 @@ GO_IMAGE="${GO_IMAGE:-golang:1.27.5}"
 GOARCH="${GOARCH:-arm64}"
 GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.16.0}"
 GOVULNCHECK_VERSION="${GOVULNCHECK_VERSION:-v1.11.0}"
+GOSEC_VERSION="${GOSEC_VERSION:-v2.30.0}"
 
 echo "=== quality-linux (linux/${GOARCH}) ==="
 
@@ -32,7 +33,7 @@ docker run --rm --platform "linux/${GOARCH}" \
 		scripts/vulncheck.sh
 		go mod verify
 
-		go install github.com/securego/gosec/v2/cmd/gosec@latest
+		go install github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}
 		gosec -exclude-dir=build ./cmd/... ./internal/... ./pkg/...
 	"
 

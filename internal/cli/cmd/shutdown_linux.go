@@ -14,22 +14,35 @@ import (
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/cli/domain/system"
+	"github.com/eclipse-iofog/edgelet/internal/cli/run"
+	"github.com/eclipse-iofog/edgelet/internal/stopintent"
 	"github.com/spf13/cobra"
 )
 
 const defaultShutdownGraceSec = 90
 
 func newShutdownCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "shutdown",
 		Short: "Control-plane stop for init systems",
-		Long:  "Gracefully stops the edgelet daemon. Used by systemd ExecStop and tier-1/2 init scripts. Control-plane stop skips microservice drain when shutdownPolicy=leave-running (default for docker/podman and embedded split).",
+		Long:  "Gracefully stops the edgelet daemon. Used by the service files. Microservices keep running unless shutdownPolicy=drain-all or --drain is given.",
 		Args:  cobra.NoArgs,
 		RunE:  runShutdown,
 	}
+	cmd.Flags().Bool("drain", false, "Stop microservices cleanly before the daemon stops (embedded engine)")
+	return cmd
 }
 
 func runShutdown(cmd *cobra.Command, args []string) error {
+	drain, err := cmd.Flags().GetBool("drain")
+	if err != nil {
+		return run.NewCLIError(run.CodeInvalidArgument, fmt.Sprintf("invalid --drain: %v", err), err)
+	}
+	if drain {
+		if err := stopintent.Request(stopintent.Drain); err != nil {
+			return run.NewCLIError(run.CodeInternal, fmt.Sprintf("request a drain: %v", err), err)
+		}
+	}
 	grace := time.Duration(defaultShutdownGraceSec) * time.Second
 	if appCtx != nil && appCtx.Client != nil && appCtx.Client.IsDaemonRunning() {
 		_, err := system.Stop(appCtx.Client)

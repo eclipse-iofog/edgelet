@@ -115,7 +115,7 @@ sudo ./install.sh \
   --version=v{{EDGELET_VERSION}}
 ```
 
-Instead of `--expected-sha256`, you can pass `--checksum-path=SHA256SUMS` when the file sits next to the binary.
+Instead of `--expected-sha256`, you can pass `--checksum-path=SHA256SUMS`. The binary must have the file name from that list.
 
 ### Set up the configuration
 
@@ -137,18 +137,19 @@ sudo edgelet init-config
 | `--arch=` | Override the detected architecture: `amd64`, `arm64`, `arm` or `riscv64`. |
 | `--bin-path=` | Use a local binary (development, offline, CI). |
 | `--airgap` | Install offline. Needs `--bin-path`. |
-| `--expected-sha256=` | SHA-256 the local binary must match. |
-| `--checksum-path=` | `SHA256SUMS` file to check the binary against. |
+| `--expected-sha256=` | SHA-256 the binary must match. |
+| `--checksum-path=` | `SHA256SUMS` file to check the binary against. A download is checked against the file of its release without this flag. |
 | `--upgrade`, `--rollback` | Replace the thin binary in place. |
+| `--drain` | Stop microservices before an upgrade or rollback (embedded engine). |
 | `--force-config` | Replace the configuration with the sample. This overwrites your settings. |
 | `--with-sample-ca` | Copy the sample Controller CA if `cert.crt` is missing. |
-| `--container-engine=` | `edgelet`, `docker` or `podman`. Linux default: `edgelet`. |
+| `--container-engine=` | `edgelet`, `docker` or `podman`. Without it, an installed node keeps its engine, and a new Linux node gets `edgelet`. |
 
 The script also reads two environment variables: `EDGELET_VERSION` and `EDGELET_GITHUB_REPO`.
 
 ### Start and provision
 
-`install.sh` doesn't provision the node. On Linux it installs the init unit and starts `edgelet.service`, plus `edgelet-containerd` when `containerEngine` is `edgelet`. On macOS and Windows it starts `edgelet daemon` in the background with `nohup`, logging to `edgelet.0.log` in the platform's log directory.
+`install.sh` doesn't provision the node. On Linux it installs and starts the `edgelet` service. On macOS and Windows it starts `edgelet daemon` in the background with `nohup`, logging to `edgelet.0.log` in the platform's log directory.
 
 To connect the node to a Controller:
 
@@ -163,7 +164,7 @@ Orchestrators such as `potctl` and `iofogctl` must not pass a provisioning key t
 
 ## How install.sh works
 
-The script loads `scripts/lib/init-detect.sh` and `init-edgelet.sh`, then runs a fresh install, an upgrade (`--upgrade`) or a rollback (`--rollback`).
+The script contains the files in `scripts/lib/`. It runs a fresh install, an upgrade (`--upgrade`) or a rollback (`--rollback`).
 
 ```mermaid
 flowchart TD
@@ -212,30 +213,28 @@ A fresh install writes the install receipt before the first start. An upgrade or
 
 ### Fresh install
 
-1. `download_or_stage_binary` fetches the release binary, or takes the one from `--bin-path`.
+1. `download_or_stage_binary` fetches the release binary and checks it against the `SHA256SUMS` of the release, or takes the one from `--bin-path`.
 2. `install_dirs` creates the configuration, log, data, backup and share directories.
 3. `install_binary_file` installs the binary to `/usr/local/bin/edgelet` or the platform's path.
 4. `install_config_samples` adds samples and keeps an existing configuration, unless you pass `--force-config`.
-5. `apply_container_engine_to_config` sets `containerEngine` when you pass `--container-engine`.
+5. `apply_container_engine_to_config` sets `containerEngine` and `containerEngineUrl`. It changes nothing when the active profile already has the engine, so a custom URL stays.
 6. `write_install_receipt` records `install_method=install` or `install-airgap`.
 7. `copy_bundled_scripts` copies `install.sh` and `uninstall.sh` to the platform's scripts directory.
 8. `install_init_unit` installs the systemd, OpenRC or other unit and starts the daemon.
 
 ### Upgrade
 
-An upgrade needs an installed binary and an `install-receipt`. The control service and the data plane keep running until the new binary passes its checksum. After that, fat and thin upgrades differ; see [Fat and thin upgrades](#fat-and-thin-upgrades).
+An upgrade needs an installed binary and an `install-receipt`. Edgelet keeps running until the new binary passes its checksum.
 
-1. Read the receipt: `installed_version`, `os`, `arch`, `container_engine`, `source_url`, `binary_sha256`.
+1. Read the receipt: `installed_version`, `os`, `arch`, `source_url`, `binary_sha256`. The engine comes from `--container-engine`, else from the active profile in `config.yaml`, else from `container_engine` in the receipt.
 2. Resolve the target version from `--version=`, or from GitHub's latest release.
 3. Copy `/etc/edgelet/config.yaml` to `/var/backups/edgelet/config.yaml.<timestamp>`.
 4. `cache_binary` copies the current thin binary to `cache/edgelet-<version>-<os>-<arch>`.
 5. Download or stage the new binary and check its checksum.
-6. Replace the binary:
-   - Fat upgrade (`containerEngine=edgelet`, and the ready embed hash is missing or different): drain and verify while the control service is still up. If the verify fails, the script exits with an error and the installed binary stays. If it passes, the script stops the data plane and installs the new thin binary.
-   - Thin upgrade (the ready `data/current` already matches the new embed hash), and `docker` or `podman`: stop the control service only. The data plane keeps running.
-7. `write_previous_release` records what to roll back to, including `config_backup_path`.
+6. Stop Edgelet and replace the binary. Microservices keep running, or are drained first; see [Upgrades and running microservices](#upgrades-and-running-microservices).
+7. `save_service_files` keeps the current service files in `/usr/share/edgelet/previous-service/`, and `write_previous_release` records what to roll back to, including `config_backup_path`.
 8. Refresh directories, configuration and bundled scripts.
-9. `install_init_unit` starts the control service. If the data plane had to restart, it starts `edgelet-containerd` first.
+9. `install_init_unit` installs and starts the `edgelet` service. It removes `edgelet-containerd` if the node still has it.
 10. After that succeeds, write the install receipt with `install_method=upgrade` or `upgrade-airgap`.
 
 ```bash
@@ -250,9 +249,9 @@ A rollback needs the `previous-release` file from the last successful upgrade.
 1. Read `previous_version`, `previous_os`, `previous_arch`, `previous_download_url` and `config_backup_path`.
 2. Use the cached binary `cache/edgelet-<previous_version>-<os>-<arch>` if it exists.
 3. Otherwise use `--bin-path` (with `--airgap` if needed), or download from `previous_download_url`.
-4. Replace the binary as an upgrade does: drain and verify before stopping the data plane when the embed hash requires it, otherwise stop the control service only.
+4. Stop Edgelet and replace the binary, as an upgrade does. With `docker` or `podman`, an install, upgrade or rollback also removes the `data/current` link if it belongs to another version. v1.1.5 and earlier would otherwise start that runtime instead of their own.
 5. Restore the configuration from `config_backup_path`, unless you pass `--force-config`.
-6. `install_init_unit` starts the services, the data plane first when it had to restart.
+6. Put back the service files of the previous version and start them. With the embedded engine, an earlier version such as v1.1.5 has two services: `edgelet` and `edgelet-containerd`. If the saved files belong to another version or engine, the script installs the current service files.
 7. After that succeeds, write the install receipt with `install_method=rollback`.
 
 ```bash
@@ -263,7 +262,7 @@ sudo sh /usr/share/edgelet/install.sh --rollback
 
 ### install-receipt
 
-The script writes `install-receipt` after every successful install, upgrade or rollback, with mode `600`. When an upgrade or rollback restarts the data plane, the receipt is written only after the drain verified, the new thin binary is in place and the services have started. A failed verify leaves the receipt unchanged.
+The script writes `install-receipt` after every successful install, upgrade or rollback, with mode `600`. If an upgrade or rollback stops with an error, the receipt stays unchanged.
 
 ```text
 installed_version=v1.2.3
@@ -302,7 +301,7 @@ A rollback uses the cache first. The version handler reports `readyToRollback` w
 
 ## Fat runtime extraction
 
-After a fat upgrade, the next data-plane start:
+After an upgrade, the next start of the daemon:
 
 1. Extracts the bundle to `/var/lib/edgelet/data/<new-hash>/`.
 2. Points `data/current` at the new tree and `data/previous` at the old one.
@@ -310,25 +309,29 @@ After a fat upgrade, the next data-plane start:
 
 Operator commands (`edgelet ms`, `edgelet deploy` and the others) run in the thin process and never extract the bundle.
 
-### Fat and thin upgrades
+### Upgrades and running microservices
 
-`install.sh` reads the new binary's embed hash from `edgelet version --verbose` (the `embed hash:` line) and compares it with the ready install under `/var/lib/edgelet/data/current`. Ready means the symlink points at a bundle that contains the fat `bin/edgelet`. A `data/<hash>/` directory without the fat binary doesn't count as installed.
+A version can hand microservices over when `edgelet version --verbose` prints `workload handover: yes`. With the embedded engine, `install.sh` checks the installed and the new version:
 
-| Upgrade | When | What `install.sh` does |
-| --- | --- | --- |
-| Thin | `containerEngine=edgelet`, and the ready `data/current` already matches the new embed hash | Replaces the thin binary and restarts the `edgelet` service only. Workloads keep running. |
-| Fat | `containerEngine=edgelet`, and the ready `data/current` is missing or has another embed hash | Drains and verifies, stops the data plane, replaces the thin binary, then starts the data plane and the control service. |
-| `docker` or `podman` | The engine isn't `edgelet` | Restarts the control service only. `edgelet-containerd` never restarts. |
+| Case | What `install.sh` does |
+| --- | --- |
+| Both versions can hand over | Stops Edgelet, replaces the binary, starts Edgelet. Microservices keep running. |
+| One of the two cannot, for example v1.1.5 | Drains the microservices first. Each starts once afterwards. |
+| `--drain`, or `--container-engine` names another engine | Drains the microservices first. |
 
-A fat upgrade runs in this order while the control service is still up:
+With `docker` or `podman`, the script restarts Edgelet only, and the containers keep running. WebAssembly microservices whose shim cannot be taken over restart once. A rollback follows the same rules.
 
-1. Drain the labelled workloads through CRI (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`.
-2. If the verify fails, `install.sh` exits with an error and prints `Data-plane drain did not verify; binary was not replaced`. The installed binary, the receipt and the workload shims stay as they were.
-3. If the verify passes, stop `edgelet-containerd`, install `/usr/local/bin/edgelet`, start the data plane, start the control service, then write the install receipt.
+If the installed version cannot hand over, the drain runs while Edgelet is still up:
 
-When the new embed hash differs from the ready `data/current`, the drain unpacks only the fat runtime to `{diskDirectory}/data/.runtime-drain/edgelet` (by default `/var/lib/edgelet/data/.runtime-drain/edgelet`) and runs it from there. It doesn't extract the rest of the bundle or change `data/current`. The directory is created with mode `0750`, so `/run` can stay mounted `noexec`. The drain writes its verify marker to `/run/edgelet/drain-verified`.
+1. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`.
+2. If some are still running, try once more. If that fails too, `install.sh` exits with `Microservices did not stop; nothing was changed`.
+3. Stop Edgelet, and the `edgelet-containerd` service if the node has it. Then replace the binary.
 
-A Controller-driven upgrade starts `install.sh` as a detached process. Its output goes to `/var/log/edgelet/ota-install.log`, which is emptied at the start of each attempt. A non-zero exit is recorded in the Edgelet log.
+If microservices still run after the stop, the script starts the installed version again and exits with `Microservices are still running after the stop; the binary was not replaced`.
+
+When the new binary's embed hash differs from the ready `data/current`, that drain unpacks only the fat runtime to `{diskDirectory}/data/.runtime-drain/edgelet` (by default `/var/lib/edgelet/data/.runtime-drain/edgelet`) and runs it from there. It doesn't extract the rest of the bundle or change `data/current`. The directory is created with mode `0750`, so `/run` can stay mounted `noexec`. The drain writes its verify marker to `/run/edgelet/drain-verified`.
+
+A Controller-driven upgrade starts `/usr/share/edgelet/install.sh` as a detached process. At each start, Edgelet replaces `install.sh` and `uninstall.sh` in that directory with those of its own version and keeps the `GITHUB_REPO` line. If `install.sh` has no such line, Edgelet takes the address from `EDGELET_GITHUB_REPO` in `/usr/share/edgelet/flavor.env`. Other local changes to these files are lost. Set `EDGELET_GITHUB_REPO` for another download address. Its output goes to `/var/log/edgelet/ota-install.log`, which is emptied at the start of each attempt. A non-zero exit is recorded in the Edgelet log.
 
 To see which bundle is installed and which one a binary carries:
 
@@ -372,7 +375,7 @@ Every condition must hold (`internal/version/handler.go`):
 `ReleaseManager.GetCandidateVersion` resolves the target version:
 
 1. From the Controller's action fields `version`, `targetVersion` or `target`.
-2. If none is set, from GitHub: `GET /repos/{repo}/releases/latest`, field `tag_name`.
+2. If none is set, from GitHub: `GET /repos/{repo}/releases/latest`, field `tag_name`. The repository is `EDGELET_GITHUB_REPO` if it is set for the service, else the one in the `GITHUB_REPO` line of `/usr/share/edgelet/install.sh`.
 
 For example, with `v1.2.2` installed and `v1.2.3` as GitHub's latest release, `readyToUpgrade` is `true`.
 
@@ -535,6 +538,8 @@ sudo sh uninstall.sh
 sudo sh uninstall.sh --remove-data   # also deletes the configuration, data and backup directories
 ```
 
+On Linux, `uninstall.sh` stops the microservices of the embedded engine and removes their network. If they run while the service is stopped, it starts Edgelet once more to stop them. With `--remove-data`, it deletes no data and ends with an error when Edgelet or a microservice cannot be stopped, or something below the data directories stays mounted. A disk mounted at `/var/lib/edgelet` or `/var/lib/edgelet-containerd` is emptied and stays mounted.
+
 Each platform keeps a copy of the script:
 
 | Platform | Command |
@@ -542,6 +547,8 @@ Each platform keeps a copy of the script:
 | Linux | `sudo sh /usr/share/edgelet/uninstall.sh` |
 | macOS | `sudo sh /usr/local/share/edgelet/uninstall.sh` |
 | Windows | `sh %ProgramData%\Edgelet\scripts\uninstall.sh` |
+
+On OpenRC, the script waits until the microservices have stopped, for up to 120 seconds, before it removes files. Set `EDGELET_CONTAINERD_STOP_SEC` to change the limit. If the limit is reached, the script prints a warning and continues.
 
 ## Integration tests
 
@@ -560,7 +567,7 @@ sudo ./test/install/install-airgap.sh
 | `readyToUpgrade` is never true | The receipt version and the target, the daemon's health, and whether `/usr/share/edgelet/install.sh` exists |
 | A Controller upgrade does nothing | Readiness was false when the command arrived. Look for the version handler in the daemon logs. |
 | Rollback fails | `previous-release` is missing, the cache was deleted, or the URL doesn't answer |
-| Microservices stop during an upgrade | A fat upgrade (new embed hash) stops workloads while the data plane restarts. A thin upgrade doesn't. See [Edgelet workload continuity](workload-continuity.md). |
+| Microservices stop during an upgrade | One of the two versions can't hand microservices over, for example v1.1.5. See [Upgrades and running microservices](#upgrades-and-running-microservices). |
 | The upgrade exits with `drain did not verify` | The old binary is still installed. Check the journal for `module=RUNTIME_BOOTSTRAP`, and see [Troubleshoot Edgelet](troubleshooting.md#leftover-process-holding-a-volume). |
 | `volume in use by a leftover process` | A host process still holds the volume. Don't run `edgelet volume rm`. See [Troubleshoot Edgelet](troubleshooting.md#leftover-process-holding-a-volume). |
 

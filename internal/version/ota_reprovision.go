@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 )
 
 const (
@@ -90,11 +92,7 @@ func WriteOTAReprovisionPending(key, command, targetVersion string, expiry time.
 		return err
 	}
 
-	tmp := otaReprovisionPendingPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, otaReprovisionPendingPath)
+	return fsutil.WriteFileAtomic(otaReprovisionPendingPath, data, 0o600)
 }
 
 // ReadOTAReprovisionPending reads pending reprovision state if present.

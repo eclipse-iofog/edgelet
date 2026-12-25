@@ -13,8 +13,10 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/config"
 	"github.com/eclipse-iofog/edgelet/internal/constants"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
+	"github.com/eclipse-iofog/edgelet/internal/stopintent"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
+	"github.com/eclipse-iofog/edgelet/pkg/containerd"
 )
 
 func runRuntimeBootstrap() {
@@ -45,17 +47,27 @@ func runRuntimeBootstrap() {
 		exitDaemon(1)
 	}
 
+	// The receipt belongs to the last clean stop. Left in place, a crash of this
+	// process would count as drained and reap-orphans would stop everything.
+	if err := containerd.ClearDrainVerifiedMarker(); err != nil {
+		logging.LogWarn("RUNTIME_BOOTSTRAP", fmt.Sprintf("failed to clear drain-verified marker: %v", err))
+	}
+
 	svc, err := startEmbeddedContainerdWithRetry()
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "Failed to start embedded containerd: %v\n", err)
 		exitDaemon(1)
 	}
-	svc.SetUnexpectedExitHandler(func(err error) {
-		logging.LogError("RUNTIME_BOOTSTRAP", "embedded containerd child exited; restarting data plane", err)
+	svc.KeepRunning(func(err error) {
+		logging.LogError("RUNTIME_BOOTSTRAP", "embedded containerd can't be kept running; restarting data plane", err)
 		exitDaemon(1)
 	})
 	if err := processmanager.EndDataPlaneDrainHold(); err != nil {
 		logging.LogWarn("RUNTIME_BOOTSTRAP", fmt.Sprintf("failed to clear data-plane drain hold: %v", err))
+	}
+
+	if err := stopintent.Clear(stopintent.HandOver); err != nil {
+		logging.LogWarn("RUNTIME_BOOTSTRAP", fmt.Sprintf("failed to clear an old hand-over request: %v", err))
 	}
 
 	sigChan := make(chan os.Signal, 1)
@@ -70,6 +82,14 @@ func runRuntimeBootstrap() {
 			reloadRuntimeBootstrapConfig()
 			continue
 		case syscall.SIGTERM, syscall.SIGINT:
+			if stopintent.Requested(stopintent.HandOver) {
+				logging.LogInfo("RUNTIME_BOOTSTRAP", "Handing microservices over; stopping containerd without a drain")
+				if err := containerd.ClearDrainVerifiedMarker(); err != nil {
+					logging.LogWarn("RUNTIME_BOOTSTRAP", fmt.Sprintf("failed to clear drain-verified marker: %v", err))
+				}
+				svc.Stop()
+				return
+			}
 			logging.LogInfo("RUNTIME_BOOTSTRAP", "Stopping embedded containerd data plane")
 
 			drainSec := cfg.ShutdownDrainTimeout()

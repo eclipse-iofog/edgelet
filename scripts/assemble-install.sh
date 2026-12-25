@@ -2,17 +2,18 @@
 # assemble-install.sh — splice embedded blocks into install.sh.
 #
 # Authoring inputs (read-only):
-#   scripts/lib/init-detect.sh, scripts/lib/init-edgelet.sh
+#   scripts/lib/*.sh
 #   packaging/init/**
 #   scripts/edgelet-shutdown
 #   uninstall.sh
 #
-# Output: install.sh (root) — replaces ASSEMBLE:* regions.
+# Output: install.sh and uninstall.sh (root) — replaces ASSEMBLE:* regions.
 
 set -e
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 INSTALL_SH="${ROOT}/install.sh"
+UNINSTALL_SH="${ROOT}/uninstall.sh"
 GEN_EMBEDDED="${ROOT}/scripts/install/gen-embedded-block.sh"
 GEN_UNINSTALL="${ROOT}/scripts/install/gen-embedded-uninstall-block.sh"
 GEN_INSTALL_SELF="${ROOT}/scripts/install/gen-embedded-install-self-block.sh"
@@ -54,6 +55,12 @@ splice_region() {
 
 OUT=$(mktemp)
 trap 'rm -f "$OUT"' EXIT
+
+EMBED=$(mktemp)
+cat "${ROOT}/scripts/lib/init-detect.sh" "${ROOT}/scripts/lib/init-service.sh" >"$EMBED"
+splice_region "$UNINSTALL_SH" '# ASSEMBLE:SERVICE_BEGIN' '# ASSEMBLE:SERVICE_END' "$EMBED" "$OUT"
+cat "$OUT" >"$UNINSTALL_SH"
+rm -f "$EMBED"
 
 EMBED=$(mktemp)
 "$GEN_EMBEDDED" >"$EMBED"

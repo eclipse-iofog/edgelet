@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs each time the server has ended. runit does not stop pods, so at a host
+# shutdown they get their grace period here. /etc/runit/3 is then running.
+for file in /proc/[0-9]*/cmdline; do
+	if tr '\0' ' ' 2>/dev/null <"$file" | grep -q '^\([^ ]*sh \)\{0,1\}/etc/runit/3\( \|$\)'; then
+		exec /usr/local/bin/edgelet-kube stop-pods >>/var/log/edgelet-kube.log 2>&1
+	fi
+done
+# After a failure, runsv would start the server again without a delay.
+[ "${1:-1}" = 0 ] || exec sleep 5

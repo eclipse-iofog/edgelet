@@ -135,6 +135,26 @@ func TestImagePullResolverOptions_PrivateCredentials(t *testing.T) {
 	}
 }
 
+// containerd contacts Docker Hub as registry-1.docker.io.
+func TestImagePullCredentials_DockerHub(t *testing.T) {
+	for _, url := range []string{"docker.io", "https://index.docker.io/v1/"} {
+		creds := imagePullCredentials(models.NewRegistry(1, url, false, "user", "secret", ""))
+		if user, _, err := creds("registry-1.docker.io"); err != nil || user != "user" {
+			t.Fatalf("%s: got user %q, %v", url, user, err)
+		}
+		if user, _, _ := creds("other.example"); user != "" {
+			t.Fatalf("%s: credentials sent to another host", url)
+		}
+	}
+}
+
+func TestImagePullCredentials_NoRegistryURL(t *testing.T) {
+	creds := imagePullCredentials(models.NewRegistry(1, "", false, "user", "pass", ""))
+	if user, _, err := creds("other.example"); err != nil || user != "" {
+		t.Fatalf("got user %q, %v, want no login without a registry", user, err)
+	}
+}
+
 func TestImagePullResolverOptions_NilRegistry(t *testing.T) {
 	_, ok, err := imagePullResolverOptions(nil)
 	if err != nil {

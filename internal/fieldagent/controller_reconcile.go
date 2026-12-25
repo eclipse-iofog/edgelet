@@ -64,7 +64,9 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 			fa.controllerRegister.isSucceeded(cpUUID) &&
 			!fa.controllerRegister.isInitialRebuildSkipped(cpUUID) {
 			fa.controllerRegister.markInitialRebuildSkipped(cpUUID)
-			fa.persistControllerInitialRebuildSkipped(cpUUID)
+			if fa.persistControllerInitialRebuildSkipped(cpUUID) {
+				clearStoredControllerRebuild(cpUUID)
+			}
 			logging.LogDebug(moduleName, fmt.Sprintf(
 				"skipping initial controller rebuild after register uuid=%s",
 				cpUUID,
@@ -85,6 +87,11 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 		}
 		registry := resolveControllerReconcileRegistry(controllerMS.RegistryID, doc)
 		registryURL, fromCache := imageref.MatchParamsOptional(registry.URL)
+		// cp.Image is the local name that the container was created from. It can be a
+		// cached image from another registry, so the image of the manifest is compared.
+		if manifestImage := strings.TrimSpace(doc.ManifestControllerImage()); manifestImage != "" {
+			cpImage = manifestImage
+		}
 		imageChanged := !imageref.Match(potImage, cpImage, registryURL, fromCache)
 		registryChanged := controllerRegistryDrift(controllerMS.RegistryID, doc)
 		if imageChanged || registryChanged {
@@ -116,6 +123,9 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 		logging.LogWarn(moduleName, fmt.Sprintf("controller reconcile persist failed uuid=%s err=%v", cpUUID, err))
 		return
 	}
+	if pullOnRecreate {
+		clearStoredControllerRebuild(cpUUID)
+	}
 	if pullOnRecreate && fa.processManager != nil {
 		fa.processManager.SetControlPlanePullOnRecreate(true)
 	}
@@ -123,6 +133,14 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 		fa.processManager.MarkReconcile(cpUUID)
 	}
 	logging.LogInfo(moduleName, fmt.Sprintf("merged controller microservice spec uuid=%s generation=%d", cpUUID, cp.Generation))
+}
+
+// clearStoredControllerRebuild clears the stored rebuild request once the control plane
+// deployment has it, so that the next start of Edgelet does not repeat it.
+func clearStoredControllerRebuild(cpUUID string) {
+	if err := store.GetInstance().ClearControllerMicroserviceRebuild(cpUUID); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("clear controller rebuild request uuid=%s err=%v", cpUUID, err))
+	}
 }
 
 func resolveControllerReconcileRegistry(potRegistryID int, doc *models.ControlPlaneManifest) *models.Registry {

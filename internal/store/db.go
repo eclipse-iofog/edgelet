@@ -43,7 +43,9 @@ func (d *DB) Open(dir string) error {
 	}
 
 	d.path = filepath.Join(dir, dbFileName)
-	db, err := sql.Open("sqlite", d.path+"?_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=ON")
+	// synchronous=FULL: with WAL and NORMAL the last commits are lost when the
+	// power fails, and with them the private key of a node just provisioned.
+	db, err := sql.Open("sqlite", d.path+"?_journal_mode=WAL&_synchronous=FULL&_foreign_keys=ON")
 	if err != nil {
 		d.mu.Unlock()
 		return fmt.Errorf("failed to open sqlite db: %w", err)

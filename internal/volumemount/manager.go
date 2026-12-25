@@ -1,15 +1,14 @@
 package volumemount
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +18,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/store"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 )
 
@@ -30,14 +30,14 @@ const (
 	microservicesDir    = "microservices"
 	persistentDataDir   = "data"
 	persistentSharedDir = "shared"
-	maxVersionHistory   = 1 // Keep only current version for simplicity
 	dataSymlink         = "..data"
 
 	// Permission modes: internal storage uses 750 (owner+group only); bind-mount
-	// targets use 755 dirs and 644 files so non-root container processes can access.
+	// targets use 755 for dirs and files, so non-root container processes can read
+	// them and run a mounted script, and only the owner can change them.
 	internalDirMode   = 0750 // #nosec G301 -- internal volume storage (secrets/configMaps)
 	bindMountDirMode  = 0755 // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
-	bindMountFileMode = 0644 // #nosec G306 -- bind-mount files readable by non-root containers
+	bindMountFileMode = 0755 // #nosec G306 -- bind-mount files readable and executable by non-root containers
 )
 
 // persistentVolumeDirSkip is the set of on-disk trees that survive volume-mount
@@ -69,6 +69,9 @@ type VolumeMountManager struct {
 	baseDirectory string
 	mountIndex    map[string]any
 	indexLock     sync.RWMutex
+	// filesLock serializes creating, updating and copying volume mounts. It can be
+	// taken while indexLock is held, never the other way round.
+	filesLock     sync.Mutex
 	typeCache     map[string]VolumeMountType
 	typeCacheLock sync.RWMutex
 }
@@ -145,15 +148,17 @@ func (vmm *VolumeMountManager) loadFromStore() {
 		}
 		vmm.mountIndex[rec.UUID] = entry
 
-		// Rehydrate main directory structure from SQLite if it does not exist
+		// Restore files that are missing or differ from SQLite, and set current modes
 		vmm.rehydrateMainStructureFromRecord(&rec)
+		vmm.refreshMicroserviceCopies(&rec)
 	}
 
 	logging.LogDebug(moduleName, fmt.Sprintf("Loaded %d volume mounts from SQLite", len(vmm.mountIndex)))
 }
 
 // rehydrateMainStructureFromRecord creates the main directory structure on disk from a SQLite record
-// when it does not exist (e.g. after agent restart with controller unreachable).
+// when it does not exist (e.g. after agent restart with controller unreachable), and
+// rewrites files whose content differs from the record (e.g. after a power loss).
 func (vmm *VolumeMountManager) rehydrateMainStructureFromRecord(rec *store.VolumeMountRecord) {
 	if len(rec.Data) == 0 {
 		return
@@ -168,16 +173,239 @@ func (vmm *VolumeMountManager) rehydrateMainStructureFromRecord(rec *store.Volum
 	mountPath := filepath.Join(vmm.baseDirectory, typeDir, rec.Name)
 	sourceDataLink := filepath.Join(mountPath, dataSymlink)
 
-	if _, err := os.Lstat(sourceDataLink); err == nil {
-		// Main structure already exists
+	if _, err := filepath.EvalSymlinks(sourceDataLink); err == nil {
+		repaired, repairErr := repairMountDir(mountPath, rec.Data, dirMode(vmType), fileMode(vmType), contentDiffers)
+		if repairErr != nil {
+			logging.LogWarn(moduleName, fmt.Sprintf("Repair failed for volume mount %s: %v", rec.Name, repairErr))
+		} else if repaired > 0 {
+			logging.LogWarn(moduleName, fmt.Sprintf("Restored %d damaged files of volume mount %s", repaired, rec.Name))
+		}
 		return
 	}
 
-	if _, err := vmm.createMainStructureFromData(mountPath, rec.Data, vmType, false); err != nil {
+	if _, err := vmm.createMainStructureFromData(mountPath, rec.Data, vmType, nil); err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("Rehydration failed for volume mount %s: %v", rec.Name, err))
 		return
 	}
 	logging.LogDebug(moduleName, fmt.Sprintf("Rehydrated main structure for volume mount: %s", rec.Name))
+}
+
+// refreshMicroserviceCopies brings the per-microservice copies of a volume mount to the
+// current version, and restores damaged files in copies that have it already. A copy can
+// be older when a change did not reach it before Edgelet stopped. A file with other
+// content is left alone in a current copy: a container with a writable mount can have
+// changed it.
+func (vmm *VolumeMountManager) refreshMicroserviceCopies(rec *store.VolumeMountRecord) {
+	vmType := VolumeMountTypeSecret
+	if rec.Kind == "CONFIGMAP" {
+		vmType = VolumeMountTypeConfigMap
+	}
+	src, err := vmm.currentSource(rec.Name, vmType)
+	if err != nil {
+		return // the main directory could not be restored, so there is nothing to copy
+	}
+	for microserviceUUID, mountPath := range vmm.microserviceCopies(rec.Name, vmType) {
+		if current, err := os.Readlink(filepath.Join(mountPath, dataSymlink)); err != nil || current != filepath.Base(src) {
+			if err := vmm.syncMountDir(mountPath, src, nil); err != nil {
+				logging.LogWarn(moduleName, fmt.Sprintf("Error updating volume mount %s for microservice %s: %v", rec.Name, microserviceUUID, err))
+			}
+			continue
+		}
+		repaired, err := repairMountDir(mountPath, rec.Data, bindMountDirMode, bindMountFileMode, contentLost)
+		if err != nil {
+			logging.LogWarn(moduleName, fmt.Sprintf("Repair failed for volume mount %s of microservice %s: %v", rec.Name, microserviceUUID, err))
+		} else if repaired > 0 {
+			logging.LogWarn(moduleName, fmt.Sprintf("Restored %d damaged files of volume mount %s for microservice %s", repaired, rec.Name, microserviceUUID))
+		}
+	}
+}
+
+// currentSource returns the versioned directory that ..data of a volume mount points at.
+func (vmm *VolumeMountManager) currentSource(volumeName string, vmType VolumeMountType) (string, error) {
+	return filepath.EvalSymlinks(filepath.Join(vmm.baseDirectory, getTypeDirectory(vmType), volumeName, dataSymlink))
+}
+
+// microserviceCopies returns the directories that hold a copy of a volume mount, by
+// microservice UUID. It looks on disk, because the list in the index does not know the
+// microservices that started before the last start of Edgelet.
+func (vmm *VolumeMountManager) microserviceCopies(volumeName string, vmType VolumeMountType) map[string]string {
+	if volumeName == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(vmm.baseDirectory, microservicesDir))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			logging.LogWarn(moduleName, fmt.Sprintf("Error reading microservice volume directories: %v", err))
+		}
+		return nil
+	}
+	copies := make(map[string]string)
+	for _, entry := range entries {
+		mountPath := vmm.getMountPath(entry.Name(), volumeName, vmType)
+		if info, err := os.Stat(mountPath); err == nil && info.IsDir() {
+			copies[entry.Name()] = mountPath
+		}
+	}
+	return copies
+}
+
+func contentDiffers(have []byte, want string) bool { return string(have) != want }
+
+// contentLost reports whether have is want with parts that never reached the disk:
+// a power loss leaves those parts cut off at the end or filled with zero bytes.
+func contentLost(have []byte, want string) bool {
+	if string(have) == want || len(have) > len(want) {
+		return false
+	}
+	for i, b := range have {
+		if b != 0 && b != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// repairMountDir compares the files that ..data points at with data (key->base64) and
+// rewrites those that are missing or damaged. Files are written in place, so paths
+// and inodes that a container has mounted stay valid. It returns the number of
+// files written or linked again.
+//
+// Files that an earlier version wrote also get the current modes. A stricter mode is
+// kept, because a container with a writable mount can have set it.
+// All access is scoped to mountPath with an os.Root.
+func repairMountDir(mountPath string, data map[string]any, dirPerm, filePerm os.FileMode, damaged func(have []byte, want string) bool) (int, error) {
+	root, err := os.OpenRoot(mountPath)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = root.Close() }()
+
+	version, err := currentVersion(root)
+	if os.IsNotExist(err) {
+		// Without the link, the next container start copies the files again.
+		return 0, root.Remove(dataSymlink)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := restrictMode(root, version, dirPerm); err != nil {
+		return 0, err
+	}
+
+	repaired := 0
+	var errs []error
+	for key, value := range data {
+		encoded, ok := value.(string)
+		if !ok {
+			continue
+		}
+		key, ok = localKey(key)
+		if !ok {
+			continue
+		}
+		want, err := decodeBase64(encoded)
+		if err != nil {
+			continue // logged when the volume mount was created
+		}
+		done, err := repairMountFile(root, version, key, want, dirPerm, filePerm, damaged)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("repair %s: %w", key, err))
+		}
+		if done {
+			repaired++
+		}
+	}
+	return repaired, errors.Join(errs...)
+}
+
+// localKey returns key as a relative path, and false if it leaves the volume mount or
+// starts with "..", which is reserved for ..data and the versioned directories.
+func localKey(key string) (string, bool) {
+	key = strings.TrimLeft(key, "/")
+	name := filepath.Clean(key)
+	return name, filepath.IsLocal(key) && name != "." && !strings.HasPrefix(name, "..")
+}
+
+// currentVersion returns the name of the versioned directory that ..data points at.
+// The error matches os.IsNotExist if that directory is gone.
+func currentVersion(root *os.Root) (string, error) {
+	version, err := root.Readlink(dataSymlink)
+	if err != nil {
+		return "", err
+	}
+	if version != filepath.Base(version) || !strings.HasPrefix(version, "..") || len(version) < 3 {
+		return "", fmt.Errorf("unexpected %s target %q", dataSymlink, version)
+	}
+	info, err := root.Lstat(version)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", version)
+	}
+	return version, nil
+}
+
+// restrictMode limits the mode of a file or directory that others can write to.
+func restrictMode(root *os.Root, name string, perm os.FileMode) error {
+	const othersWrite = 0o002
+	info, err := root.Lstat(name)
+	if err != nil || runtime.GOOS == "windows" || info.Mode().Perm()&othersWrite == 0 {
+		return err
+	}
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return nil
+	}
+	return root.Chmod(name, info.Mode().Perm()&perm)
+}
+
+func repairMountFile(root *os.Root, version, key, want string, dirPerm, filePerm os.FileMode, damaged func(have []byte, want string) bool) (bool, error) {
+	name := filepath.Join(version, key)
+	write := false
+	switch info, err := root.Lstat(name); {
+	case os.IsNotExist(err):
+		write = true
+	case err != nil:
+		return false, err
+	case !info.Mode().IsRegular():
+		return false, nil // not written by Edgelet
+	default:
+		have, err := fsutil.ReadRegularFileIn(root, name, int64(len(want))+1) // one more byte shows a longer file
+		if err != nil {
+			return false, err
+		}
+		write = damaged(have, want)
+		for dir := filepath.Dir(name); dir != version; dir = filepath.Dir(dir) {
+			if err := restrictMode(root, dir, dirPerm); err != nil {
+				return false, err
+			}
+		}
+		if err := restrictMode(root, name, filePerm); err != nil {
+			return false, err
+		}
+		if write && runtime.GOOS == "windows" {
+			_ = root.Chmod(name, 0600) // Edgelet makes files read-only there
+		}
+	}
+	if write {
+		if err := root.MkdirAll(filepath.Dir(name), dirPerm); err != nil {
+			return false, err
+		}
+		if err := fsutil.WriteFileIn(root, name, []byte(want), filePerm); err != nil {
+			return false, err
+		}
+	}
+
+	if _, err := root.Lstat(key); !os.IsNotExist(err) {
+		return write, err
+	}
+	if err := root.MkdirAll(filepath.Dir(key), bindMountDirMode); err != nil { // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
+		return write, err
+	}
+	if err := root.Symlink(buildRelativeDataTarget(filepath.ToSlash(key)), key); err != nil {
+		return write, err
+	}
+	return true, fsutil.SyncDirIn(root, filepath.Dir(key))
 }
 
 // persistToStore persists the entire in-memory mount index to SQLite atomically.
@@ -502,14 +730,6 @@ func setFilePermissions(path string, vmType VolumeMountType) error {
 	return os.Chmod(path, fileMode(vmType)) // #nosec G302 -- configmap files are intentionally world-readable; secrets get 0600
 }
 
-// setSymlinkPermissions sets symlink permissions to 777 (traversal permissions)
-func setSymlinkPermissions(symlinkPath string) error {
-	if runtime.GOOS == "windows" {
-		return nil // Windows doesn't support symlink permissions the same way
-	}
-	return os.Chmod(symlinkPath, 0777) // #nosec G302 -- symlinks need 777 for traversal; actual data permissions are set on target files
-}
-
 // buildRelativeDataTarget computes the relative symlink target for a nested key path.
 // For a key "dir/file", the symlink at mountPath/dir/file must point to ../..data/dir/file.
 // For a flat key "mykey", the symlink at mountPath/mykey points to ..data/mykey.
@@ -519,151 +739,184 @@ func buildRelativeDataTarget(keyLink string) string {
 	return prefix + dataSymlink + "/" + keyLink
 }
 
-// copyVersionedDirRecursively recursively copies from internal storage to a bind-mount target.
-// dirs: 0755 (world-traversable for non-root containers); files: 0644 (caller passes bindMountFileMode).
-func copyVersionedDirRecursively(src, dst string, fileMode os.FileMode) error {
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+// copyVersionedDir copies the versioned directory src into mountPath and returns once
+// the copy is on disk, so that ..data never points at files without content after a
+// power loss. A copy that is already there is left over from an interrupted run and is
+// replaced.
+// dirs: 0755 (world-traversable for non-root containers); files: bindMountFileMode.
+// All access is scoped to mountPath with an os.Root.
+func copyVersionedDir(src, mountPath string) error {
+	root, err := os.OpenRoot(mountPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	version := filepath.Base(src)
+	if err := root.RemoveAll(version); err != nil {
+		return err
+	}
+	var dirs []string
+	err = filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-
 		relPath, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
 		}
-
-		targetPath := filepath.Join(dst, relPath)
-
-		if info.IsDir() {
-			return os.MkdirAll(targetPath, bindMountDirMode) // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
+		target := filepath.Join(version, relPath)
+		if entry.IsDir() {
+			dirs = append(dirs, target)
+			if err := root.Mkdir(target, bindMountDirMode); err != nil { // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
+				return err
+			}
+			return root.Chmod(target, bindMountDirMode) // #nosec G302 -- independent of the umask
 		}
-
-		data, err := os.ReadFile(path) // #nosec G304,G122 -- path is from filepath.Walk over a known system directory
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- path is from walking a directory that only Edgelet writes
 		if err != nil {
 			return err
 		}
-
-		if err := os.MkdirAll(filepath.Dir(targetPath), bindMountDirMode); err != nil { // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
-			return err
-		}
-
-		if err := os.WriteFile(targetPath, data, fileMode); err != nil { // #nosec G306,G703 -- bind-mount files 0644; targetPath under controlled dst from Walk
-			return err
-		}
-
-		return os.Chmod(targetPath, fileMode) // #nosec G302 -- bind-mount files 0644
+		return fsutil.CreateFileIn(root, target, data, bindMountFileMode)
 	})
-}
-
-// createKeySymlinksRecursively walks versionedDir and for each file creates a
-// corresponding symlink at mountPath/<relPath> → buildRelativeDataTarget(relPath).
-func createKeySymlinksRecursively(mountPath, versionedDir string) error {
-	return filepath.Walk(versionedDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-
-		relPath, err := filepath.Rel(versionedDir, path)
-		if err != nil {
-			return err
-		}
-
-		// Use forward slashes for the key path (symlink target computation)
-		relPathFwd := filepath.ToSlash(relPath)
-		linkTarget := buildRelativeDataTarget(relPathFwd)
-
-		symlinkPath := filepath.Join(mountPath, relPath)
-		// Bind-mount dirs need 0755 for non-root container traversal
-		symlinkDirErr := os.MkdirAll(filepath.Dir(symlinkPath), bindMountDirMode) // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
-		if symlinkDirErr != nil {
-			return symlinkDirErr
-		}
-
-		// Remove any existing symlink/file at this path
-		_ = os.Remove(symlinkPath)
-
-		if err := os.Symlink(linkTarget, symlinkPath); err != nil { // #nosec G122 -- paths under controlled versionedDir/mountPath
-			return err
-		}
-
-		return setSymlinkPermissions(symlinkPath)
-	})
-}
-
-// removeObsoleteSymlinksRecursively walks mountPath and removes symlinks whose
-// target files no longer exist in targetVersionedDir. Removes empty directories bottom-up.
-func removeObsoleteSymlinksRecursively(mountPath, targetVersionedDir string) error {
-	var dirsToCheck []string
-
-	err := filepath.Walk(mountPath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil //nolint:nilerr // continue walking past individual entry errors
-		}
-		if path == mountPath {
-			return nil
-		}
-
-		if info.IsDir() {
-			dirsToCheck = append(dirsToCheck, path)
-			return nil
-		}
-
-		// Skip the ..data symlink and versioned dirs
-		name := filepath.Base(path)
-		if strings.HasPrefix(name, "..") {
-			return nil
-		}
-
-		linfo, lerr := os.Lstat(path)
-		if lerr != nil {
-			return nil //nolint:nilerr // continue walking past individual entry errors
-		}
-		if linfo.Mode()&os.ModeSymlink == 0 {
-			return nil
-		}
-
-		// Compute the corresponding file in the versioned dir
-		relPath, rerr := filepath.Rel(mountPath, path)
-		if rerr != nil {
-			return nil //nolint:nilerr // continue walking past individual entry errors
-		}
-
-		targetFile := filepath.Join(targetVersionedDir, relPath)
-		if _, serr := os.Stat(targetFile); os.IsNotExist(serr) { // #nosec G122 -- paths under controlled mountPath/versionedDir
-			_ = os.Remove(path)
-		}
-
-		return nil
-	})
-
 	if err != nil {
 		return err
 	}
-
-	// Remove empty directories bottom-up (longest path first)
-	slices.SortFunc(dirsToCheck, func(a, b string) int {
-		return cmp.Compare(b, a)
-	})
-	for _, dir := range dirsToCheck {
-		if dir == mountPath {
-			continue
-		}
-		entries, rerr := os.ReadDir(dir)
-		if rerr == nil && len(entries) == 0 {
-			_ = os.Remove(dir)
+	for _, dir := range dirs {
+		if err := fsutil.SyncDirIn(root, dir); err != nil {
+			return err
 		}
 	}
-
 	return nil
+}
+
+// errNotPublished means that ..data still points at the earlier version.
+var errNotPublished = errors.New("update data symlink")
+
+// publishVersion points ..data at the version of the directory src, removes the links of
+// removedKeys and links every file in src. A key that cannot be linked does not stop the
+// others. All access is scoped to mountPath with an os.Root.
+func publishVersion(mountPath, src string, removedKeys []string) error {
+	var keys []string
+	current := map[string]bool{}
+	err := filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		key, err := filepath.Rel(src, path)
+		keys = append(keys, key)
+		current[key] = true
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNotPublished, err)
+	}
+	root, err := os.OpenRoot(mountPath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNotPublished, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	// A copy that missed changes has links of keys that removedKeys does not name.
+	if old, err := currentVersion(root); err == nil && old != filepath.Base(src) {
+		removedKeys = append(versionKeys(root, old), removedKeys...)
+	}
+	if err := swingDataLink(root, filepath.Base(src)); err != nil {
+		return fmt.Errorf("%w: %w", errNotPublished, err)
+	}
+	// Removed keys go first: a key can become the directory of another one.
+	for _, key := range removedKeys {
+		if key, ok := localKey(key); ok && !current[key] {
+			removeKeySymlink(root, key)
+		}
+	}
+	var errs []error
+	for _, key := range keys {
+		if err := linkKey(root, key); err != nil {
+			errs = append(errs, fmt.Errorf("link %s: %w", key, err))
+		}
+	}
+	return errors.Join(append(errs, fsutil.SyncDirIn(root, "."))...)
+}
+
+// swingDataLink points ..data at version. The rename replaces the old link at once.
+func swingDataLink(root *os.Root, version string) error {
+	tmp := dataSymlink + ".tmp"
+	if err := root.RemoveAll(tmp); err != nil {
+		return err
+	}
+	if err := root.Symlink(version, tmp); err != nil {
+		return err
+	}
+	return root.Rename(tmp, dataSymlink)
+}
+
+// linkKey creates the symlink key → buildRelativeDataTarget(key).
+func linkKey(root *os.Root, key string) error {
+	// A parent can still be the link of an earlier key.
+	for dir := filepath.Dir(key); dir != "."; dir = filepath.Dir(dir) {
+		if info, err := root.Lstat(dir); err == nil && !info.IsDir() {
+			if err := root.Remove(dir); err != nil {
+				return err
+			}
+		}
+	}
+	// Bind-mount dirs need 0755 for non-root container traversal
+	if err := root.MkdirAll(filepath.Dir(key), bindMountDirMode); err != nil { // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
+		return err
+	}
+	// Remove any existing symlink/file at this path
+	_ = root.Remove(key)
+	return root.Symlink(buildRelativeDataTarget(filepath.ToSlash(key)), key)
+}
+
+// Limits for versionKeys. A container with a writable mount can add files to its copy.
+const (
+	maxVersionEntries = 10000
+	maxVersionDepth   = 32
+)
+
+// versionKeys returns the keys of the files in the versioned directory version.
+func versionKeys(root *os.Root, version string) []string {
+	var keys []string
+	left := maxVersionEntries
+	dirs := []string{"."}
+	for len(dirs) > 0 && left > 0 {
+		dir := dirs[0]
+		dirs = dirs[1:]
+		entries, err := fsutil.ReadDirIn(root, filepath.Join(version, dir), left)
+		if err != nil {
+			continue
+		}
+		left -= len(entries)
+		for _, entry := range entries {
+			key := filepath.Join(dir, entry.Name())
+			if !entry.IsDir() {
+				keys = append(keys, key)
+			} else if strings.Count(key, string(filepath.Separator)) < maxVersionDepth {
+				dirs = append(dirs, key)
+			}
+		}
+	}
+	return keys
+}
+
+// removeKeySymlink removes the symlink of a key and the directories that are empty then.
+func removeKeySymlink(root *os.Root, key string) {
+	info, err := root.Lstat(key)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return
+	}
+	for name := key; name != "."; name = filepath.Dir(name) {
+		if err := root.Remove(name); err != nil {
+			return
+		}
+	}
 }
 
 // createMainStructureFromData creates the main directory structure (versioned dir, files, ..data symlink, key symlinks)
 // from the given data map (key->base64). Used by createVolumeMount, updateVolumeMount, and rehydration.
-// If atomicSymlink is true, creates the ..data symlink atomically (write to .tmp then rename).
-func (vmm *VolumeMountManager) createMainStructureFromData(mountPath string, dataObj map[string]any, vmType VolumeMountType, atomicSymlink bool) (versionDirName string, err error) {
+func (vmm *VolumeMountManager) createMainStructureFromData(mountPath string, dataObj map[string]any, vmType VolumeMountType, removedKeys []string) (versionDirName string, err error) {
 	if err := os.MkdirAll(mountPath, dirMode(vmType)); err != nil {
 		return "", fmt.Errorf("create mount directory: %w", err)
 	}
@@ -686,7 +939,12 @@ func (vmm *VolumeMountManager) createMainStructureFromData(mountPath string, dat
 			continue
 		}
 
-		filePath := filepath.Join(versionDir, key)
+		name, ok := localKey(key)
+		if !ok {
+			logging.LogWarn(moduleName, fmt.Sprintf("Skipping key %q: not a valid path", key))
+			continue
+		}
+		filePath := filepath.Join(versionDir, name)
 		if err := os.MkdirAll(filepath.Dir(filePath), dirMode(vmType)); err != nil {
 			return "", fmt.Errorf("create parent for %s: %w", key, err)
 		}
@@ -700,35 +958,35 @@ func (vmm *VolumeMountManager) createMainStructureFromData(mountPath string, dat
 		}
 	}
 
-	dataLink := filepath.Join(mountPath, dataSymlink)
-	symlinkTarget := dataLink
-	if atomicSymlink {
-		symlinkTarget = filepath.Join(mountPath, dataSymlink+".tmp")
-		if err := os.Remove(symlinkTarget); err != nil && !os.IsNotExist(err) {
-			return "", fmt.Errorf("remove temp data symlink: %w", err)
-		}
-	} else {
-		if err := os.Remove(dataLink); err != nil && !os.IsNotExist(err) {
-			return "", fmt.Errorf("remove existing data symlink: %w", err)
-		}
-	}
-	if err := os.Symlink(versionDirName, symlinkTarget); err != nil {
-		return "", fmt.Errorf("create data symlink: %w", err)
-	}
-	if err := setSymlinkPermissions(symlinkTarget); err != nil {
-		logging.LogWarn(moduleName, fmt.Sprintf("Error setting data symlink permissions: %v", err))
-	}
-	if atomicSymlink {
-		if err := os.Rename(symlinkTarget, dataLink); err != nil {
-			return "", fmt.Errorf("atomic rename data symlink: %w", err)
-		}
+	if err := fsutil.SyncTree(versionDir); err != nil {
+		return "", fmt.Errorf("sync versioned directory: %w", err)
 	}
 
-	if err := createKeySymlinksRecursively(mountPath, versionDir); err != nil {
-		return "", fmt.Errorf("create key symlinks: %w", err)
+	if err := publishVersion(mountPath, versionDir, removedKeys); err != nil {
+		return "", err
+	}
+	if err := fsutil.SyncDir(filepath.Dir(mountPath)); err != nil {
+		return "", err
 	}
 
 	return versionDirName, nil
+}
+
+// replaceMainStructure writes a new version of a volume mount and deletes earlier ones.
+func (vmm *VolumeMountManager) replaceMainStructure(mountPath string, dataObj map[string]any, vmType VolumeMountType, removedKeys []string) error {
+	vmm.filesLock.Lock()
+	defer vmm.filesLock.Unlock()
+	if _, err := vmm.createMainStructureFromData(mountPath, dataObj, vmType, removedKeys); err != nil {
+		return err
+	}
+	vmm.cleanupOldVersions(mountPath)
+	return nil
+}
+
+func (vmm *VolumeMountManager) removeMainStructure(mountPath string) error {
+	vmm.filesLock.Lock()
+	defer vmm.filesLock.Unlock()
+	return os.RemoveAll(mountPath)
 }
 
 // createVolumeMount creates a new volume mount
@@ -756,7 +1014,7 @@ func (vmm *VolumeMountManager) createVolumeMount(vmMap map[string]any) {
 
 	typeDir := getTypeDirectory(vmType)
 	mountPath := filepath.Join(vmm.baseDirectory, typeDir, name)
-	if _, err := vmm.createMainStructureFromData(mountPath, dataObj, vmType, false); err != nil {
+	if err := vmm.replaceMainStructure(mountPath, dataObj, vmType, nil); err != nil {
 		logging.LogError(moduleName, fmt.Sprintf("Error creating main structure: %v", err), err)
 		return
 	}
@@ -777,6 +1035,10 @@ func (vmm *VolumeMountManager) createVolumeMount(vmMap map[string]any) {
 
 	vmm.mountIndex[uuid] = mountData
 	vmm.persistToStore()
+
+	// Microservices can have a copy already, when the volume mount was removed and added
+	// again, or when they started before it arrived.
+	vmm.syncMicroserviceSymlinksUnsafe(name, vmType, nil)
 
 	logging.LogDebug(moduleName, fmt.Sprintf("Volume mount created successfully: %s", uuid))
 }
@@ -834,29 +1096,19 @@ func (vmm *VolumeMountManager) updateVolumeMount(vmMap map[string]any) {
 	}
 
 	// Find deleted keys
-	deletedKeys := make(map[string]bool)
+	var removedKeys []string
 	for key := range oldKeys {
 		if !newKeys[key] {
-			deletedKeys[key] = true
+			removedKeys = append(removedKeys, key)
 		}
 	}
 
 	typeDir := getTypeDirectory(vmType)
 	mountPath := filepath.Join(vmm.baseDirectory, typeDir, name)
-	versionDirName, err := vmm.createMainStructureFromData(mountPath, dataObj, vmType, true)
-	if err != nil {
+	if err := vmm.replaceMainStructure(mountPath, dataObj, vmType, removedKeys); err != nil {
 		logging.LogError(moduleName, fmt.Sprintf("Error creating main structure: %v", err), err)
 		return
 	}
-	versionDir := filepath.Join(mountPath, versionDirName)
-
-	// Remove obsolete symlinks for keys no longer present
-	if err := removeObsoleteSymlinksRecursively(mountPath, versionDir); err != nil {
-		logging.LogWarn(moduleName, fmt.Sprintf("Error removing obsolete symlinks: %v", err))
-	}
-
-	// Clean up old version directories
-	vmm.cleanupOldVersions(mountPath)
 
 	// Get existing microservices list
 	microservicesArray := []any{}
@@ -885,7 +1137,7 @@ func (vmm *VolumeMountManager) updateVolumeMount(vmMap map[string]any) {
 
 	// Sync symlinks in per-microservice directories to reflect the update.
 	// ProcessVolumeMountChanges already holds indexLock; use Unsafe to avoid re-entrant deadlock.
-	vmm.syncMicroserviceSymlinksUnsafe(name, vmType)
+	vmm.syncMicroserviceSymlinksUnsafe(name, vmType, removedKeys)
 
 	logging.LogDebug(moduleName, fmt.Sprintf("Volume mount updated successfully: %s", uuid))
 }
@@ -917,7 +1169,7 @@ func (vmm *VolumeMountManager) deleteVolumeMount(uuid string) {
 
 	mountPath := filepath.Join(vmm.baseDirectory, typeDir, name)
 	if _, err := os.Stat(mountPath); err == nil {
-		if err := os.RemoveAll(mountPath); err != nil {
+		if err := vmm.removeMainStructure(mountPath); err != nil {
 			logging.LogError(moduleName, fmt.Sprintf("Error deleting mount directory: %s", mountPath), err)
 		}
 	}
@@ -934,49 +1186,24 @@ func (vmm *VolumeMountManager) deleteVolumeMount(uuid string) {
 	logging.LogDebug(moduleName, fmt.Sprintf("Volume mount deleted successfully: %s", uuid))
 }
 
-// cleanupOldVersions cleans up old version directories, keeping only the last MAX_VERSION_HISTORY versions
+// cleanupOldVersions deletes every versioned directory except the one ..data points at.
 func (vmm *VolumeMountManager) cleanupOldVersions(mountPath string) {
+	current, err := os.Readlink(filepath.Join(mountPath, dataSymlink))
+	if err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Error reading data symlink: %s: %v", mountPath, err))
+		return
+	}
 	entries, err := os.ReadDir(mountPath)
 	if err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("Error reading mount path: %s: %v", mountPath, err))
 		return
 	}
-
-	var versionDirs []os.DirEntry
 	for _, entry := range entries {
 		name := entry.Name()
-		// Check if it's a versioned directory (starts with .. and matches pattern)
-		if strings.HasPrefix(name, "..") && len(name) > 2 {
-			// Simple pattern check: .. followed by timestamp pattern
-			if entry.IsDir() {
-				versionDirs = append(versionDirs, entry)
-			}
+		if !entry.IsDir() || !strings.HasPrefix(name, "..") || name == current {
+			continue
 		}
-	}
-
-	if len(versionDirs) <= maxVersionHistory {
-		return
-	}
-	// Sort by modification time (oldest first)
-	slices.SortStableFunc(versionDirs, func(a, b os.DirEntry) int {
-		infoA, errA := a.Info()
-		infoB, errB := b.Info()
-		if errA != nil || errB != nil {
-			return 0
-		}
-		if infoA.ModTime().Before(infoB.ModTime()) {
-			return -1
-		}
-		if infoA.ModTime().After(infoB.ModTime()) {
-			return 1
-		}
-		return 0
-	})
-
-	// Delete old versions, keeping last MAX_VERSION_HISTORY
-	toDelete := len(versionDirs) - maxVersionHistory
-	for i := 0; i < toDelete && i < len(versionDirs); i++ {
-		versionPath := filepath.Join(mountPath, versionDirs[i].Name())
+		versionPath := filepath.Join(mountPath, name)
 		if err := os.RemoveAll(versionPath); err != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("Error deleting old version: %s: %v", versionPath, err))
 		}
@@ -1000,6 +1227,19 @@ func (vmm *VolumeMountManager) getMountPath(microserviceUUID, volumeName string,
 // PrepareMicroserviceVolumeMount prepares per-microservice volume mount directory with symlinks
 func (vmm *VolumeMountManager) PrepareMicroserviceVolumeMount(microserviceUUID, volumeName string, vmType VolumeMountType) string {
 	mountPath := vmm.getMountPath(microserviceUUID, volumeName, vmType)
+	// Track microservice usage in index first, so that an update that arrives during the
+	// copy is applied to this microservice too. Do it again afterwards, because the volume
+	// itself can arrive during the copy.
+	vmm.trackMicroserviceUsage(volumeName, microserviceUUID, true)
+	vmm.prepareMountDir(mountPath, volumeName, vmType)
+	vmm.trackMicroserviceUsage(volumeName, microserviceUUID, true)
+	return mountPath
+}
+
+// prepareMountDir copies the current version of a volume mount to mountPath.
+func (vmm *VolumeMountManager) prepareMountDir(mountPath, volumeName string, vmType VolumeMountType) {
+	vmm.filesLock.Lock()
+	defer vmm.filesLock.Unlock()
 
 	// Slow path: create directory and copy files
 	// Log error but don't fail container creation
@@ -1013,7 +1253,7 @@ func (vmm *VolumeMountManager) PrepareMicroserviceVolumeMount(microserviceUUID, 
 	// Bind-mount targets use 0755 so non-root container processes can traverse
 	if err := os.MkdirAll(mountPath, bindMountDirMode); err != nil { // #nosec G301 -- bind-mount targets must be world-traversable for non-root uid
 		logging.LogWarn(moduleName, fmt.Sprintf("Error creating microservice mount directory: %v", err))
-		return mountPath // Return path anyway
+		return // The path is used anyway
 	}
 
 	// Calculate source path
@@ -1027,7 +1267,7 @@ func (vmm *VolumeMountManager) PrepareMicroserviceVolumeMount(microserviceUUID, 
 		if !os.IsNotExist(err) {
 			logging.LogWarn(moduleName, fmt.Sprintf("Source ..data symlink does not exist for: %s", volumeName))
 		}
-		return mountPath // Return path anyway
+		return // The path is used anyway
 	}
 
 	// Get the versioned directory name (e.g., ..2025_12_30_15_00_00.123456789)
@@ -1037,51 +1277,27 @@ func (vmm *VolumeMountManager) PrepareMicroserviceVolumeMount(microserviceUUID, 
 	// Still ensure both the mount directory and the versioned directory have 0755
 	// permissions so that existing volumes created with the old 0700 mode are
 	// migrated transparently (non-root container processes must be able to traverse).
-	dataLink := filepath.Join(mountPath, dataSymlink)
-	if currentTarget, err := os.Readlink(dataLink); err == nil {
-		if currentTarget == versionedDirName {
-			_ = os.Chmod(mountPath, bindMountDirMode)                                  // #nosec G302 -- migrate legacy 0700 dirs
-			_ = os.Chmod(filepath.Join(mountPath, versionedDirName), bindMountDirMode) // #nosec G302 -- migrate legacy 0700 dirs
-			return mountPath                                                           // already up to date
-		}
+	if mountDirReady(mountPath, versionedDirName) {
+		return
 	}
 
 	// Copy the versioned directory to per-microservice directory (recursively)
-	// Bind-mount files use 0644 so non-root containers can read both secrets and configmaps
-	targetVersionedDir := filepath.Join(mountPath, versionedDirName)
-	if _, err := os.Stat(targetVersionedDir); os.IsNotExist(err) {
-		if err := copyVersionedDirRecursively(sourceVersionedDirPath, targetVersionedDir, bindMountFileMode); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error copying versioned directory: %v", err))
-			return mountPath
-		}
+	// Bind-mount files use bindMountFileMode so non-root containers can read both secrets and configmaps
+	if err := copyVersionedDir(sourceVersionedDirPath, mountPath); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Error copying versioned directory: %v", err))
+		return
 	}
 
-	// Create or update ..data symlink pointing to versioned directory (relative path)
-	if _, err := os.Lstat(dataLink); err == nil {
-		// Remove stale symlink before recreating
-		if err := os.Remove(dataLink); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error removing stale data symlink: %v", err))
-		}
-	}
-	if _, err := os.Lstat(dataLink); os.IsNotExist(err) {
-		if err := os.Symlink(versionedDirName, dataLink); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error creating data symlink: %v", err))
-		} else {
-			if err := setSymlinkPermissions(dataLink); err != nil {
-				logging.LogWarn(moduleName, fmt.Sprintf("Error setting data symlink permissions: %v", err))
-			}
-		}
+	// The files of an earlier version go once the new copy is complete
+	if err := emptyMountDir(mountPath, versionedDirName); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Error removing earlier volume mount files: %v", err))
+		return
 	}
 
-	// Create key symlinks recursively (supports nested paths like dir/subdir/file)
-	if err := createKeySymlinksRecursively(mountPath, targetVersionedDir); err != nil {
-		logging.LogWarn(moduleName, fmt.Sprintf("Error creating key symlinks: %v", err))
+	// Point ..data at the copy and link its keys (supports nested paths like dir/subdir/file)
+	if err := publishVersion(mountPath, sourceVersionedDirPath, nil); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Error linking volume mount files: %v", err))
 	}
-
-	// Track microservice usage in index
-	vmm.trackMicroserviceUsage(volumeName, microserviceUUID, true)
-
-	return mountPath
 }
 
 // trackMicroserviceUsage tracks microservice usage of volume mounts in index.
@@ -1175,106 +1391,79 @@ func (vmm *VolumeMountManager) GetVolumeMountByName(volumeName string) map[strin
 func (vmm *VolumeMountManager) syncMicroserviceSymlinks(volumeName string, vmType VolumeMountType) {
 	vmm.indexLock.Lock()
 	defer vmm.indexLock.Unlock()
-	vmm.syncMicroserviceSymlinksUnsafe(volumeName, vmType)
+	vmm.syncMicroserviceSymlinksUnsafe(volumeName, vmType, nil)
 }
 
 // syncMicroserviceSymlinksUnsafe is the lock-free variant of syncMicroserviceSymlinks.
 // Caller must already hold indexLock (read or write).
-func (vmm *VolumeMountManager) syncMicroserviceSymlinksUnsafe(volumeName string, vmType VolumeMountType) {
-	var volumeMountData map[string]any
-	for _, mountDataValue := range vmm.mountIndex {
-		mountData, ok := mountDataValue.(map[string]any)
-		if !ok {
-			continue
-		}
-		name, ok := mountData["name"].(string)
-		if !ok {
-			name = ""
-		}
-		if name == volumeName {
-			volumeMountData = mountData
-			break
-		}
-	}
-	if volumeMountData == nil {
-		return
-	}
-
-	microservicesArray, ok := volumeMountData["microservices"].([]any)
-	if !ok || len(microservicesArray) == 0 {
-		return
-	}
-
-	// Get the source versioned directory
-	typeDir := getTypeDirectory(vmType)
-	sourcePath := filepath.Join(vmm.baseDirectory, typeDir, volumeName)
-	sourceDataLink := filepath.Join(sourcePath, dataSymlink)
-
-	// Resolve the actual ..data symlink to get the real versioned directory
-	sourceVersionedDirPath, err := filepath.EvalSymlinks(sourceDataLink)
+func (vmm *VolumeMountManager) syncMicroserviceSymlinksUnsafe(volumeName string, vmType VolumeMountType, removedKeys []string) {
+	src, err := vmm.currentSource(volumeName, vmType)
 	if err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Error reading volume mount %s: %v", volumeName, err))
 		return
 	}
+	for microserviceUUID, mountPath := range vmm.microserviceCopies(volumeName, vmType) {
+		if err := vmm.syncMountDir(mountPath, src, removedKeys); err != nil {
+			logging.LogWarn(moduleName, fmt.Sprintf("Error updating volume mount %s for microservice %s: %v", volumeName, microserviceUUID, err))
+		}
+	}
+}
 
-	versionedDirName := filepath.Base(sourceVersionedDirPath)
+// mountDirReady reports whether mountPath already holds version.
+func mountDirReady(mountPath, version string) bool {
+	root, err := os.OpenRoot(mountPath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
 
-	// Update symlinks for each microservice using this volume mount
-	for _, msValue := range microservicesArray {
-		microserviceUUID, ok := msValue.(string)
-		if !ok {
+	_ = root.Chmod(".", bindMountDirMode) // #nosec G302 -- migrate legacy 0700 dirs
+	if current, err := currentVersion(root); err != nil || current != version {
+		return false
+	}
+	_ = root.Chmod(version, bindMountDirMode) // #nosec G302 -- migrate legacy 0700 dirs
+	return true
+}
+
+// emptyMountDir removes everything in mountPath except the directory version.
+func emptyMountDir(mountPath, version string) error {
+	root, err := os.OpenRoot(mountPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	entries, err := os.ReadDir(mountPath)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == version {
 			continue
 		}
-
-		mountPath := vmm.getMountPath(microserviceUUID, volumeName, vmType)
-
-		if _, err := os.Stat(mountPath); os.IsNotExist(err) {
-			continue
+		if err := root.RemoveAll(entry.Name()); err != nil {
+			return err
 		}
+	}
+	return nil
+}
 
-		// Copy new versioned directory recursively if it doesn't exist
-		// Bind-mount files use 0644 so non-root containers can read both secrets and configmaps
-		targetVersionedDir := filepath.Join(mountPath, versionedDirName)
-		if _, err := os.Stat(targetVersionedDir); os.IsNotExist(err) {
-			if err := copyVersionedDirRecursively(sourceVersionedDirPath, targetVersionedDir, bindMountFileMode); err != nil {
-				logging.LogWarn(moduleName, fmt.Sprintf("Error copying versioned directory for microservice %s: %v", microserviceUUID, err))
-				continue
-			}
+// syncMountDir brings the copy in mountPath to the version of the directory src.
+func (vmm *VolumeMountManager) syncMountDir(mountPath, src string, removedKeys []string) error {
+	vmm.filesLock.Lock()
+	defer vmm.filesLock.Unlock()
+
+	// Copy new versioned directory recursively, unless it is in use already
+	if current, err := os.Readlink(filepath.Join(mountPath, dataSymlink)); err != nil || current != filepath.Base(src) {
+		if err := copyVersionedDir(src, mountPath); err != nil {
+			return fmt.Errorf("copy versioned directory: %w", err)
 		}
-
-		// Atomically update ..data symlink to point to new version
-		dataLink := filepath.Join(mountPath, dataSymlink)
-		newDataLink := filepath.Join(mountPath, dataSymlink+".tmp")
-
-		if rerr := os.Remove(newDataLink); rerr != nil && !os.IsNotExist(rerr) {
-			logging.LogWarn(moduleName, fmt.Sprintf("Failed to remove temp data symlink: %v", rerr))
-		}
-
-		if err := os.Symlink(versionedDirName, newDataLink); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error creating temp data symlink: %v", err))
-			continue
-		}
-		if err := setSymlinkPermissions(newDataLink); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error setting temp symlink permissions: %v", err))
-		}
-
-		if err := os.Rename(newDataLink, dataLink); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error atomically moving data symlink: %v", err))
-			continue
-		}
-
-		// Update/create key symlinks recursively (supports nested paths)
-		if err := createKeySymlinksRecursively(mountPath, targetVersionedDir); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error syncing key symlinks for microservice %s: %v", microserviceUUID, err))
-		}
-
-		// Remove symlinks for keys that no longer exist
-		if err := removeObsoleteSymlinksRecursively(mountPath, targetVersionedDir); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Error removing obsolete symlinks for microservice %s: %v", microserviceUUID, err))
-		}
-
-		// Clean up old versioned directories in per-microservice directory
+	}
+	err := publishVersion(mountPath, src, removedKeys)
+	if !errors.Is(err, errNotPublished) {
 		vmm.cleanupOldVersions(mountPath)
 	}
+	return err
 }
 
 // cleanupMicroserviceVolumesIndexUnsafe removes microserviceUUID from the mount index.
@@ -1319,7 +1508,11 @@ func (vmm *VolumeMountManager) CleanupMicroserviceVolumes(microserviceUUID strin
 	vmm.cleanupMicroserviceVolumesIndexUnsafe(microserviceUUID)
 	vmm.indexLock.Unlock()
 
-	if err := os.RemoveAll(microservicePath); err != nil {
+	// An update must not write to a copy while it is deleted.
+	vmm.filesLock.Lock()
+	err := os.RemoveAll(microservicePath)
+	vmm.filesLock.Unlock()
+	if err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("Error deleting microservice volume directory: %v", err))
 	}
 
@@ -1397,13 +1590,7 @@ func (vmm *VolumeMountManager) ResolveHostPath(microserviceUUID, hostDestination
 		mountPath := vmm.PrepareMicroserviceVolumeMount(microserviceUUID, volumeName, vmType)
 
 		if keyName != "" {
-			keyPath := filepath.Join(mountPath, keyName)
-			// Resolve symlink to the real versioned file so the runtime sees
-			// a concrete path rather than a dangling symlink.
-			if resolved, err := filepath.EvalSymlinks(keyPath); err == nil {
-				return resolved, nil
-			}
-			return keyPath, nil
+			return ResolveKeyPath(mountPath, keyName)
 		}
 
 		return mountPath, nil
@@ -1437,6 +1624,41 @@ func (vmm *VolumeMountManager) ResolveHostPath(microserviceUUID, hostDestination
 	}
 
 	return hostDestination, nil
+}
+
+// ResolveKeyPath returns the path of a key in the versioned directory of a prepared
+// volume mount, so that the runtime gets a concrete path rather than a symlink. The path
+// of a key that does not exist is returned as well.
+func ResolveKeyPath(mountPath, key string) (string, error) {
+	name, ok := localKey(key)
+	if !ok {
+		return "", fmt.Errorf("volume mount key %q is not a valid path", key)
+	}
+	root, err := os.OpenRoot(mountPath)
+	if err != nil {
+		return "", fmt.Errorf("open volume mount: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	version, err := currentVersion(root)
+	if err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("volume mount key %q: %w", key, err)
+	}
+	path := version // empty if the volume mount has no files yet
+	for part := range strings.SplitSeq(filepath.ToSlash(name), "/") {
+		path = filepath.Join(path, part)
+		info, err := root.Lstat(path)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil {
+			return "", fmt.Errorf("volume mount key %q: %w", key, err)
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return "", fmt.Errorf("volume mount key %q is not a regular file", key)
+		}
+	}
+	return filepath.Join(mountPath, version, name), nil
 }
 
 func applyPersistentVolumeDirAccess(dir string, runAsUser *string, shared, created bool) {

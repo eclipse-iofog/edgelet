@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sync"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/containerd"
 	"github.com/eclipse-iofog/edgelet-kube/internal/images"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
@@ -38,46 +37,69 @@ type Config struct {
 	DisableDefaultEndpoint bool
 	// PauseImage is the sandbox image.
 	PauseImage string
+	// CgroupDriver is the detected driver. Containerd does not start without it.
+	CgroupDriver cgroup.Driver
 	// Registry prefixes pin-list images. Empty leaves those names unchanged.
 	Registry string
 	// Settle is how long a new archive must stay unchanged before import.
 	Settle time.Duration
 	// Log receives containerd output. A nil Log uses standard output and error.
 	Log io.Writer
-	// Datastore opens the database after image import. Nil leaves it unopened.
+	// Images are the references an empty ImagesDir pulls. Nil uses the pinned list.
+	Images []string
+	// Datastore opens the database while images are imported. Nil leaves it unopened.
 	// Kube-apiserver is not started.
 	Datastore func(ctx context.Context) error
+	// Fail receives an ErrContainerd error when containerd exits again and
+	// again or does not come back. Containerd is not started again after it.
+	Fail func(error)
 }
 
-// Process is the containerd child started before image import.
+// Process is the containerd child started before image import. When it exits
+// or stops answering, it is started again. Pods keep running.
 type Process struct {
-	cmd  *exec.Cmd
-	stop sync.Once
+	supervisor *supervisor
+	stop       context.CancelFunc
+	stopped    chan struct{}
+
+	imported  chan struct{}
+	importErr error
 }
 
-// Pid is the containerd child process id.
+// Wait returns once containerd is ready and the archives in the images
+// directory are imported and pinned. Kubelet starts after it. Downloads of
+// missing images can still be running.
+func (p *Process) Wait(ctx context.Context) error {
+	select {
+	case <-p.imported:
+		return p.importErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Pid is the process id of the containerd child that runs now.
 func (p *Process) Pid() int {
-	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+	if p == nil {
 		return 0
 	}
-	return p.cmd.Process.Pid
+	return p.supervisor.current().Pid()
 }
 
-// Stop ends the containerd child.
+// Stop ends the containerd child. It is not started again.
 func (p *Process) Stop() {
 	if p == nil {
 		return
 	}
-	p.stop.Do(func() {
-		containerd.StopChild(p.cmd)
-	})
+	p.stop()
+	<-p.stopped
 }
 
-// Start starts the containerd child, imports and pins images, then opens the
-// datastore when Config.Datastore is set. An empty images directory pulls the
-// pinned list. Start returns after that import and the datastore open. The
-// images directory stays watched until ctx is canceled. Image import finishes
-// before Start returns. Kubelet is not started.
+// Start starts the containerd child, keeps it running until ctx is canceled,
+// and opens the datastore when
+// Config.Datastore is set. Images are imported and pinned at the same time,
+// and Process.Wait returns when that is done. The images directory stays
+// watched until ctx is canceled. Kubelet is not started.
 func Start(ctx context.Context, cfg Config) (*Process, error) {
 	socket, root, state, cniConf, imagesDir := cfg.paths()
 	for _, dir := range []string{root, state, cniConf, filepath.Dir(socket), imagesDir} {
@@ -89,36 +111,64 @@ func Start(ctx context.Context, cfg Config) (*Process, error) {
 	if cfg.Log != nil {
 		stdout, stderr = cfg.Log, cfg.Log
 	}
-	cmd, err := containerd.StartChild(childArgs(cfg), stdout, stderr)
+	start := func(ctx context.Context) (child, error) {
+		containerd.PrepareShims(ctx, state, stderr)
+		return containerd.StartChild(childArgs(cfg), stdout, stderr)
+	}
+	first, err := start(ctx)
 	if err != nil {
 		return nil, err
 	}
-	proc := &Process{cmd: cmd}
-	if err := waitReady(ctx, socket); err != nil {
-		proc.Stop()
-		return nil, err
+	fail := cfg.Fail
+	if fail == nil {
+		fail = func(error) {}
 	}
-	if err := images.Run(ctx, images.Config{
-		Dir:      imagesDir,
-		Socket:   socket,
-		Pull:     cfg.Pull,
-		Registry: cfg.Registry,
-		Settle:   cfg.Settle,
-		Log:      cfg.Log,
-	}); err != nil {
-		proc.Stop()
-		return nil, err
+	run, stop := context.WithCancel(ctx)
+	proc := &Process{
+		supervisor: &supervisor{
+			child: first,
+			start: start,
+			probe: func(ctx context.Context) error {
+				_, err := containerd.RuntimeVersion(ctx, socket)
+				return err
+			},
+			fail:          fail,
+			log:           stderr,
+			restartDelay:  restartDelay,
+			exitWindow:    exitWindow,
+			readyTimeout:  readyTimeout,
+			probeInterval: probeInterval,
+			hangTimeout:   hangTimeout,
+		},
+		stop:     stop,
+		stopped:  make(chan struct{}),
+		imported: make(chan struct{}),
 	}
+	go func() {
+		defer close(proc.stopped)
+		proc.supervisor.run(run)
+	}()
+	go func() {
+		defer close(proc.imported)
+		if proc.importErr = waitReady(ctx, socket); proc.importErr != nil {
+			return
+		}
+		proc.importErr = images.Run(ctx, images.Config{
+			Dir:      imagesDir,
+			Socket:   socket,
+			Images:   cfg.Images,
+			Pull:     cfg.Pull,
+			Registry: cfg.Registry,
+			Settle:   cfg.Settle,
+			Log:      cfg.Log,
+		})
+	}()
 	if cfg.Datastore != nil {
 		if err := cfg.Datastore(ctx); err != nil {
 			proc.Stop()
 			return nil, err
 		}
 	}
-	go func() {
-		<-ctx.Done()
-		proc.Stop()
-	}()
 	return proc, nil
 }
 
@@ -159,6 +209,7 @@ func childArgs(cfg Config) []string {
 	add("cni-conf-dir", cfg.CNIConfDir)
 	add("private-registry", cfg.RegistryFile)
 	add("pause-image", cfg.PauseImage)
+	add("cgroup-driver", string(cfg.CgroupDriver))
 	if cfg.DisableDefaultEndpoint {
 		args = append(args, "--disable-default-registry-endpoint=true")
 	}
@@ -166,7 +217,7 @@ func childArgs(cfg Config) []string {
 }
 
 func waitReady(ctx context.Context, socket string) error {
-	deadline := time.NewTimer(45 * time.Second)
+	deadline := time.NewTimer(readyTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()

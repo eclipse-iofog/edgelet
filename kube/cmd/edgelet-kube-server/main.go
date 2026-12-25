@@ -1,12 +1,13 @@
 //go:build linux && cgo
 
 // Package main is the fat runtime.
-// server starts containerd, imports images, opens the datastore, and then
+// server starts containerd, imports images while it opens the datastore, and
 // starts kube-apiserver, the bridge conflist, kube-controller-manager,
 // kubelet, and kube-proxy. Addon manifests are applied
 // after the API server is ready. The load balancer controller starts then
 // and writes the node IP onto LoadBalancer Services.
 // The containerd child serves containerd and returns.
+// stop-pods and cleanup work on the pods while the server is stopped.
 // kubectl, ctr, and crictl are recognized from argv0.
 package main
 
@@ -27,12 +28,17 @@ import (
 
 	"github.com/eclipse-iofog/edgelet-kube/internal/boot"
 	"github.com/eclipse-iofog/edgelet-kube/internal/bundle"
+	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/containerd"
 	"github.com/eclipse-iofog/edgelet-kube/internal/control"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/dispatch"
+	"github.com/eclipse-iofog/edgelet-kube/internal/host"
 	"github.com/eclipse-iofog/edgelet-kube/internal/kubectl"
+	"github.com/eclipse-iofog/edgelet-kube/internal/logfile"
+	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
+	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
 )
 
 const readyLine = "edgelet-kube runtime"
@@ -80,10 +86,17 @@ func main() {
 		}
 		return
 	}
+	if name == bundle.StopPodsCommand || name == bundle.CleanupCommand {
+		if err := stopPods(name == bundle.CleanupCommand); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	_, _ = fmt.Printf("%s %s\n", readyLine, name)
 }
 
-// serve starts containerd and imports images before the datastore opens.
+// serve starts containerd and opens the datastore while images are imported.
 // The bridge conflist is written before kubelet. kubelet and kube-proxy start
 // with kube-controller-manager, after image import returns.
 // Addon manifests are applied once the API server is ready. The load
@@ -93,11 +106,34 @@ func main() {
 func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
 	loaded, err := config.Load(os.Args, os.LookupEnv)
 	if err != nil {
 		return err
 	}
+	if err := logfile.Start(ctx, loaded.Log, loaded.AlsoLogToStderr); err != nil {
+		return err
+	}
 	if err := control.CheckSELinux(loaded.SELinux); err != nil {
+		return err
+	}
+	driver, reason := cgroup.Detect()
+	_, _ = fmt.Printf("edgelet-kube: cgroup driver %s: %s\n", driver, reason)
+	if err := cgroup.CheckHost(driver); err != nil {
+		if !errors.Is(err, cgroup.ErrNotV2) || !control.CgroupV1Allowed(loaded.KubeletArg) {
+			return err
+		}
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: warning: continuing because kubelet-arg sets fail-cgroupv1=false: %v\n", err)
+	}
+	if driver == cgroup.Cgroupfs {
+		if group, err := cgroup.LeaveRoot(); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: warning: staying in the root cgroup: %v\n", err)
+		} else if group != "" {
+			_, _ = fmt.Printf("edgelet-kube: moved to cgroup %s\n", group)
+		}
+	}
+	if err := prepareHost(ctx, loaded.ProtectKernelDefaults); err != nil {
 		return err
 	}
 	// The containerd child inherits PATH. The bridge plugin looks up iptables there.
@@ -108,8 +144,11 @@ func serve() error {
 	proc, err := boot.Start(ctx, boot.Config{
 		RegistryFile:           loaded.PrivateRegistry,
 		DisableDefaultEndpoint: loaded.DisableDefaultRegistryEndpoint,
-		PauseImage:             loaded.PauseImage,
+		PauseImage:             airgap.ByDigest(loaded.SystemDefaultRegistry, loaded.PauseImage),
 		Registry:               loaded.SystemDefaultRegistry,
+		Images:                 stage.Images(loaded),
+		CgroupDriver:           driver,
+		Fail:                   fail,
 		Datastore: func(ctx context.Context) error {
 			opened, err := datastore.Open(ctx, datastore.Config{
 				DataDir:           loaded.DataDir,
@@ -131,6 +170,9 @@ func serve() error {
 		if store != nil {
 			store.Close()
 		}
+		if failure := containerdFailure(ctx); failure != nil {
+			return failure
+		}
 		if ctx.Err() != nil || errors.Is(err, os.ErrPermission) {
 			_, _ = fmt.Printf("%s %s\n", readyLine, bundle.ServerCommand)
 			return nil
@@ -139,13 +181,40 @@ func serve() error {
 	}
 	defer proc.Stop()
 	defer store.Close()
-	api, err := control.Start(ctx, control.Config{Server: loaded, Store: store})
+	api, err := control.Start(ctx, control.Config{Server: loaded, CgroupDriver: driver, Store: store, Runtime: proc.Wait})
 	if err != nil {
+		if ctx.Err() != nil {
+			return containerdFailure(ctx)
+		}
 		return err
 	}
 	defer api.Stop()
 	_, _ = fmt.Printf("%s %s\n", readyLine, bundle.ServerCommand)
 	<-ctx.Done()
+	return containerdFailure(ctx)
+}
+
+// prepareHost readies the kernel and the mounts for pods. Without root it
+// changes nothing, and the server then stops at the runtime directories.
+func prepareHost(ctx context.Context, protectKernel bool) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	// The bundled modprobe is beside this program.
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable: %w", err)
+	}
+	return host.Prepare(ctx, host.Config{ProtectKernelDefaults: protectKernel, BundledBin: filepath.Dir(exe), Log: os.Stdout})
+}
+
+// containerdFailure is the reason ctx ended when containerd could not be kept
+// running, and nil after a signal. The init system starts the server again
+// after an error.
+func containerdFailure(ctx context.Context) error {
+	if cause := context.Cause(ctx); errors.Is(cause, boot.ErrContainerd) {
+		return cause
+	}
 	return nil
 }
 
@@ -163,8 +232,8 @@ func commandName(args []string) (string, bool) {
 		case args[i] == flag:
 			i++
 		case strings.HasPrefix(args[i], flag+"="):
-		case args[i] == bundle.ServerCommand:
-			return bundle.ServerCommand, true
+		case bundle.Runtime(args[i]):
+			return args[i], true
 		}
 	}
 	return "", false

@@ -46,18 +46,18 @@ Do not set `SystemdCgroup=true` for crun: it fails with systemd D-Bus or BPF err
 | Stage | Command / hook | Checks | Mutates cgroups |
 |-------|----------------|--------|-----------------|
 | Light preflight | `edgelet cgroup-preflight` in init `start_pre` | cgroup fs mounted; v1/v2/hybrid detectable | No |
-| Bootstrap | `runtime-bootstrap` / daemon start | Delegation prep + agent subtree | Yes |
+| Bootstrap | Daemon start | Delegation prep + agent subtree | Yes |
 | Strict validate | After prep in fat runtime | `cpu`, `memory`, `pids` available for cgroupfs workload or machine-root hosts | No |
 
 ## Machine-root hosts (LXC/VM)
 
 Some lightweight VMs (OrbStack Alpine with OpenRC, WSL2) expose a machine boundary cgroup such as `/.lxc` instead of a bare `/` root. These are not workload-nested containers: `cgroupNested` stays `false` in status.
 
-OpenRC installs register `edgelet-cgroup-prep` at sysinit when `/sys/fs/cgroup/.lxc` exists. It reparents processes and enables `cgroup.subtree_control` on the unified root and `/.lxc` (Moby/dind-style) before `edgelet-containerd` starts.
+At each start, the daemon moves processes out of the unified root and `/.lxc` and enables `cgroup.subtree_control` there (Moby/dind-style), if that is still needed. Earlier versions also installed a boot service for this on OpenRC, `edgelet-cgroup-prep`. `install.sh` removes it.
 
-Fat `runtime-bootstrap` treats `/.lxc/init` and other `/.lxc/*` staging paths as machine-root boundaries (not workload-nested). When delegation is already satisfied at the unified root and `/.lxc`, bootstrap skips reparent and prepares the current service cgroup (for example `openrc.edgelet-containerd`) and `/edgelet` for the agent subtree before spawning embedded containerd: matching the prep that previously only ran on the accidental nested path.
+The daemon treats `/.lxc/init` and other `/.lxc/*` staging paths as machine-root boundaries (not workload-nested). When delegation is already satisfied at the unified root and `/.lxc`, bootstrap skips reparent and prepares the current service cgroup (for example `openrc.edgelet`) and `/edgelet` for the agent subtree before spawning embedded containerd: matching the prep that previously only ran on the accidental nested path.
 
-systemd distros (cloud VMs, OrbStack Ubuntu) use `Delegate=yes` / host integration instead: no `edgelet-cgroup-prep` unit.
+systemd distros (cloud VMs, OrbStack Ubuntu) use `Delegate=yes` / host integration instead.
 
 ## Workload-nested edgelet container
 

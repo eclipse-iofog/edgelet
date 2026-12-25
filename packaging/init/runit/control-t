@@ -1,0 +1,4 @@
+#!/bin/sh
+# runit runs this before it sends SIGTERM. Exit 1 lets runit send the signal.
+/usr/libexec/edgelet/edgelet-shutdown --mark-only 2>/dev/null || true
+exit 1

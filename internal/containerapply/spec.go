@@ -21,6 +21,11 @@ const (
 	// LabelFingerprint is stored on the container so spec drift recreates it.
 	LabelFingerprint = "iofog-container-apply"
 
+	// LabelImage holds the image of the microservice, with its registry. The container can
+	// be created from another local name of the image, and Podman can report another one,
+	// so these are not compared.
+	LabelImage = "iofog-container-image"
+
 	// CPUCFSPeriod is the CFS period (100ms) used with CPU quota.
 	CPUCFSPeriod int64 = 100000
 )

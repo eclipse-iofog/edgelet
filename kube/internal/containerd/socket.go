@@ -1,5 +1,5 @@
 // Package containerd runs containerd as a child of the fat runtime.
-// crun is the CRI runtime, with SystemdCgroup enabled.
+// crun is the CRI runtime, and SystemdCgroup follows the cgroup driver.
 package containerd
 
 import (

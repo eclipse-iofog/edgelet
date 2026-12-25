@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/eclipse-iofog/edgelet/internal/modelpull"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 )
 
 func (c *hubClient) Download(ctx context.Context, repo, revision, path, dest string, expectedSize int64, onWrite func(n int64)) error {
@@ -160,6 +161,10 @@ func safeJoin(root, rel string) (string, error) {
 }
 
 func replaceDir(final, tmp string) error {
+	// The content must be on disk before the model is recorded as ready.
+	if err := fsutil.SyncTree(tmp); err != nil {
+		return fmt.Errorf("sync content directory: %w", err)
+	}
 	if err := os.RemoveAll(final); err != nil {
 		return fmt.Errorf("replace content directory: %w", err)
 	}
@@ -169,5 +174,5 @@ func replaceDir(final, tmp string) error {
 	if err := os.Rename(tmp, final); err != nil {
 		return fmt.Errorf("commit content directory: %w", err)
 	}
-	return nil
+	return fsutil.SyncDir(filepath.Dir(final))
 }

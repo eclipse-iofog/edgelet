@@ -45,6 +45,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/containerapply"
 	"github.com/eclipse-iofog/edgelet/internal/containerexec"
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/processmanager"
 	"github.com/eclipse-iofog/edgelet/internal/runtimeops"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
@@ -411,8 +412,8 @@ func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (stri
 	}
 
 	// Ensure image exists.
-	if _, err := e.client.GetImage(ctx, ms.ImageName); err != nil {
-		return "", fmt.Errorf("image %s not found (pull first): %w", ms.ImageName, err)
+	if _, err := e.client.GetImage(ctx, ms.ContainerImage()); err != nil {
+		return "", fmt.Errorf("image %s not found (pull first): %w", ms.ContainerImage(), err)
 	}
 
 	envVars := buildIofogContainerEnv(ms, cfg)
@@ -437,12 +438,12 @@ func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (stri
 		if gwErr == nil && gatewayIP != "" {
 			resolvFilePath = filepath.Join(resolvDir, containerName+".conf")
 			if err := buildResolvConfFile(resolvFilePath, gatewayIP); err != nil {
-				e.emitEngineWarn(runtimeops.EventEngineCRIContainerCreated, "", "", ms.ImageName, runtimeops.ReasonCreateFailed, "build resolv.conf failed", createStart, err, map[string]any{"step": "buildResolvConf"})
+				e.emitEngineWarn(runtimeops.EventEngineCRIContainerCreated, "", "", ms.ContainerImage(), runtimeops.ReasonCreateFailed, "build resolv.conf failed", createStart, err, map[string]any{"step": "buildResolvConf"})
 				resolvFilePath = ""
 			}
 		}
 		if err := buildHostsFile(hostsFilePath, ms.ExtraHosts); err != nil {
-			e.emitEngineWarn(runtimeops.EventEngineCRIContainerCreated, "", "", ms.ImageName, runtimeops.ReasonCreateFailed, "build hosts file failed", createStart, err, map[string]any{"step": "buildHostsFile"})
+			e.emitEngineWarn(runtimeops.EventEngineCRIContainerCreated, "", "", ms.ContainerImage(), runtimeops.ReasonCreateFailed, "build hosts file failed", createStart, err, map[string]any{"step": "buildHostsFile"})
 			hostsFilePath = ""
 		}
 	}
@@ -454,18 +455,18 @@ func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (stri
 	sandboxID, err := e.runPodSandboxWithRecovery(ctx, podConfig, runtimeHandler, ms.MicroserviceUUID)
 	if err != nil {
 		if !errors.Is(err, engine.ErrReconcilePaused) {
-			e.emitCRISubstep(runtimeops.EventEngineCRISandboxCreated, "criRunPodSandbox", "", "", ms.ImageName, runtimeops.ReasonCreateFailed, sandboxStart, err)
+			e.emitCRISubstep(runtimeops.EventEngineCRISandboxCreated, "criRunPodSandbox", "", "", ms.ContainerImage(), runtimeops.ReasonCreateFailed, sandboxStart, err)
 		}
 		return "", fmt.Errorf("RunPodSandbox for %s: %w", containerName, err)
 	}
-	e.emitEngineInfo(runtimeops.EventEngineCRISandboxCreated, "", sandboxID, ms.ImageName, "pod sandbox created", sandboxStart, map[string]any{
+	e.emitEngineInfo(runtimeops.EventEngineCRISandboxCreated, "", sandboxID, ms.ContainerImage(), "pod sandbox created", sandboxStart, map[string]any{
 		"msUUID":         ms.MicroserviceUUID,
 		"runtimeHandler": runtimeHandler,
 		"scope":          networkSelection.Scope,
 		"cniNetwork":     networkSelection.NetworkName,
 		"hostNetwork":    networkSelection.HostNetwork,
 	})
-	e.emitCRISubstep(runtimeops.EventEngineCRISandboxCreated, "criRunPodSandbox", "", sandboxID, ms.ImageName, runtimeops.ReasonCreateFailed, sandboxStart, nil)
+	e.emitCRISubstep(runtimeops.EventEngineCRISandboxCreated, "criRunPodSandbox", "", sandboxID, ms.ContainerImage(), runtimeops.ReasonCreateFailed, sandboxStart, nil)
 
 	// Get pod IP from sandbox status (for bridge network).
 	ipAddr := ""
@@ -496,12 +497,12 @@ func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (stri
 	containerStart := time.Now()
 	containerID, err := e.criClient.CreateContainer(ctx, sandboxID, containerConfig, podConfig)
 	if err != nil {
-		e.emitCRISubstep(runtimeops.EventEngineCRIContainerCreated, "criCreateContainer", "", sandboxID, ms.ImageName, runtimeops.ReasonCreateFailed, containerStart, err)
+		e.emitCRISubstep(runtimeops.EventEngineCRIContainerCreated, "criCreateContainer", "", sandboxID, ms.ContainerImage(), runtimeops.ReasonCreateFailed, containerStart, err)
 		_ = e.criClient.StopPodSandbox(ctx, sandboxID)
 		_ = e.criClient.RemovePodSandbox(ctx, sandboxID)
 		return "", fmt.Errorf("CreateContainer for %s: %w", containerName, err)
 	}
-	e.emitCRISubstep(runtimeops.EventEngineCRIContainerCreated, "criCreateContainer", containerID, sandboxID, ms.ImageName, runtimeops.ReasonCreateFailed, containerStart, nil)
+	e.emitCRISubstep(runtimeops.EventEngineCRIContainerCreated, "criCreateContainer", containerID, sandboxID, ms.ContainerImage(), runtimeops.ReasonCreateFailed, containerStart, nil)
 
 	if err := e.applyOCIRlimits(ctx, containerID, ms); err != nil {
 		_ = e.criClient.StopContainer(ctx, containerID, 0)
@@ -528,7 +529,7 @@ func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (stri
 		IsController: ms.IsController,
 		Active:       false,
 	})
-	e.emitEngineSuccess(runtimeops.EventEngineCRIContainerCreated, containerID, sandboxID, ms.ImageName, "CRI create complete", createStart, map[string]any{
+	e.emitEngineSuccess(runtimeops.EventEngineCRIContainerCreated, containerID, sandboxID, ms.ContainerImage(), "CRI create complete", createStart, map[string]any{
 		"step":           "criCreateComplete",
 		"msUUID":         ms.MicroserviceUUID,
 		"ip":             ipAddr,
@@ -894,6 +895,9 @@ func (e *Engine) PullImage(imageRef string, registry *models.Registry, opts *eng
 	var cb func(float32)
 	var platform string
 	if opts != nil {
+		if opts.Ctx != nil {
+			ctx = namespaces.WithNamespace(opts.Ctx, constants.EdgeletContainerdNamespace)
+		}
 		cb = opts.ProgressCallback
 		platform = opts.Platform
 	}
@@ -912,6 +916,11 @@ func (e *Engine) PullImage(imageRef string, registry *models.Registry, opts *eng
 	}
 	if platform != "" {
 		remoteOpts = append(remoteOpts, client.WithPlatform(platform))
+	}
+
+	// A pull that starts now would wait for containerd until it is back.
+	if err := processmanager.ErrIfDataPlaneDrainHold(); err != nil {
+		return err
 	}
 
 	stopProgress := make(chan struct{})
@@ -934,23 +943,14 @@ func (e *Engine) PullImage(imageRef string, registry *models.Registry, opts *eng
 	return nil
 }
 
-func (e *Engine) FindLocalImage(imageRef, registryURL string, fromCache bool) (bool, error) {
-	_, aliases := imageref.Resolve(imageRef, strings.TrimSpace(registryURL), fromCache)
-	imgs, err := e.client.ListImages(e.ctx())
-	if err != nil {
-		return false, err
+// FindLocalImage reports whether an image has exactly this name. Containers are created
+// by exact name, so an alias must not count.
+func (e *Engine) FindLocalImage(imageRef, _ string, _ bool) (bool, error) {
+	_, err := e.client.ImageService().Get(e.ctx(), imageRef)
+	if errdefs.IsNotFound(err) {
+		return false, nil
 	}
-	matches := func(imgName, query string) bool {
-		return imgName == query || strings.HasPrefix(imgName, query+":")
-	}
-	for _, img := range imgs {
-		for _, q := range aliases {
-			if matches(img.Name(), q) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return err == nil, err
 }
 
 func (e *Engine) reportPullProgress(ctx context.Context, cb func(float32), stop <-chan struct{}) {
@@ -1996,9 +1996,15 @@ func matchContainerInfo(ms *models.Microservice, registry *models.Registry, imag
 	if ms == nil {
 		return false
 	}
-	registryURL, fromCache := imageref.MatchParamsOptional(registryURLFromRegistry(registry))
-	if !microserviceImageMatches(image, ms.ImageName, registryURL, fromCache) {
-		return false
+	if source := labels[containerapply.LabelImage]; source != "" {
+		if registry != nil && !imageref.MatchSource(source, ms.ImageName, registry.URL) {
+			return false
+		}
+	} else {
+		registryURL, fromCache := imageref.MatchParamsOptional(registryURLFromRegistry(registry))
+		if !microserviceImageMatches(image, ms.ImageName, registryURL, fromCache) {
+			return false
+		}
 	}
 	if !ms.HostNetworkMode {
 		var storedPorts []*models.PortMapping
