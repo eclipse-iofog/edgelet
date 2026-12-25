@@ -11,7 +11,7 @@ import (
 )
 
 // ErrUsage is returned when the arguments do not name a runtime command.
-var ErrUsage = errors.New("usage: edgelet-kube server|stop-pods|cleanup|kubectl|ctr|crictl")
+var ErrUsage = errors.New("usage: edgelet-kube server|stop-pods|cleanup|selinux|kubectl|ctr|crictl")
 
 // Command is the exec the thin binary performs after extract.
 type Command struct {

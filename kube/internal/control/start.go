@@ -127,9 +127,6 @@ func returned(group *sync.WaitGroup, limit time.Duration) bool {
 // The end of ctx does not stop kube-apiserver. The caller calls Stop, and
 // Start itself stops everything when it returns an error.
 func Start(ctx context.Context, cfg Config) (*Runtime, error) {
-	if err := CheckSELinux(cfg.Server.SELinux); err != nil {
-		return nil, err
-	}
 	if err := requireServer(cfg.Server); err != nil {
 		return nil, err
 	}

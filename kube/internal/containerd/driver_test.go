@@ -59,3 +59,34 @@ func TestCgroupDriverIsRequired(t *testing.T) {
 		t.Fatal("accepted an unknown driver")
 	}
 }
+
+func TestLabelsReachContainerd(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		dir := t.TempDir()
+		args := []string{
+			"edgelet-kube", ChildArg,
+			"--address", filepath.Join(dir, "containerd.sock"),
+			"--root", filepath.Join(dir, "root"),
+			"--state", filepath.Join(dir, "state"),
+			"--cgroup-driver=systemd",
+		}
+		if want {
+			args = append(args, "--selinux=true")
+		}
+		settings, err := ParseChildArgs(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plugins, ok := configMap(settings, nil)["plugins"].(map[string]any)
+		if !ok {
+			t.Fatal("no plugins")
+		}
+		runtime, ok := plugins["io.containerd.cri.v1.runtime"].(map[string]any)
+		if !ok {
+			t.Fatal("no runtime plugin")
+		}
+		if got := runtime["enable_selinux"]; got != want {
+			t.Errorf("enable_selinux %v, want %v", got, want)
+		}
+	}
+}

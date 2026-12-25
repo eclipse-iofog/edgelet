@@ -32,7 +32,7 @@ func TestMountsBelow(t *testing.T) {
 32 31 0:5 / /run/edgelet-kube/a/with\040space rw - proc a rw
 `
 	want := []string{"/run/edgelet-kube/a/with space", "/run/edgelet-kube/a"}
-	if got := mountsBelow(info, "/run/edgelet-kube"); !slices.Equal(got, want) {
+	if got := MountsBelow(info, "/run/edgelet-kube"); !slices.Equal(got, want) {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -168,7 +168,7 @@ func TestUnmountBelowLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if left := mountsBelow(string(info), root); len(left) != 0 {
+	if left := MountsBelow(string(info), root); len(left) != 0 {
 		t.Fatalf("still mounted: %v", left)
 	}
 	if err := unmountBelow(filepath.Join(root, "missing")); err != nil {

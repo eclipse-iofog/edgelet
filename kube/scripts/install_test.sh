@@ -91,6 +91,7 @@ int main(int argc, char **argv) {
 		}
 		return 0;
 	}
+	if (strcmp(command, "selinux") == 0) return getenv("SELINUX_FAILS") != NULL;
 	if (strcmp(command, "cleanup") == 0) return getenv("CLEANUP_FAILS") != NULL;
 	if (strcmp(command, "server") != 0) return 2;
 	signal(SIGTERM, quit);
@@ -218,6 +219,49 @@ cmp -s "$work/binary-new" "$bin/edgelet-kube" || fail "a binary with a wrong che
 : >"$work/sums"
 if sh "$install" --init=systemd >"$work/out" 2>&1; then fail "a missing checksum was accepted"; fi
 if sh "$install" --init=systemd --version=v1.1.5 >"$work/out" 2>&1; then fail "an agent release was accepted"; fi
+
+echo "host with SELinux"
+mkdir -p "$ROOT/sys/fs/selinux"
+echo 1 >"$ROOT/sys/fs/selinux/enforce"
+cat >"$work/stubs/semodule" <<EOF
+#!/bin/sh
+if [ -e "$work/policy" ]; then echo container; fi
+EOF
+cat >"$work/stubs/dnf" <<EOF
+#!/bin/sh
+echo "\$*" >>"$work/dnf.log"
+if [ -n "\${DNF_FAILS:-}" ]; then echo "no network"; exit 1; fi
+: >"$work/policy"
+EOF
+cat >"$work/stubs/restorecon" <<EOF
+#!/bin/sh
+echo "\$*" >>"$work/restorecon.log"
+EOF
+chmod 0755 "$work/stubs/semodule" "$work/stubs/dnf" "$work/stubs/restorecon"
+if DNF_FAILS=1 sh "$install" --init=systemd --bin-path="$work/binary" --no-start >"$work/out" 2>&1; then fail "an install without the container policy succeeded"; fi
+need 'package container-selinux is needed' "$work/out"
+cmp -s "$work/binary-new" "$bin/edgelet-kube" || fail "the binary was replaced without the container policy"
+echo 0 >"$ROOT/sys/fs/selinux/enforce"
+DNF_FAILS=1 SELINUX_FAILS=1 sh "$install" --init=systemd --bin-path="$work/binary-new" --no-start >"$work/out" 2>&1 || fail "a permissive host without the container policy was refused"
+need 'container-selinux is missing' "$work/out"
+need 'Before SELinux enforces, run' "$work/out"
+echo 1 >"$ROOT/sys/fs/selinux/enforce"
+if SELINUX_FAILS=1 sh "$install" --init=systemd --bin-path="$work/binary-new" --no-start >"$work/out" 2>&1; then fail "an install without our policy succeeded on an enforcing host"; fi
+need "bin/edgelet-kube\$" "$work/restorecon.log"
+rm -f "$work/policy"
+: >"$RECORD/calls"
+sh "$install" --init=systemd --bin-path="$work/binary-new" --no-start >"$work/out" 2>&1 || fail "install with SELinux"
+need '^install -y container-selinux$' "$work/dnf.log"
+need '^selinux$' "$RECORD/calls"
+: >"$RECORD/calls"
+: >"$work/dnf.log"
+cp "$ROOT/etc/edgelet-kube/config.yaml" "$work/config.yaml"
+echo 'selinux: false' >>"$ROOT/etc/edgelet-kube/config.yaml"
+sh "$install" --init=systemd --bin-path="$work/binary-new" --no-start >"$work/out" 2>&1 || fail "install with SELinux turned off"
+if [ -s "$RECORD/calls" ] || [ -s "$work/dnf.log" ]; then fail "selinux: false did not keep the installer away from SELinux"; fi
+cp "$work/config.yaml" "$ROOT/etc/edgelet-kube/config.yaml"
+mv "$ROOT/sys" "$work/sys"
+: >"$work/systemctl.log"
 
 echo "options"
 for option in --bin-path= --bin-path="$work/missing" --images="$work/missing" --init=launchd --init=procd --unknown; do

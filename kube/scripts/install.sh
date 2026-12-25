@@ -103,6 +103,50 @@ check_other_kubernetes() {
 	if port_used 280A; then die "port 10250 is in use. kubelet needs it"; fi
 }
 
+# selinux_host: the host runs SELinux, and the settings do not turn it off here.
+selinux_host() {
+	if [ ! -e "$ROOT/sys/fs/selinux/enforce" ]; then return 1; fi
+	case $(config_value selinux) in
+	false | False | FALSE) return 1 ;;
+	esac
+}
+
+# selinux_required: the server does not start here without our policy.
+selinux_required() {
+	if [ "$(cat "$ROOT/sys/fs/selinux/enforce")" = 1 ]; then return 0; fi
+	case $(config_value selinux) in
+	true | True | TRUE) return 0 ;;
+	esac
+	return 1
+}
+
+# prepare_selinux installs the container policy of the distribution. Ours is a
+# small addition to it. A permissive host gets it as well, so that it can
+# enforce later, but it also runs pods without it.
+prepare_selinux() {
+	if ! selinux_host; then return 0; fi
+	if command -v semodule >/dev/null 2>&1 && semodule -l | grep -q '^container\([[:space:]]\|$\)'; then return 0; fi
+	say "This host runs SELinux. Installing the package container-selinux"
+	say "This can update the SELinux policy of the host. New SSH logins can fail until it is done"
+	for tool in dnf yum; do
+		if command -v "$tool" >/dev/null 2>&1; then
+			if "$tool" install -y container-selinux >"$WORK/packages" 2>&1; then return 0; fi
+			tail -n 5 "$WORK/packages" >&2
+			break
+		fi
+	done
+	if selinux_required; then
+		die "the package container-selinux is needed on a host with SELinux. Install it and run this script again"
+	fi
+	say "WARNING: the package container-selinux is missing. SELinux is permissive, so pods run, but without a label"
+}
+
+check_apparmor() {
+	if [ -d "$ROOT/sys/kernel/security/apparmor" ] && [ ! -e "$ROOT/sbin/apparmor_parser" ]; then
+		say "WARNING: AppArmor is on, but apparmor_parser is missing, so containers run without a profile. Install the package apparmor"
+	fi
+}
+
 architecture() {
 	case $(uname -m) in
 	x86_64 | amd64) echo amd64 ;;
@@ -170,6 +214,9 @@ install_binary() {
 	fi
 	# The running server keeps the old file open, so the file is replaced, not written.
 	mv -f "$ROOT$PROGRAM.new" "$ROOT$PROGRAM"
+	# In an upgrade the policy is there already. The server does not start
+	# from a file without its label, also when a later step fails.
+	if selinux_host && command -v restorecon >/dev/null 2>&1; then restorecon "$ROOT$PROGRAM" || true; fi
 	say "Installed $PROGRAM"
 }
 
@@ -249,6 +296,8 @@ fi
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK:?}"' EXIT
 if [ -z "$BIN_PATH" ]; then fetch_release; fi
+prepare_selinux
+check_apparmor
 
 install_binary
 link_clients
@@ -258,6 +307,14 @@ if [ -n "$IMAGES" ]; then
 	mkdir -p "$ROOT$DATA_DIR/agent/images"
 	cp "$IMAGES" "$ROOT$DATA_DIR/agent/images/"
 	say "Added the images of $IMAGES"
+fi
+# The files need their labels before the first pod starts.
+if selinux_host; then
+	say "Installing the SELinux policy of edgelet-kube"
+	if ! "$ROOT$PROGRAM" selinux install; then
+		if selinux_required; then die "the SELinux policy was not installed. The lines above say why. Then run this script again"; fi
+		say "WARNING: SELinux is permissive, so pods run, but without a label. Before SELinux enforces, run: edgelet-kube selinux install"
+	fi
 fi
 if [ "$INIT" = unknown ]; then
 	die "the init system of this host is not known, so no service was installed. Let it run this command as root, or use --init: $PROGRAM $ARGUMENTS"

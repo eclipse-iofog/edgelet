@@ -165,6 +165,7 @@ var setters = map[string]setter{
 	"snapshotter":                       stringField("snapshotter", func(srv *Server) *string { return &srv.Snapshotter }),
 	"prefer-bundled-bin":                boolField("prefer-bundled-bin", func(srv *Server) *bool { return &srv.PreferBundledBin }),
 	"selinux":                           boolField("selinux", func(srv *Server) *bool { return &srv.SELinux }),
+	"seccomp-default":                   boolField("seccomp-default", func(srv *Server) *bool { return &srv.SeccompDefault }),
 	"protect-kernel-defaults":           boolField("protect-kernel-defaults", func(srv *Server) *bool { return &srv.ProtectKernelDefaults }),
 	"secrets-encryption":                boolField("secrets-encryption", func(srv *Server) *bool { return &srv.SecretsEncryption }),
 	"private-registry":                  stringField("private-registry", func(srv *Server) *string { return &srv.PrivateRegistry }),
