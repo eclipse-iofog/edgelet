@@ -13,10 +13,11 @@ func TestContainerSecuritySettings(t *testing.T) {
 		seccomp, selinux bool
 		bad              string
 	}{
-		"not set":       {seccomp: true},
-		"both changed":  {yaml: "    seccompDefault: \"off\"\n    selinux: \"on\"\n", selinux: true},
-		"without quote": {yaml: "    selinux: true\n", seccomp: true, bad: "with the quotes"},
-		"typing error":  {yaml: "    selinux: \"yess\"\n", seccomp: true, bad: "selinux must be"},
+		"not set":        {seccomp: true},
+		"both changed":   {yaml: "    seccompDefault: \"off\"\n    selinux: \"on\"\n", selinux: true},
+		"without quotes": {yaml: "    seccompDefault: false\n    selinux: true\n", selinux: true},
+		"empty":          {yaml: "    selinux:\n", seccomp: true, bad: "selinux must be"},
+		"typing error":   {yaml: "    selinux: \"yess\"\n", seccomp: true, bad: "selinux must be"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
@@ -34,7 +35,7 @@ func TestContainerSecuritySettings(t *testing.T) {
 				t.Errorf("seccompDefault %t, selinux %t", cfg.SeccompDefault, cfg.SELinux)
 			}
 			err = ValidateConfig(cfg)
-			if test.bad == "" && err != nil && strings.Contains(err.Error(), "with the quotes") {
+			if test.bad == "" && err != nil && strings.Contains(err.Error(), "must be on or off") {
 				t.Errorf("refused: %v", err)
 			}
 			if test.bad != "" && (err == nil || !strings.Contains(err.Error(), test.bad)) {

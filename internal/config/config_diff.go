@@ -141,5 +141,5 @@ func watchdogEnabledEqual(incoming string, current bool) bool {
 }
 
 func devModeEqual(incoming string, current bool) bool {
-	return (strings.ToLower(strings.TrimSpace(incoming)) != "off") == current
+	return !isOff(incoming) == current
 }

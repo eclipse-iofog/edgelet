@@ -393,7 +393,7 @@ func (c *Config) setConfigField(fieldName, value, _ string) error {
 		}
 
 	case "devMode":
-		c.DevMode = strings.ToLower(value) != "off"
+		c.DevMode = !isOff(value)
 		if err := c.setYamlProperty("devMode", value); err != nil {
 			logging.LogWarn(setConfigModuleName, fmt.Sprintf("Failed to persist config property: %v", err))
 		}

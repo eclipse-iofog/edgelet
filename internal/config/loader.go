@@ -193,7 +193,7 @@ func loadConfigValues(cfg *Config) {
 	cfg.LogFileCount = parseInt("logFileCount", "10")
 	cfg.StatusFrequency = parseInt("statusFrequency", "10")
 	cfg.ChangeFrequency = parseInt("changeFrequency", "20")
-	cfg.WatchdogEnabled = getProp("watchdogEnabled", "off") != "off"
+	cfg.WatchdogEnabled = !isOff(getProp("watchdogEnabled", "off"))
 	cfg.EdgeGuardFrequency = parseInt64("edgeGuardFrequency", "0")
 	if cfg.IOFogUUID == "" && cfg.EdgeGuardFrequency > 0 {
 		cfg.EdgeGuardFrequency = 0
@@ -207,7 +207,7 @@ func loadConfigValues(cfg *Config) {
 	if cfg.LogReconcileCycleEveryNTicks < 1 {
 		cfg.LogReconcileCycleEveryNTicks = 60
 	}
-	cfg.DevMode = getProp("devMode", "off") != "off"
+	cfg.DevMode = !isOff(getProp("devMode", "off"))
 	cfg.ShutdownGracePeriodSeconds = parseInt("shutdownGracePeriodSeconds", "90")
 	if cfg.ShutdownGracePeriodSeconds < 1 {
 		cfg.ShutdownGracePeriodSeconds = 90

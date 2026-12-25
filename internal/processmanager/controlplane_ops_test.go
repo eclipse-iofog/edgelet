@@ -315,3 +315,51 @@ func TestRestartControlPlaneKeepsPrivateVolumeDirs(t *testing.T) {
 		}
 	}
 }
+
+// A reconcile pass between the removal of the old controller container and the
+// start of the new one must not start a container too.
+func TestControlPlaneCommandsKeepReconcileAway(t *testing.T) {
+	for name, command := range map[string]func(*ProcessManager, *models.ControlPlaneDeployment) error{
+		"restart": func(pm *ProcessManager, dep *models.ControlPlaneDeployment) error {
+			return pm.RestartControlPlaneDeployment(dep, false)
+		},
+		"apply": func(pm *ProcessManager, dep *models.ControlPlaneDeployment) error {
+			return pm.SyncApplyControlPlaneDeployment(dep, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			openLocalReconcileTestDB(t)
+			uuid := "cp-busy-" + name
+			eng := &controlPlaneRestartTrackEngine{}
+			eng.workload = &engine.Container{ID: "old-cid", Labels: map[string]string{workloadmeta.LabelMicroserviceUID: uuid}}
+			pm := &ProcessManager{logger: logging.NewModuleLogger("test-process-manager"), engineName: "edgelet", engine: eng}
+			pm.containerManager = NewContainerManager(eng, nil, "edgelet")
+
+			launches := 0
+			pm.launchControlPlaneFn = func(*models.ControlPlaneDeployment, int64) { launches++ }
+			pm.recreateControlPlaneFn = func(*models.ControlPlaneDeployment, bool, int64) error {
+				eng.workload = nil
+				pm.reconcileControlPlane()
+				return nil
+			}
+
+			dep := controlPlaneRestartTestDeployment(uuid)
+			if err := store.GetInstance().UpsertSystemControlPlane(dep); err != nil {
+				t.Fatal(err)
+			}
+			if err := command(pm, dep); err != nil {
+				t.Fatal(err)
+			}
+			if launches != 0 {
+				t.Errorf("reconcile started %d more containers", launches)
+			}
+			if !pm.ReconcilePending(uuid) {
+				t.Error("no new pass was requested")
+			}
+			pm.reconcileControlPlane()
+			if launches != 1 {
+				t.Errorf("reconcile after the command started %d containers for a missing one", launches)
+			}
+		})
+	}
+}
