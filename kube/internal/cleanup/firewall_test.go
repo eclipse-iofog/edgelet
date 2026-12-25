@@ -53,10 +53,61 @@ COMMIT
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := removal(saved, pods, []string{"CNI-empty", "CNI-gone"}); got != want {
+	if got := removal(saved, podChoice(pods, "CNI-empty", "CNI-gone")); got != want {
 		t.Fatalf("got:\n%s", got)
 	}
-	if got := removal("*nat\n:DOCKER - [0:0]\nCOMMIT\n", pods, nil); got != "" {
+	if got := removal("*nat\n:DOCKER - [0:0]\nCOMMIT\n", podChoice(pods)); got != "" {
 		t.Fatalf("nothing to remove, got %q", got)
+	}
+}
+
+func podChoice(pods *net.IPNet, known ...string) choice {
+	return func(chains, rules []string) map[string]bool { return podRules(chains, rules, pods, known) }
+}
+
+func TestRemovalOfPolicies(t *testing.T) {
+	const saved = `*filter
+:INPUT ACCEPT [0:0]
+:KUBE-FIREWALL - [0:0]
+:KUBE-NWPLCY-DEFAULT - [0:0]
+:KUBE-POD-FW-A - [0:0]
+:KUBE-POD-IPV6 - [0:0]
+:KUBE-ROUTER-INPUT - [0:0]
+-A INPUT -j KUBE-POD-IPV6
+-A INPUT -m comment --comment "kube-router netpol - 4IA2OSFRMVNDXBVV" -j KUBE-ROUTER-INPUT
+-A INPUT -j KUBE-FIREWALL
+-A KUBE-ROUTER-INPUT -s 10.42.0.2/32 -j KUBE-POD-FW-A
+COMMIT
+`
+	const want = `*filter
+:KUBE-NWPLCY-DEFAULT - [0:0]
+:KUBE-POD-FW-A - [0:0]
+:KUBE-POD-IPV6 - [0:0]
+:KUBE-ROUTER-INPUT - [0:0]
+-D INPUT -j KUBE-POD-IPV6
+-D INPUT -m comment --comment "kube-router netpol - 4IA2OSFRMVNDXBVV" -j KUBE-ROUTER-INPUT
+-X KUBE-NWPLCY-DEFAULT
+-X KUBE-POD-FW-A
+-X KUBE-POD-IPV6
+-X KUBE-ROUTER-INPUT
+COMMIT
+`
+	if got := removal(saved, policyRules); got != want {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
+func TestPolicySet(t *testing.T) {
+	for name, want := range map[string]bool{
+		"KUBE-SRC-ABCDEF":      true,
+		"KUBE-DST-ABCDEF":      true,
+		"TMP-ABCDEFGHIJKLMN23": true,
+		"TMP-other":            false,
+		"KUBE-CLUSTER-IP":      false,
+		"f2b-sshd":             false,
+	} {
+		if policySet.MatchString(name) != want {
+			t.Errorf("%s: want %v", name, want)
+		}
 	}
 }

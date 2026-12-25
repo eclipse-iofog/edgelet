@@ -18,6 +18,9 @@ const (
 	bridgeModule = "br_netfilter"
 	ipForward    = "net/ipv4/ip_forward"
 	bridgeCall   = "net/bridge/bridge-nf-call-iptables"
+	// bridgeCallIPv6 lets the rules see IPv6 between two pods.
+	bridgeCallIPv6 = "net/bridge/bridge-nf-call-ip6tables"
+	ipv6           = "net/ipv6"
 	// modprobeTimeout limits one try to load a kernel module.
 	modprobeTimeout = 30 * time.Second
 )
@@ -26,6 +29,8 @@ const (
 type Config struct {
 	// ProtectKernelDefaults leaves kernel modules and sysctls unchanged.
 	ProtectKernelDefaults bool
+	// FilterIPv6 turns on bridge filtering for IPv6 as well.
+	FilterIPv6 bool
 	// BundledBin is the directory with the bundled modprobe. It is used when
 	// the host has none.
 	BundledBin string
@@ -53,7 +58,11 @@ func prepareKernel(ctx context.Context, sys string, cfg Config, load func(contex
 		}
 		_, _ = fmt.Fprintf(cfg.Log, "edgelet-kube: loaded the kernel module %s\n", bridgeModule)
 	}
-	for _, name := range []string{ipForward, bridgeCall} {
+	names := []string{ipForward, bridgeCall}
+	if _, err := os.Stat(filepath.Join(sys, ipv6)); err == nil && cfg.FilterIPv6 {
+		names = append(names, bridgeCallIPv6)
+	}
+	for _, name := range names {
 		if err := turnOn(sys, name, cfg.Log); err != nil {
 			return err
 		}

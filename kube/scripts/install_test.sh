@@ -263,6 +263,21 @@ cp "$work/config.yaml" "$ROOT/etc/edgelet-kube/config.yaml"
 mv "$ROOT/sys" "$work/sys"
 : >"$work/systemctl.log"
 
+echo "kernel without ipset support"
+modules=$ROOT/lib/modules/$(uname -r)
+mkdir -p "$modules/kernel"
+for module in ip_set ip_set_hash_ip ip_set_hash_net xt_physdev xt_multiport; do
+	echo "kernel/net/$module.ko" >>"$modules/modules.builtin"
+done
+: >"$modules/kernel/xt_NFLOG.ko.zst"
+sh "$install" --init=systemd --bin-path="$work/binary" --no-start >"$work/out" 2>&1 || fail "install without xt_set"
+need 'NetworkPolicy objects will have no effect. The kernel modules are missing: xt_set$' "$work/out"
+cp "$ROOT/etc/edgelet-kube/config.yaml" "$work/config.yaml"
+echo 'disable-network-policy: true' >>"$ROOT/etc/edgelet-kube/config.yaml"
+sh "$install" --init=systemd --bin-path="$work/binary" --no-start >"$work/out" 2>&1 || fail "install without policies"
+if grep -q NetworkPolicy "$work/out"; then fail "a warning about policies that are off"; fi
+cp "$work/config.yaml" "$ROOT/etc/edgelet-kube/config.yaml"
+
 echo "options"
 for option in --bin-path= --bin-path="$work/missing" --images="$work/missing" --init=launchd --init=procd --unknown; do
 	if sh "$install" "$option" >/dev/null 2>&1; then fail "$option was accepted"; fi

@@ -141,7 +141,7 @@ func serve() error {
 			_, _ = fmt.Printf("edgelet-kube: moved to cgroup %s\n", group)
 		}
 	}
-	if err := prepareHost(ctx, loaded.ProtectKernelDefaults); err != nil {
+	if err := prepareHost(ctx, loaded); err != nil {
 		return err
 	}
 	// The containerd child inherits PATH. The bridge plugin looks up iptables there.
@@ -205,7 +205,7 @@ func serve() error {
 
 // prepareHost readies the kernel and the mounts for pods. Without root it
 // changes nothing, and the server then stops at the runtime directories.
-func prepareHost(ctx context.Context, protectKernel bool) error {
+func prepareHost(ctx context.Context, loaded config.Server) error {
 	if os.Geteuid() != 0 {
 		return nil
 	}
@@ -214,7 +214,12 @@ func prepareHost(ctx context.Context, protectKernel bool) error {
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
-	return host.Prepare(ctx, host.Config{ProtectKernelDefaults: protectKernel, BundledBin: filepath.Dir(exe), Log: os.Stdout})
+	return host.Prepare(ctx, host.Config{
+		ProtectKernelDefaults: loaded.ProtectKernelDefaults,
+		FilterIPv6:            !loaded.DisableNetworkPolicy,
+		BundledBin:            filepath.Dir(exe),
+		Log:                   os.Stdout,
+	})
 }
 
 // containerdFailure is the reason ctx ended when containerd could not be kept

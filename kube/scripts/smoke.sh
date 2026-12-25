@@ -79,6 +79,7 @@ require_file "$bindir/cni"
 require_file "$bindir/ip"
 require_file "$bindir/busybox"
 require_file "$bindir/aux/xtables-nft-multi"
+require_file "$bindir/aux/ipset"
 for name in iptables iptables-save iptables-restore ip6tables ip6tables-save ip6tables-restore; do
 	require_link "$bindir/aux/$name" xtables-nft-multi
 done

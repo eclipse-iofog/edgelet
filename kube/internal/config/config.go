@@ -118,6 +118,8 @@ type Server struct {
 
 	// Disable is the addon names to leave off.
 	Disable []string
+	// DisableNetworkPolicy leaves NetworkPolicy objects without effect.
+	DisableNetworkPolicy bool
 	// DisableHelmController leaves the Helm controller off.
 	DisableHelmController bool
 	// DefaultLocalStoragePath is the local-path volume directory.
