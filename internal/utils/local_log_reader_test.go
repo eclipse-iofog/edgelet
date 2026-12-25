@@ -151,6 +151,20 @@ func TestLocalLogReader_FollowNoRotationDoesNotReplay(t *testing.T) {
 	}
 }
 
+// appendToLog adds text as a logger does. os.WriteFile empties the file first,
+// and a reader that looks at that moment takes it for a rotation.
+func appendToLog(path, text string) error {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- test file
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString(text); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
 func TestLocalLogReader_FollowAppendEmitsOnlyNewLines(t *testing.T) {
 	tmpDir := t.TempDir()
 	logFile := filepath.Join(tmpDir, latestLogFile)
@@ -167,7 +181,7 @@ func TestLocalLogReader_FollowAppendEmitsOnlyNewLines(t *testing.T) {
 	t.Cleanup(reader.Stop)
 
 	waitForLineCount(t, handler, 2, 2*time.Second)
-	if err := os.WriteFile(logFile, []byte("line1\nline2\nline3\n"), 0o600); err != nil {
+	if err := appendToLog(logFile, "line3\n"); err != nil {
 		t.Fatalf("failed to append test line: %v", err)
 	}
 	waitForLineCount(t, handler, 3, 2*time.Second)
@@ -198,7 +212,7 @@ func TestLocalLogReader_FollowRotationTruncateReopensAndContinues(t *testing.T) 
 		t.Fatalf("failed to rewrite rotated log file: %v", err)
 	}
 	waitForLineCount(t, handler, 4, 2*time.Second)
-	if err := os.WriteFile(logFile, []byte("new-a\nnew-b\n"), 0o600); err != nil {
+	if err := appendToLog(logFile, "new-b\n"); err != nil {
 		t.Fatalf("failed to append after rotation: %v", err)
 	}
 	waitForLineCount(t, handler, 5, 2*time.Second)
