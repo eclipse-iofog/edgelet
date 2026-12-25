@@ -331,7 +331,7 @@ func unmountBelow(dir string) error {
 		if err != nil {
 			return fmt.Errorf("read mounts: %w", err)
 		}
-		points := mountsBelow(string(body), dir)
+		points := MountsBelow(string(body), dir)
 		if len(points) == 0 {
 			return nil
 		}
@@ -344,8 +344,8 @@ func unmountBelow(dir string) error {
 	return fmt.Errorf("mounts below %s keep coming back", dir)
 }
 
-// mountsBelow lists the mount points at and below dir, the newest first.
-func mountsBelow(mountinfo, dir string) []string {
+// MountsBelow lists the mount points at and below dir, the newest first.
+func MountsBelow(mountinfo, dir string) []string {
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	var points []string
 	for line := range strings.Lines(mountinfo) {

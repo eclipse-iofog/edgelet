@@ -52,6 +52,8 @@ type Settings struct {
 	// CgroupDriver is used by crun and every discovered runc-type runtime.
 	// Kubelet asks containerd for it. The server always passes it.
 	CgroupDriver cgroup.Driver
+	// SELinux gives every container its own SELinux label.
+	SELinux bool
 	// StopWithParent stops containerd when the server that started it ends.
 	// StartChild sets it and passes the pipe it needs.
 	StopWithParent bool
@@ -104,6 +106,12 @@ func ParseChildArgs(args []string) (Settings, error) {
 				return Settings{}, err
 			}
 			settings.CgroupDriver = driver
+		case "selinux":
+			flag, err := strconv.ParseBool(value)
+			if err != nil {
+				return Settings{}, errors.New("selinux requires true or false")
+			}
+			settings.SELinux = flag
 		case "disable-default-registry-endpoint":
 			flag, err := strconv.ParseBool(value)
 			if err != nil {
@@ -349,7 +357,7 @@ func configMap(s Settings, auths map[string]registries.Auth) map[string]any {
 			},
 			"io.containerd.cri.v1.images": imagePlugin(s, auths),
 			"io.containerd.cri.v1.runtime": map[string]any{
-				"enable_selinux": false,
+				"enable_selinux": s.SELinux,
 				"containerd": map[string]any{
 					"default_runtime_name": RuntimeName,
 					"runtimes":             runtimes,

@@ -7,6 +7,9 @@ const (
 	// FatPath is the fat runtime path inside the bundle.
 	FatPath = "bin/" + FatName
 
+	// Program is where the binary is installed.
+	Program = "/usr/local/bin/edgelet-kube"
+
 	// DefaultDataDir is the data directory when no flag or environment variable is set.
 	DefaultDataDir = "/var/lib/edgelet-kube"
 	// DataDirEnv is the environment variable for the data directory.
@@ -20,12 +23,14 @@ const (
 	StopPodsCommand = "stop-pods"
 	// CleanupCommand removes all pods and what they leave on the host.
 	CleanupCommand = "cleanup"
+	// SELinuxCommand installs, checks, or removes the SELinux policy module.
+	SELinuxCommand = "selinux"
 )
 
 // Runtime reports whether name is a command of the fat runtime itself.
 func Runtime(name string) bool {
 	switch name {
-	case ServerCommand, StopPodsCommand, CleanupCommand:
+	case ServerCommand, StopPodsCommand, CleanupCommand, SELinuxCommand:
 		return true
 	default:
 		return false

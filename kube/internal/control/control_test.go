@@ -49,23 +49,6 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
-func TestSELinuxRejectedWithoutHostSupport(t *testing.T) {
-	orig := hostSELinux
-	t.Cleanup(func() { hostSELinux = orig })
-
-	hostSELinux = func() bool { return false }
-	if err := CheckSELinux(false); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckSELinux(true); err == nil {
-		t.Fatal("expected a startup error")
-	}
-	hostSELinux = func() bool { return true }
-	if err := CheckSELinux(true); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestArgumentsUseConfiguredNetworks(t *testing.T) {
 	srv := config.Defaults()
 	srv.ClusterCIDR = "10.20.0.0/16"
@@ -327,6 +310,7 @@ func TestReadyz(t *testing.T) {
 		"--bind-address=" + srv.NodeIP,
 		"--cluster-cidr=" + srv.ClusterCIDR,
 		"--cgroup-driver=systemd",
+		"--seccomp-default=true",
 	} {
 		if !strings.Contains(seen, want) {
 			t.Fatalf("missing %s\n%s", want, seen)
@@ -486,6 +470,7 @@ func TestKubeletAndProxyUseNodeNetwork(t *testing.T) {
 		"--proxy-mode=iptables",
 		"--cluster-cidr=10.20.0.0/16",
 		"--cgroup-driver=systemd",
+		"--seccomp-default=true",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s\n%s", want, joined)
