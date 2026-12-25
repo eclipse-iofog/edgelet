@@ -8,8 +8,7 @@ import (
 )
 
 // readSwitch reads an on or off setting of the profile. Without the key it is
-// fallback. A value without quotes, such as true, arrives here as empty. That
-// is an error, because the operator set something.
+// fallback. An empty value is an error, because the operator set something.
 func readSwitch(profile *models.ProfileConfig, key string, fallback bool) (bool, error) {
 	value, set := profile.Properties[key]
 	if !set {
@@ -29,6 +28,6 @@ func parseSwitch(key, value string) (bool, error) {
 	case "off", "false":
 		return false, nil
 	default:
-		return false, fmt.Errorf("%s must be \"on\" or \"off\", with the quotes", key)
+		return false, fmt.Errorf("%s must be on or off", key)
 	}
 }
