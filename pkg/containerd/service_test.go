@@ -307,6 +307,26 @@ func TestManagedShimCmdlineMatchCatalogHandlers(t *testing.T) {
 			cmdline: "crun\x00--root\x00/run/edgelet",
 			want:    false,
 		},
+		{
+			name:    "shim with a full path",
+			cmdline: "/var/lib/edgelet/data/current/bin/containerd-shim-runc-v2\x00-namespace\x00k8s.io\x00-id\x00a1\x00-address\x00" + socket + "\x00",
+			want:    true,
+		},
+		{
+			name:    "shell command that names a shim and the socket",
+			cmdline: "bash\x00-c\x00EDGELET_WASM_NAME_SPIN=containerd-shim-spin-v2 SOCKET=" + socket + " install.sh\x00",
+			want:    false,
+		},
+		{
+			name:    "command with a shim and the socket as arguments",
+			cmdline: "install.sh\x00containerd-shim-spin-v2\x00" + socket + "\x00",
+			want:    false,
+		},
+		{
+			name:    "socket path only as a prefix",
+			cmdline: "containerd-shim-runc-v2\x00-address\x00" + socket + ".ttrpc\x00",
+			want:    false,
+		},
 	}
 
 	for _, tc := range cases {
