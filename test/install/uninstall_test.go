@@ -199,6 +199,32 @@ func TestUninstallStopsMicroservicesOfOldVersion(t *testing.T) {
 	}
 }
 
+// A process can end while the script reads the process list.
+func TestMicroservicePids(t *testing.T) {
+	const shim = "/bin/containerd-shim-runc-v2\x00-address\x00/run/edgelet/containerd.sock\x00"
+	root := t.TempDir()
+	writeAt(t, filepath.Join(root, "proc/1/cmdline"), shim)
+	if err := os.Mkdir(filepath.Join(root, "proc/2"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, filepath.Join(root, "proc/3/cmdline"), shim)
+	writeAt(t, filepath.Join(root, "proc/4/cmdline"), "/bin/sh\x00-c\x00"+shim)
+
+	_, functions, _ := strings.Cut(string(edgelet.UninstallScript), "# ASSEMBLE:SERVICE_BEGIN")
+	functions, _, found := strings.Cut(functions, "# ASSEMBLE:SERVICE_END")
+	if !found {
+		t.Fatal("uninstall.sh has no service functions")
+	}
+	script := "set -e\n" + strings.ReplaceAll(functions, "/proc/", root+"/proc/") + "\nmicroservice_pids\n"
+	out, err := exec.Command("sh", "-c", script).Output() // #nosec G204 -- fixed script
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(out)); strings.Join(got, " ") != "1 3" {
+		t.Errorf("processes = %q, want 1 and 3", got)
+	}
+}
+
 // An earlier installer can have left the service files of another init system.
 // The daemon belongs to one of them.
 func TestUninstallStopsEveryService(t *testing.T) {
