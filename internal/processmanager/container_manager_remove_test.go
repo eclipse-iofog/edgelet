@@ -65,6 +65,7 @@ type removeLocalTestEngine struct {
 	engine.ContainerEngine
 	containers map[string]string // container ID to microservice UUID
 	removeErr  error
+	onStop     func()
 }
 
 func (e *removeLocalTestEngine) container(id string) *engine.Container {
@@ -93,7 +94,12 @@ func (e *removeLocalTestEngine) GetContainer(uuid string) (*engine.Container, er
 
 func (e *removeLocalTestEngine) GetContainerSandboxID(string) (string, error) { return "", nil }
 
-func (e *removeLocalTestEngine) StopContainer(string) error { return nil }
+func (e *removeLocalTestEngine) StopContainer(string) error {
+	if e.onStop != nil {
+		e.onStop()
+	}
+	return nil
+}
 
 func (e *removeLocalTestEngine) RemoveContainer(id string, _ bool) error {
 	if e.removeErr != nil {

@@ -1021,6 +1021,14 @@ func (f *Facade) ResolveMicroserviceID(selector string) (string, error) {
 	return "", errors.New("microservice not found")
 }
 
+// refuseDeletingMicroservice keeps start, stop and restart from canceling a removal.
+func refuseDeletingMicroservice(local *models.LocalDeployedMicroservice) error {
+	if strings.EqualFold(strings.TrimSpace(local.DesiredState), "deleted") {
+		return fmt.Errorf("local microservice %q is deleting", strings.TrimSpace(local.MicroserviceName))
+	}
+	return nil
+}
+
 func (f *Facade) StartRuntimeMicroservice(selector string) (string, error) {
 	uuid, err := f.ResolveMicroserviceID(selector)
 	if err != nil {
@@ -1030,6 +1038,9 @@ func (f *Facade) StartRuntimeMicroservice(selector string) (string, error) {
 		return "", err
 	}
 	if local, localErr := f.db.GetLocalWorkload(uuid); localErr == nil && local != nil {
+		if err := refuseDeletingMicroservice(local); err != nil {
+			return "", err
+		}
 		local.DesiredState = "running"
 		local.RuntimeState = "starting"
 		local.State = local.RuntimeState
@@ -1062,6 +1073,9 @@ func (f *Facade) StopRuntimeMicroservice(selector string) (string, error) {
 		return "", err
 	}
 	if local, localErr := f.db.GetLocalWorkload(uuid); localErr == nil && local != nil {
+		if err := refuseDeletingMicroservice(local); err != nil {
+			return "", err
+		}
 		local.DesiredState = "stopped"
 		local.RuntimeState = "stopping"
 		local.State = local.RuntimeState
@@ -1101,6 +1115,9 @@ func (f *Facade) RestartRuntimeMicroservice(selector string) (string, error) {
 		return "", err
 	}
 	if local, localErr := f.db.GetLocalWorkload(uuid); localErr == nil && local != nil {
+		if err := refuseDeletingMicroservice(local); err != nil {
+			return "", err
+		}
 		local.DesiredState = "running"
 		local.RuntimeState = "restarting"
 		local.State = local.RuntimeState
@@ -1132,6 +1149,11 @@ func isMicroserviceNotFound(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "microservice not found")
 }
 
+// removeLocalMicroservice removes the container of a local microservice. Tests replace it.
+var removeLocalMicroservice = func(uuid, containerID string) error {
+	return processmanager.GetInstance().RemoveLocalMicroservice(uuid, containerID)
+}
+
 func (f *Facade) removeLocalWorkloadRecord(local *models.LocalDeployedMicroservice, cleanup bool) (string, error) {
 	uuid := strings.TrimSpace(local.LocalUUID)
 	nowSec := time.Now().Unix()
@@ -1140,9 +1162,25 @@ func (f *Facade) removeLocalWorkloadRecord(local *models.LocalDeployedMicroservi
 	local.State = local.RuntimeState
 	local.LastTransitionAt = nowSec
 	local.DeletedAt = &nowSec
-	_ = f.db.UpsertLocalWorkload(local)
-	if err := processmanager.GetInstance().RemoveLocalMicroservice(uuid, local.ContainerID); err != nil {
+	// A reconcile that is running now must not write the previous state back.
+	local.Generation++
+	if err := f.db.UpsertLocalWorkload(local); err != nil {
+		return "", err
+	}
+	if cleanup {
+		if err := f.db.AddPersistentVolumeCleanupUUID(uuid); err != nil {
+			return "", err
+		}
+	}
+	if err := removeLocalMicroservice(uuid, local.ContainerID); err != nil {
+		// Keep the record, so that the next reconcile tries again.
+		local.LastError = err.Error()
+		if storeErr := f.db.UpsertLocalWorkload(local); storeErr != nil {
+			err = errors.Join(err, storeErr)
+		}
+		processmanager.GetInstance().MarkReconcile(uuid)
 		logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("remove container of local microservice %s: %v", uuid, err))
+		return "", fmt.Errorf("container of microservice %s is not removed yet, Edgelet will try again: %w", uuid, err)
 	}
 	disk := ""
 	if f.cfg != nil {
@@ -1153,11 +1191,6 @@ func (f *Facade) removeLocalWorkloadRecord(local *models.LocalDeployedMicroservi
 		return "", err
 	}
 	processmanager.GetInstance().MarkReconcile(uuid)
-	if cleanup {
-		if err := f.db.AddPersistentVolumeCleanupUUID(uuid); err != nil {
-			return "", err
-		}
-	}
 	return uuid, nil
 }
 
@@ -1567,13 +1600,27 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 		Generation:         nextGeneration,
 		ObservedGeneration: 0,
 	}
+	// persist stores the deployment. A removal that began in the meantime wins.
+	persist := func() error {
+		pm := processmanager.GetInstance()
+		if !pm.LocalMicroserviceRemovalRequested(deploymentID) {
+			if err := f.UpsertLocalDeployment(localItem); err != nil {
+				return err
+			}
+			if !pm.LocalMicroserviceRemovalRequested(deploymentID) {
+				return nil
+			}
+		}
+		pm.FinishLocalMicroserviceRemoval(localItem, localItem.ContainerID)
+		return fmt.Errorf("local microservice %q: %w", strings.TrimSpace(doc.Metadata.Name), processmanager.ErrLocalMicroserviceRemoved)
+	}
 	if keepContainer {
 		localItem.ContainerID = strings.TrimSpace(existing.ContainerID)
 		localItem.State = "running"
 		localItem.RuntimeState = "running"
 		localItem.ObservedGeneration = localItem.Generation
 		emitDeployProgress(progress, DeployStagePersisting, "saving deployment metadata")
-		if err := f.UpsertLocalDeployment(localItem); err != nil {
+		if err := persist(); err != nil {
 			logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("local deploy persist initial failed deploymentId=%s err=%v", deploymentID, err))
 			return "", nil, err
 		}
@@ -1594,7 +1641,7 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 	// must see this apply as in flight and must not launch the previous spec.
 	localItem.LastStartAttemptAt = time.Now().Unix()
 	emitDeployProgress(progress, DeployStagePersisting, "saving deployment metadata")
-	if err := f.UpsertLocalDeployment(localItem); err != nil {
+	if err := persist(); err != nil {
 		logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("local deploy persist initial failed deploymentId=%s err=%v", deploymentID, err))
 		return "", nil, err
 	}
@@ -1610,7 +1657,7 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 	hostIP := network.GetInstance().GetCurrentIPAddress()
 
 	localItem.LastStartAttemptAt = time.Now().Unix()
-	if err := f.UpsertLocalDeployment(localItem); err != nil {
+	if err := persist(); err != nil {
 		logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("local deploy persist start attempt failed deploymentId=%s err=%v", deploymentID, err))
 		return "", nil, err
 	}
@@ -1625,7 +1672,9 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 			localItem.LastError = models.CatalogWaitingMessage
 			localItem.LastTransitionAt = time.Now().Unix()
 			emitDeployProgress(progress, DeployStagePersisting, "waiting for model download")
-			_ = f.UpsertLocalDeployment(localItem)
+			if err := persist(); errors.Is(err, processmanager.ErrLocalMicroserviceRemoved) {
+				return "", nil, err
+			}
 			logging.LogInfo(runtimeAPIModuleName, fmt.Sprintf("local deploy queued for model download deploymentId=%s name=%s", deploymentID, strings.TrimSpace(doc.Metadata.Name)))
 			return deploymentID, doc, nil
 		}
@@ -1637,7 +1686,7 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 		localItem.LastError = launchErr.Error()
 		localItem.LastTransitionAt = time.Now().Unix()
 		emitDeployProgress(progress, DeployStagePersisting, "saving failed deployment state")
-		_ = f.UpsertLocalDeployment(localItem)
+		_ = persist()
 		logging.LogWarn(runtimeAPIModuleName, fmt.Sprintf("local deploy runtime launch failed deploymentId=%s name=%s err=%v", deploymentID, strings.TrimSpace(doc.Metadata.Name), launchErr))
 		return "", nil, launchErr
 	}
@@ -1648,11 +1697,14 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 	localItem.LastError = ""
 	localItem.LastTransitionAt = time.Now().Unix()
 	emitDeployProgress(progress, DeployStagePersisting, "saving running deployment state")
-	if err := f.UpsertLocalDeployment(localItem); err != nil {
+	if err := persist(); err != nil {
+		if errors.Is(err, processmanager.ErrLocalMicroserviceRemoved) {
+			return "", nil, err
+		}
 		if container, lookupErr := processmanager.GetInstance().GetContainerByID(containerID); lookupErr == nil && container != nil {
 			localItem.ContainerID = container.ID
 			localItem.State = "running"
-			if retryErr := f.UpsertLocalDeployment(localItem); retryErr == nil {
+			if retryErr := persist(); retryErr == nil {
 				emitDeployProgress(progress, DeployStageDone, "deployment completed")
 				logging.LogInfo(runtimeAPIModuleName, fmt.Sprintf("local deploy completed deploymentId=%s containerId=%s", deploymentID, containerID))
 				return deploymentID, doc, nil
