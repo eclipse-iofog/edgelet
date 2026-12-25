@@ -28,7 +28,7 @@ profiles:
 |---------|----------|
 | Profiles | Named property sets; only `currentProfile` is active at runtime. |
 | Property types | Stored as strings in YAML; parsed to numbers/bools on load. |
-| Booleans in YAML | Often `"on"` / `"off"` (for example `watchdogEnabled`, `devMode`, `secureMode`). CLI/API use JSON booleans where applicable. |
+| Booleans in YAML | `on` / `off` or `true` / `false`, with or without quotes (for example `watchdogEnabled`, `devMode`, `secureMode`). Edgelet saves `"on"` / `"off"`. CLI/API use JSON booleans where applicable. |
 | First install | Sample from packaging or `edgelet init-config` (does not overwrite existing file). |
 
 ## How settings are changed
@@ -167,6 +167,15 @@ Columns:
 | `gpsCoordinates` | `--gps-coordinates` / `gpsCoordinates` | No* | Yes† | `0,0` | `lat,lon` string. `POST /v1/system/gps` sets manual coordinates and persists here. †Push sends `latitude`/`longitude` fields, not the raw string. |
 
 \*Controller config JSON may expose latitude/longitude separately on GET; Edgelet maps GPS-related pull keys listed above.
+
+### Container security
+
+Both keys apply to the embedded engine (`edgelet`) only, and need a restart of the service. Microservices that already run keep what they have until they are created again. See [Edgelet container security](container-security.md).
+
+| YAML key | CLI / API | Ctrl pull | Ctrl push | Default | Description |
+|----------|-----------|-----------|-----------|---------|-------------|
+| `seccompDefault` | None | No | No | `"on"` | `on` or `off`: filter the system calls of microservices that are not privileged. YAML only. |
+| `selinux` | None | No | No | `"off"` | `on` or `off`: give every microservice an SELinux label of its own. Run `edgelet selinux install` first. The daemon does not start with `on` on a host without SELinux. YAML only. |
 
 ### Shutdown and control-plane stop
 

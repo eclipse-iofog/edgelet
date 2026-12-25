@@ -346,6 +346,7 @@ helm-controller-arg:
 snapshotter: native
 prefer-bundled-bin: false
 selinux: true
+seccomp-default: false
 protect-kernel-defaults: true
 secrets-encryption: true
 private-registry: /etc/registries.yaml
@@ -421,6 +422,7 @@ disable-default-registry-endpoint: true
 		Snapshotter:                    "native",
 		PreferBundledBin:               false,
 		SELinux:                        true,
+		SeccompDefault:                 false,
 		ProtectKernelDefaults:          true,
 		SecretsEncryption:              true,
 		PrivateRegistry:                "/etc/registries.yaml",

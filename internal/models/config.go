@@ -1,5 +1,11 @@
 package models
 
+import (
+	"fmt"
+
+	"gopkg.in/yaml.v3"
+)
+
 // YamlConfig represents the root YAML configuration structure
 type YamlConfig struct {
 	CurrentProfile string                    `json:"currentProfile" yaml:"currentProfile"`
@@ -46,27 +52,52 @@ func (p *ProfileConfig) SetProperty(key, value string) {
 	}
 }
 
-// UnmarshalYAML custom unmarshaling to handle flexible YAML structure
-func (p *ProfileConfig) UnmarshalYAML(unmarshal func(any) error) error {
+// UnmarshalYAML reads every property as text. Numbers keep the text of the
+// file, and true and false become on and off, the values that a save writes.
+// A value that is not a scalar has no text and stays empty.
+func (p *ProfileConfig) UnmarshalYAML(value *yaml.Node) error {
 	if p.Properties == nil {
 		p.Properties = make(map[string]string)
 	}
 
-	var m map[string]any
-	if err := unmarshal(&m); err != nil {
+	var m map[string]yaml.Node
+	if err := value.Decode(&m); err != nil {
 		return err
 	}
-
-	for k, v := range m {
-		if str, ok := v.(string); ok {
-			p.Properties[k] = str
-		} else {
-			// Convert non-string values to string
-			p.Properties[k] = ""
+	for key := range m {
+		node := m[key]
+		text, err := scalarText(&node)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
 		}
+		p.Properties[key] = text
 	}
 
 	return nil
+}
+
+func scalarText(node *yaml.Node) (string, error) {
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	if node.Kind != yaml.ScalarNode {
+		return "", nil
+	}
+	switch node.ShortTag() {
+	case "!!null":
+		return "", nil
+	case "!!bool":
+		var on bool
+		if err := node.Decode(&on); err != nil {
+			return "", err
+		}
+		if on {
+			return "on", nil
+		}
+		return "off", nil
+	default:
+		return node.Value, nil
+	}
 }
 
 // MarshalYAML custom marshaling to output as map

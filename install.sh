@@ -1846,6 +1846,10 @@ if [ "$OS" = linux ]; then
     fi
 fi
 
+if [ -e /sys/fs/selinux/enforce ] && semodule -l 2>/dev/null | grep -q '^edgelet\([[:space:]]\|$\)'; then
+    semodule -r edgelet || info "Could not remove the SELinux policy module. Do it with: semodule -r edgelet"
+fi
+
 rm -f "$BINARY_PATH"
 info "Binary removed."
 
@@ -3787,6 +3791,10 @@ if [ "$OS" = linux ]; then
     fi
 fi
 
+if [ -e /sys/fs/selinux/enforce ] && semodule -l 2>/dev/null | grep -q '^edgelet\([[:space:]]\|$\)'; then
+    semodule -r edgelet || info "Could not remove the SELinux policy module. Do it with: semodule -r edgelet"
+fi
+
 rm -f "$BINARY_PATH"
 info "Binary removed."
 
@@ -4388,6 +4396,24 @@ install_binary_file() {
     info "Installed ${_dest}"
 }
 
+# refresh_selinux gives a new binary its label. Without it, Edgelet runs in the
+# wrong SELinux domain and microservices lose their labels.
+refresh_selinux() {
+    [ -e /sys/fs/selinux/enforce ] || return 0
+    command -v semodule >/dev/null 2>&1 || return 0
+    semodule -l 2>/dev/null | grep -q '^edgelet\([[:space:]]\|$\)' || return 0
+    "$BINARY_PATH" selinux install && return 0
+    # An older version does not have the command.
+    restorecon "$BINARY_PATH" || info "WARNING: ${BINARY_PATH} has no SELinux label. Run: edgelet selinux install"
+}
+
+check_apparmor() {
+    [ "$CONTAINER_ENGINE" = "edgelet" ] || return 0
+    if [ -d /sys/kernel/security/apparmor ] && [ ! -e /sbin/apparmor_parser ]; then
+        info "WARNING: AppArmor is on, but apparmor_parser is missing, so microservices run without a profile. Install the package apparmor"
+    fi
+}
+
 install_cli_completion() {
     command -v edgelet >/dev/null 2>&1 || return 0
     if [ -d /etc/bash_completion.d ]; then
@@ -4538,6 +4564,7 @@ replace_staged_edgelet_binary() {
         stop_edgelet_daemon_desktop "$OS"
     fi
     install_binary_file "$_staged" "$BINARY_PATH"
+    [ "$OS" != "linux" ] || refresh_selinux
 }
 
 # ── rollback ──────────────────────────────────────────────────────────────────
@@ -4638,6 +4665,7 @@ if [ "$ACTION" = "upgrade" ]; then
     apply_container_engine_to_config
     copy_bundled_scripts "$OS"
     if [ "$OS" = "linux" ]; then
+        check_apparmor
         install_init_unit "$INIT" "$CONTAINER_ENGINE"
     else
         start_edgelet_daemon_desktop "$OS"
@@ -4668,6 +4696,7 @@ _method="install"
 write_install_receipt "$EDGELET_VERSION" "$OS" "$ARCH" "$CONTAINER_ENGINE" "$(compute_source_url)" "$_sha" "$_method"
 copy_bundled_scripts "$OS"
 if [ "$OS" = "linux" ]; then
+    check_apparmor
     install_init_unit "$INIT" "$CONTAINER_ENGINE"
     install_cli_completion
 else
@@ -5219,6 +5248,24 @@ install_binary_file() {
     info "Installed ${_dest}"
 }
 
+# refresh_selinux gives a new binary its label. Without it, Edgelet runs in the
+# wrong SELinux domain and microservices lose their labels.
+refresh_selinux() {
+    [ -e /sys/fs/selinux/enforce ] || return 0
+    command -v semodule >/dev/null 2>&1 || return 0
+    semodule -l 2>/dev/null | grep -q '^edgelet\([[:space:]]\|$\)' || return 0
+    "$BINARY_PATH" selinux install && return 0
+    # An older version does not have the command.
+    restorecon "$BINARY_PATH" || info "WARNING: ${BINARY_PATH} has no SELinux label. Run: edgelet selinux install"
+}
+
+check_apparmor() {
+    [ "$CONTAINER_ENGINE" = "edgelet" ] || return 0
+    if [ -d /sys/kernel/security/apparmor ] && [ ! -e /sbin/apparmor_parser ]; then
+        info "WARNING: AppArmor is on, but apparmor_parser is missing, so microservices run without a profile. Install the package apparmor"
+    fi
+}
+
 install_cli_completion() {
     command -v edgelet >/dev/null 2>&1 || return 0
     if [ -d /etc/bash_completion.d ]; then
@@ -5369,6 +5416,7 @@ replace_staged_edgelet_binary() {
         stop_edgelet_daemon_desktop "$OS"
     fi
     install_binary_file "$_staged" "$BINARY_PATH"
+    [ "$OS" != "linux" ] || refresh_selinux
 }
 
 # ── rollback ──────────────────────────────────────────────────────────────────
@@ -5469,6 +5517,7 @@ if [ "$ACTION" = "upgrade" ]; then
     apply_container_engine_to_config
     copy_bundled_scripts "$OS"
     if [ "$OS" = "linux" ]; then
+        check_apparmor
         install_init_unit "$INIT" "$CONTAINER_ENGINE"
     else
         start_edgelet_daemon_desktop "$OS"
@@ -5499,6 +5548,7 @@ _method="install"
 write_install_receipt "$EDGELET_VERSION" "$OS" "$ARCH" "$CONTAINER_ENGINE" "$(compute_source_url)" "$_sha" "$_method"
 copy_bundled_scripts "$OS"
 if [ "$OS" = "linux" ]; then
+    check_apparmor
     install_init_unit "$INIT" "$CONTAINER_ENGINE"
     install_cli_completion
 else

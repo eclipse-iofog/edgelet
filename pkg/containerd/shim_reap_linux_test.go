@@ -20,7 +20,7 @@ func TestIsDeleteStateShimCmdline(t *testing.T) {
 
 func TestManagedShimTaskMatch(t *testing.T) {
 	taskID := "abc123"
-	cmdline := []byte("containerd-shim-spin-v2 -address /run/edgelet/containerd.sock -id abc123 -bundle /state/abc123 delete")
+	cmdline := []byte("containerd-shim-spin-v2\x00-address\x00/run/edgelet/containerd.sock\x00-id\x00abc123\x00-bundle\x00/state/abc123\x00delete\x00")
 	if !managedShimTaskMatch(cmdline, "/run/edgelet/containerd.sock", taskID) {
 		t.Fatal("expected task-specific shim match")
 	}

@@ -151,8 +151,12 @@ type Server struct {
 	Snapshotter string
 	// PreferBundledBin prefers the bundled host binaries.
 	PreferBundledBin bool
-	// SELinux enables SELinux.
+	// SELinux gives every container a label of its own. Without the key, the
+	// server turns it on when the host runs SELinux and has our policy.
 	SELinux bool
+	// SeccompDefault filters the system calls of containers that name no
+	// profile. Privileged containers are never filtered.
+	SeccompDefault bool
 	// ProtectKernelDefaults leaves kernel sysctls unchanged.
 	ProtectKernelDefaults bool
 	// SecretsEncryption encrypts secrets at rest.
@@ -283,11 +287,17 @@ func (s *Server) applyDefaults(loadedFrom string) error {
 	if !s.present["prefer-bundled-bin"] {
 		s.PreferBundledBin = true
 	}
+	if !s.present["seccomp-default"] {
+		s.SeccompDefault = true
+	}
 	if !s.present["private-registry"] {
 		s.PrivateRegistry = DefaultPrivateRegistry
 	}
 	return nil
 }
+
+// Has reports whether a file, the environment, or a flag sets the key.
+func (s Server) Has(key string) bool { return s.present[key] }
 
 // KubeletPauseArg is the kubelet flag for the sandbox image.
 // The value is PauseImage. A set system-default-registry is already in that name.

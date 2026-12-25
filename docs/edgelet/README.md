@@ -30,6 +30,7 @@ These pages are for operators who install and run Edgelet nodes, and for develop
 | [Edgelet container engines](container-engine.md) | `edgelet`, `docker` and `podman` engines, CNI, RuntimeClass, containerd drop-ins, CDI |
 | [Change the container engine](container-engine-lifecycle.md) | What happens when `containerEngine` changes on a running node |
 | [Edgelet cgroups](cgroups.md) | cgroup driver and the settings you can override |
+| [Edgelet container security](container-security.md) | seccomp, AppArmor and SELinux for microservices |
 | [Edgelet DNS](dns.md) | Bridge DNS, the embedded resolver, Docker and Podman aliases |
 | [Edgelet workload metadata](workload-metadata.md) | Container labels and the `EDGELET_*` environment variables |
 | [Edgelet workload continuity](workload-continuity.md) | What happens to workloads across restarts, upgrades and engine changes |

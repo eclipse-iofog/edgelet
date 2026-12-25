@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -259,8 +261,13 @@ func reportShimReapIncompleteWithPIDs(shims, children []int) error {
 	return fmt.Errorf("managed runtime processes still running after reap attempts: shims=%v containerd_children=%v", shims, children)
 }
 
+// managedShimCmdlineMatch reports whether a /proc/<pid>/cmdline file belongs to a
+// shim on socketPath. The program itself must be a shim. A command that only names
+// one, such as a shell with the shim in its arguments, does not match.
 func managedShimCmdlineMatch(cmdline []byte, socketPath string) bool {
-	return bytes.Contains(cmdline, []byte("containerd-shim-")) && bytes.Contains(cmdline, []byte(socketPath))
+	args := strings.Split(string(cmdline), "\x00")
+	return strings.HasPrefix(filepath.Base(args[0]), "containerd-shim-") &&
+		slices.Contains(args[1:], socketPath)
 }
 
 func isDeleteStateShimCmdline(cmdline []byte) bool {

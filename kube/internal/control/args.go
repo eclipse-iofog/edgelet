@@ -149,6 +149,7 @@ func kubeletArgs(srv config.Server, driver cgroup.Driver, nodeIP string, certs c
 		"cert-dir":                   filepath.Join(root, "pki"),
 		"read-only-port":             "0",
 		"register-node":              "true",
+		"seccomp-default":            strconv.FormatBool(srv.SeccompDefault),
 	}
 	resolv := srv.ResolvConf
 	if resolv == "" {

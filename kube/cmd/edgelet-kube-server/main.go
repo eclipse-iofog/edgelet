@@ -8,6 +8,7 @@
 // and writes the node IP onto LoadBalancer Services.
 // The containerd child serves containerd and returns.
 // stop-pods and cleanup work on the pods while the server is stopped.
+// selinux installs, checks, or removes the SELinux policy module.
 // kubectl, ctr, and crictl are recognized from argv0.
 package main
 
@@ -93,6 +94,13 @@ func main() {
 		}
 		return
 	}
+	if name == bundle.SELinuxCommand {
+		if err := selinux(os.Args); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	_, _ = fmt.Printf("%s %s\n", readyLine, name)
 }
 
@@ -115,7 +123,7 @@ func serve() error {
 	if err := logfile.Start(ctx, loaded.Log, loaded.AlsoLogToStderr); err != nil {
 		return err
 	}
-	if err := control.CheckSELinux(loaded.SELinux); err != nil {
+	if err := protect(&loaded); err != nil {
 		return err
 	}
 	driver, reason := cgroup.Detect()
@@ -148,6 +156,7 @@ func serve() error {
 		Registry:               loaded.SystemDefaultRegistry,
 		Images:                 stage.Images(loaded),
 		CgroupDriver:           driver,
+		SELinux:                loaded.SELinux,
 		Fail:                   fail,
 		Datastore: func(ctx context.Context) error {
 			opened, err := datastore.Open(ctx, datastore.Config{

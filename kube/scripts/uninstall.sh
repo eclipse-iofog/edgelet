@@ -80,6 +80,9 @@ if [ -x "$ROOT$PROGRAM" ]; then
 	say "Stopping the pods and removing what they left"
 	"$ROOT$PROGRAM" cleanup || die "the cleanup did not finish. Run this script again"
 fi
+if [ -e "$ROOT/sys/fs/selinux/enforce" ] && [ -x "$ROOT$PROGRAM" ]; then
+	"$ROOT$PROGRAM" selinux remove || say "Could not remove the SELinux policy module. Do it with: semodule -r edgelet-kube"
+fi
 # Systemd keeps the groups of the pods until it is told to stop them. Another
 # kubelet uses the same name, so a group with a process stays.
 pod_groups=/sys/fs/cgroup/kubepods.slice

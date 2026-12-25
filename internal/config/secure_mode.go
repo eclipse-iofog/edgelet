@@ -4,12 +4,15 @@ import "strings"
 
 // ParseSecureMode interprets secureMode config values. Only explicit off/false
 // synonyms disable TLS verification; everything else enables secure mode.
-func ParseSecureMode(value string) bool {
+func ParseSecureMode(value string) bool { return !isOff(value) }
+
+// isOff reports whether an on or off setting has one of the values for off.
+func isOff(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "off", "false", "0", "no":
-		return false
-	default:
 		return true
+	default:
+		return false
 	}
 }
 

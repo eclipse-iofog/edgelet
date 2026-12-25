@@ -39,6 +39,8 @@ type Config struct {
 	PauseImage string
 	// CgroupDriver is the detected driver. Containerd does not start without it.
 	CgroupDriver cgroup.Driver
+	// SELinux turns on container labels.
+	SELinux bool
 	// Registry prefixes pin-list images. Empty leaves those names unchanged.
 	Registry string
 	// Settle is how long a new archive must stay unchanged before import.
@@ -210,6 +212,9 @@ func childArgs(cfg Config) []string {
 	add("private-registry", cfg.RegistryFile)
 	add("pause-image", cfg.PauseImage)
 	add("cgroup-driver", string(cfg.CgroupDriver))
+	if cfg.SELinux {
+		args = append(args, "--selinux=true")
+	}
 	if cfg.DisableDefaultEndpoint {
 		args = append(args, "--disable-default-registry-endpoint=true")
 	}

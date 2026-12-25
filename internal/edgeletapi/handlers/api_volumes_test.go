@@ -13,8 +13,10 @@ import (
 
 	"github.com/eclipse-iofog/edgelet/internal/config"
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/processmanager"
 	"github.com/eclipse-iofog/edgelet/internal/runtimeapi"
 	"github.com/eclipse-iofog/edgelet/internal/store"
+	"github.com/eclipse-iofog/edgelet/pkg/engine"
 )
 
 func setupVolumeAPI(t *testing.T) (string, *store.DB, *EdgeletAPIHandler) {
@@ -32,6 +34,13 @@ func setupVolumeAPI(t *testing.T) (string, *store.DB, *EdgeletAPIHandler) {
 	t.Cleanup(func() { _ = db.Close() })
 	return dir, db, NewEdgeletAPIHandler()
 }
+
+// emptyTestEngine is an engine without containers.
+type emptyTestEngine struct{ engine.ContainerEngine }
+
+func (emptyTestEngine) GetContainer(string) (*engine.Container, error) { return nil, nil }
+
+func (emptyTestEngine) GetContainerByID(string) (*engine.Container, error) { return nil, nil }
 
 func writeVolumeMarker(t *testing.T, path string) {
 	t.Helper()
@@ -327,6 +336,8 @@ func TestHandleSystemPrune_AllDoesNotRemovePersistentTrees(t *testing.T) {
 
 func TestHandleMicroservices_RemoveRetainsPrivateVolume(t *testing.T) {
 	dir, db, handler := setupVolumeAPI(t)
+	processmanager.ConfigureEngineForTest(emptyTestEngine{})
+	t.Cleanup(processmanager.ResetProcessManagerEngineForTest)
 	uuid := "ms-rm-keep"
 	marker := filepath.Join(dir, "volumes", "data", uuid, "data", "keep.txt")
 	writeVolumeMarker(t, marker)
@@ -366,6 +377,8 @@ func TestHandleMicroservices_RemoveRetainsPrivateVolume(t *testing.T) {
 
 func TestHandleMicroservices_RemoveCleanupReservedDoesNotDelete(t *testing.T) {
 	dir, db, handler := setupVolumeAPI(t)
+	processmanager.ConfigureEngineForTest(emptyTestEngine{})
+	t.Cleanup(processmanager.ResetProcessManagerEngineForTest)
 	uuid := "ms-rm-cleanup"
 	marker := filepath.Join(dir, "volumes", "data", uuid, "data", "keep.txt")
 	writeVolumeMarker(t, marker)
