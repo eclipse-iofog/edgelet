@@ -5,6 +5,7 @@
 #   ./test/workload-continuity/run-all.sh
 #   ./test/workload-continuity/run-all.sh --case=docker-restart
 #   ./test/workload-continuity/run-all.sh --case=embedded-restart
+#   ./test/workload-continuity/run-all.sh --case=embedded-crash
 #   ./test/workload-continuity/run-all.sh --skip-build
 #   ./test/workload-continuity/run-all.sh --skip-setup
 
@@ -38,9 +39,9 @@ Usage: $0 [--case=NAME] [--skip-build] [--skip-setup] [--vm-docker=NAME] [--vm-e
 
 Cases:
   docker-restart              docker-restart only
-  embedded-restart            embedded control restart only
-  embedded-runtime-restart    embedded data-plane restart only
-  (default)                   docker-restart, engine-lifecycle regression, embedded control restart, embedded data-plane restart when prerequisites allow
+  embedded-restart            restart, stop and start of edgelet with the embedded engine
+  embedded-crash              kill of containerd and of the daemon with the embedded engine
+  (default)                   docker-restart, engine-lifecycle regression, embedded-restart, embedded-crash
 EOF
             exit 0
             ;;
@@ -51,7 +52,7 @@ done
 
 needs_build() {
     case "${CASE}" in
-        docker-restart|embedded-restart|embedded-runtime-restart|"") return 0 ;;
+        docker-restart|embedded-restart|embedded-crash|"") return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -75,33 +76,25 @@ run_engine_lifecycle_regression() {
         --skip-build --skip-setup --skip-start --vm-name="${VM_DOCKER}" || return 1
 }
 
-run_embedded_cases() {
-    if ensure_embedded_split "${REPO_ROOT}" "${VM_EMBED}" "${TARGET_ARCH}" "${MS_FIXTURE}" true; then
-        "${SCRIPT_DIR}/embedded-restart.sh" --vm-name="${VM_EMBED}" || return 1
-        "${SCRIPT_DIR}/embedded-runtime-restart.sh" --vm-name="${VM_EMBED}" || return 1
-    else
-        return 1
-    fi
+run_embedded() {
+    ensure_embedded "${REPO_ROOT}" "${VM_EMBED}" "${TARGET_ARCH}" "${MS_FIXTURE}"
+    local _case
+    for _case in "$@"; do
+        "${SCRIPT_DIR}/${_case}.sh" --vm-name="${VM_EMBED}" || return 1
+    done
 }
 
 case "${CASE}" in
     docker-restart)
         run_docker_restart || FAIL=1
         ;;
-    embedded-restart)
-        ensure_embedded_split "${REPO_ROOT}" "${VM_EMBED}" "${TARGET_ARCH}" "${MS_FIXTURE}" true \
-            || FAIL=1
-        [[ "${FAIL}" -eq 0 ]] && "${SCRIPT_DIR}/embedded-restart.sh" --vm-name="${VM_EMBED}" || FAIL=1
-        ;;
-    embedded-runtime-restart)
-        ensure_embedded_split "${REPO_ROOT}" "${VM_EMBED}" "${TARGET_ARCH}" "${MS_FIXTURE}" true \
-            || FAIL=1
-        [[ "${FAIL}" -eq 0 ]] && "${SCRIPT_DIR}/embedded-runtime-restart.sh" --vm-name="${VM_EMBED}" || FAIL=1
+    embedded-restart|embedded-crash)
+        run_embedded "${CASE}" || FAIL=1
         ;;
     "")
         run_docker_restart || FAIL=1
         [[ "${FAIL}" -eq 0 ]] && run_engine_lifecycle_regression || FAIL=1
-        [[ "${FAIL}" -eq 0 ]] && run_embedded_cases || FAIL=1
+        [[ "${FAIL}" -eq 0 ]] && run_embedded embedded-restart embedded-crash || FAIL=1
         ;;
     *)
         die "Unknown --case=${CASE}"

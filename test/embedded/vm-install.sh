@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # test/embedded/vm-install.sh
 #
-# install via production install.sh + runtime split units
-# (edgelet-containerd.service + edgelet.service). No host-only bpf/crun prep.
+# Installs edgelet with the embedded engine through the production install.sh.
+# Skips the install when the VM already runs the binary in build/.
 #
 # Usage:
 #   ./test/embedded/vm-install.sh [--vm-name=iofog-test] [--arch=arm64]
@@ -17,10 +17,10 @@ source "${REPO_ROOT}/test/lima/lib/log.sh"
 source "${REPO_ROOT}/test/lima/lib/arch.sh"
 # shellcheck source=test/lima/lib/remote.sh
 source "${REPO_ROOT}/test/lima/lib/remote.sh"
-# shellcheck source=test/lima/lib/split-gate.sh
-source "${REPO_ROOT}/test/lima/lib/split-gate.sh"
-# shellcheck source=test/lima/lib/install-split.sh
-source "${REPO_ROOT}/test/lima/lib/install-split.sh"
+# shellcheck source=test/lima/lib/embedded-gate.sh
+source "${REPO_ROOT}/test/lima/lib/embedded-gate.sh"
+# shellcheck source=test/lima/lib/install-embedded.sh
+source "${REPO_ROOT}/test/lima/lib/install-embedded.sh"
 
 VM_NAME="iofog-test"
 TARGET_ARCH="$(lima_target_arch)"
@@ -32,18 +32,17 @@ for arg in "$@"; do
     esac
 done
 
-if lima_embedded_split_active "${VM_NAME}" 2>/dev/null; then
-    if lima_wait_edgelet_api "${VM_NAME}" 180 2>/dev/null; then
-        log_info "Split install already active on '${VM_NAME}' — skipping reinstall"
+if lima_embedded_current "${REPO_ROOT}" "${VM_NAME}" "${TARGET_ARCH}"; then
+    if lima_wait_edgelet_api "${VM_NAME}" 180; then
+        log_info "This build is already installed on '${VM_NAME}' — skipping reinstall"
         exit 0
     fi
-    log_info "Split units active but runtime not ready — reinstalling"
+    log_info "edgelet is active but the runtime is not ready — reinstalling"
 fi
 
-lima_install_embedded_split "${REPO_ROOT}" "${VM_NAME}" "${TARGET_ARCH}" "dev-embedded"
+lima_install_embedded "${REPO_ROOT}" "${VM_NAME}" "${TARGET_ARCH}" "dev-embedded"
 
 log_success "Installation complete in VM '${VM_NAME}'"
 echo ""
-echo "  Daemon logs:  limactl shell ${VM_NAME}  (then: sudo journalctl -fu edgelet)"
-echo "  Runtime logs: limactl shell ${VM_NAME}  (then: sudo journalctl -fu edgelet-containerd)"
+echo "  Logs:         limactl shell ${VM_NAME}  (then: sudo journalctl -fu edgelet)"
 echo "  CLI status:   limactl shell ${VM_NAME}  (then: sudo edgelet system status)"

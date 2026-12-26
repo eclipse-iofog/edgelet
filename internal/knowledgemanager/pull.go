@@ -74,14 +74,14 @@ func (m *Manager) GetPull(operationID string) (*PullOperation, bool) {
 }
 
 func (m *Manager) runPull(parent context.Context, operationID, name string) {
-	defer m.releaseName(name)
+	defer m.releaseName(name, operationID)
 
 	select {
 	case m.sem <- struct{}{}:
 		defer func() { <-m.sem }()
 	case <-parent.Done():
 		m.failOp(operationID, parent.Err())
-		_ = m.markFailed(name, parent.Err())
+		_ = m.markFailed(operationID, name, parent.Err())
 		return
 	}
 
@@ -90,7 +90,7 @@ func (m *Manager) runPull(parent context.Context, operationID, name string) {
 
 	if err := m.doPull(ctx, operationID, name); err != nil {
 		m.failOp(operationID, err)
-		_ = m.markFailed(name, err)
+		_ = m.markFailed(operationID, name, err)
 		logging.LogWarn(moduleName, fmt.Sprintf("knowledge pull failed name=%s operationId=%s err=%v", name, operationID, err))
 		return
 	}
@@ -122,7 +122,7 @@ func (m *Manager) doPull(ctx context.Context, operationID, name string) error {
 	if skip, skipErr := m.canSkipPull(row); skipErr != nil {
 		return skipErr
 	} else if skip {
-		if err := m.markReady(row, nil); err != nil {
+		if err := m.markReady(operationID, row, nil); err != nil {
 			return err
 		}
 		m.setProgress(operationID, 100)
@@ -164,7 +164,7 @@ func (m *Manager) doPull(ctx context.Context, operationID, name string) error {
 	if err := recordIdentity(result.ManifestPath, desiredKey); err != nil {
 		return err
 	}
-	if err := m.markReady(row, result); err != nil {
+	if err := m.markReady(operationID, row, result); err != nil {
 		return err
 	}
 	m.setProgress(operationID, 100)
@@ -219,7 +219,7 @@ func (m *Manager) setState(name, state, lastError string) error {
 	return m.db.UpsertLocalKnowledge(row)
 }
 
-func (m *Manager) markFailed(name string, pullErr error) error {
+func (m *Manager) markFailed(operationID, name string, pullErr error) error {
 	row, err := m.db.GetLocalKnowledge(name)
 	if err != nil {
 		return err
@@ -232,7 +232,7 @@ func (m *Manager) markFailed(name string, pullErr error) error {
 	if err := m.db.UpsertLocalKnowledge(row); err != nil {
 		return err
 	}
-	m.releaseName(row.Name)
+	m.releaseName(row.Name, operationID)
 	noteCatalogTransition(row.Name, row.Source, prevState, row.State)
 	return nil
 }
@@ -247,10 +247,13 @@ func noteCatalogTransition(name, source, prev, next string) {
 	catalogwake.Notify(name, source)
 }
 
-func (m *Manager) releaseName(name string) {
+// releaseName ends the pull operationID. A newer pull of the same name stays active.
+func (m *Manager) releaseName(name, operationID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.active, name)
+	if m.active[name] == operationID {
+		delete(m.active, name)
+	}
 }
 
 func (m *Manager) setProgress(operationID string, progress int) {

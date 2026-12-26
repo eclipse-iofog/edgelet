@@ -79,6 +79,7 @@ require_file "$bindir/cni"
 require_file "$bindir/ip"
 require_file "$bindir/busybox"
 require_file "$bindir/aux/xtables-nft-multi"
+require_file "$bindir/aux/ipset"
 for name in iptables iptables-save iptables-restore ip6tables ip6tables-save ip6tables-restore; do
 	require_link "$bindir/aux/$name" xtables-nft-multi
 done
@@ -115,6 +116,10 @@ for name in ctr crictl; do
 	sub=$(timeout 15s "$thin" "$name" --data-dir "$data/work")
 	printf '%s\n' "$sub" | grep -q "edgelet-kube runtime $name"
 done
+
+crictl_version=$(go list -m -f '{{.Version}}' sigs.k8s.io/cri-tools)
+got=$(timeout 15s "$data/crictl" --data-dir "$data/work" --version)
+[ "$got" = "crictl version $crictl_version" ]
 
 empty="$data/empty"
 mkdir -p "$empty"

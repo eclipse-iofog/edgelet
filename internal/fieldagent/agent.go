@@ -125,7 +125,7 @@ type FieldAgent struct {
 	// test hook: replaces controllerReconcile in unit tests.
 	controllerReconcileHook func() error
 
-	controllerRegister *controllerRegisterState
+	controllerRegistration controllerRegistration
 
 	upgradeScanMu               sync.Mutex
 	upgradeScanReschedule       chan struct{}
@@ -147,7 +147,6 @@ func GetInstance() *FieldAgent {
 			currentMicroservices: make([]*models.Microservice, 0),
 			registries:           make([]*models.Registry, 0),
 			containerConfigMap:   make(map[string]string),
-			controllerRegister:   newControllerRegisterState(),
 		}
 	})
 	return instance
@@ -220,7 +219,6 @@ func (fa *FieldAgent) Start() error {
 		cfg.PrivateKey = ""
 		auth.GetJWTManager().Reset()
 	}
-	fa.hydrateControllerRegisterState()
 
 	// Enforce invariant: unprovisioned agent cannot keep edge guard enabled.
 	if cfg.IOFogUUID == "" && cfg.EdgeGuardFrequency > 0 {
@@ -385,7 +383,7 @@ func (fa *FieldAgent) modelManager() *modelmanager.Manager {
 	if fa.config != nil {
 		disk = fa.config.DiskDirectory
 	}
-	fa.modelMgr = modelmanager.New(store.GetInstance(), modelpull.Root(disk))
+	fa.modelMgr = modelmanager.Shared(store.GetInstance(), modelpull.Root(disk))
 	fa.modelMgr.SetLiveConfig(fa.config)
 	return fa.modelMgr
 }
@@ -407,7 +405,7 @@ func (fa *FieldAgent) knowledgeManager() *knowledgemanager.Manager {
 	if fa.config != nil {
 		disk = fa.config.DiskDirectory
 	}
-	fa.knowledgeMgr = knowledgemanager.New(store.GetInstance(), modelpull.KnowledgeRoot(disk))
+	fa.knowledgeMgr = knowledgemanager.Shared(store.GetInstance(), modelpull.KnowledgeRoot(disk))
 	fa.knowledgeMgr.SetLiveConfig(fa.config)
 	return fa.knowledgeMgr
 }

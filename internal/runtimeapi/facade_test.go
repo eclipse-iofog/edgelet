@@ -948,7 +948,7 @@ func TestNormalizeRuntimeClassOperationStage(t *testing.T) {
 	}
 }
 
-func TestRemoveRuntimeMicroservice_LocalRowGoneAndIdempotent(t *testing.T) {
+func TestRemoveRuntimeMicroservice_LocalRowGoneThenNotFound(t *testing.T) {
 	f := NewFacade()
 	if err := f.db.Open(t.TempDir()); err != nil {
 		t.Fatalf("failed to open test db: %v", err)
@@ -977,8 +977,8 @@ func TestRemoveRuntimeMicroservice_LocalRowGoneAndIdempotent(t *testing.T) {
 	if err == nil && got != nil {
 		t.Fatalf("expected local row deleted after rm, got %+v", got)
 	}
-	if _, err := f.RemoveRuntimeMicroservice("local-rm-1"); err != nil {
-		t.Fatalf("second rm should be idempotent, got: %v", err)
+	if _, err := f.RemoveRuntimeMicroservice("local-rm-1"); !IsMicroserviceNotFound(err) {
+		t.Fatalf("second rm removed nothing and must say so, got: %v", err)
 	}
 }
 

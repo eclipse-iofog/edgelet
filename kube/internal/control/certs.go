@@ -23,6 +23,9 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 )
 
+// nodeUserPrefix and the node name are the user name of a kubelet.
+const nodeUserPrefix = "system:node:"
+
 // certPaths are the TLS files the API processes read.
 // The directory is kept across restarts.
 type certPaths struct {
@@ -91,16 +94,18 @@ func ensureCerts(srv config.Server) (certPaths, error) {
 	if !caCert.IsCA {
 		return certPaths{}, fmt.Errorf("certificate %s is not a CA", paths.CACert)
 	}
-	if _, _, err := ensurePair(paths.ServingCert, paths.ServingKey, func() (*x509.Certificate, *ecdsa.PrivateKey, error) {
-		tmpl, err := servingCertificate(srv)
-		if err != nil {
-			return nil, nil, err
-		}
-		return sign(caCert, caKey, tmpl)
-	}); err != nil {
+	serving, err := servingCertificate(srv)
+	if err != nil {
 		return certPaths{}, err
 	}
-	if err := ensureKubeletServing(srv, caCert, caKey, paths); err != nil {
+	if err := ensureServing(caCert, caKey, paths.ServingCert, paths.ServingKey, serving); err != nil {
+		return certPaths{}, err
+	}
+	kubelet, err := kubeletServingCertificate(srv)
+	if err != nil {
+		return certPaths{}, err
+	}
+	if err := ensureServing(caCert, caKey, paths.KubeletServingCert, paths.KubeletServingKey, kubelet); err != nil {
 		return certPaths{}, err
 	}
 	if _, _, err := ensurePair(paths.APIServerCert, paths.APIServerKey, func() (*x509.Certificate, *ecdsa.PrivateKey, error) {
@@ -135,7 +140,7 @@ func ensureCerts(srv config.Server) (certPaths, error) {
 	}
 
 	server := serverURL(srv)
-	name, err := nodeName(srv)
+	name, err := NodeName(srv)
 	if err != nil {
 		return certPaths{}, err
 	}
@@ -146,7 +151,7 @@ func ensureCerts(srv config.Server) (certPaths, error) {
 	}{
 		{paths.AdminCert, paths.AdminKey, paths.AdminKubeconfig, "system:admin", []string{"system:masters"}, mode},
 		{paths.ControllerCert, paths.ControllerKey, paths.ControllerKubeconfig, "system:kube-controller-manager", []string{"system:kube-controller-manager"}, 0o600},
-		{paths.KubeletCert, paths.KubeletKey, paths.KubeletKubeconfig, fmt.Sprintf("system:node:%s", name), []string{"system:nodes"}, 0o600},
+		{paths.KubeletCert, paths.KubeletKey, paths.KubeletKubeconfig, nodeUserPrefix + name, []string{"system:nodes"}, 0o600},
 		{paths.KubeProxyCert, paths.KubeProxyKey, paths.KubeProxyKubeconfig, "system:kube-proxy", []string{"system:node-proxier"}, 0o600},
 	}
 	for _, client := range clients {
@@ -199,14 +204,11 @@ func ensureClient(ca *x509.Certificate, caKey *ecdsa.PrivateKey, certPath, keyPa
 	return writeKubeconfig(kubeconfig, ca, cert, key, server, mode)
 }
 
-// ensureKubeletServing issues the kubelet serving certificate. It is issued
-// again, for the same key, when the node name or address is no longer in it.
-func ensureKubeletServing(srv config.Server, ca *x509.Certificate, caKey *ecdsa.PrivateKey, paths certPaths) error {
-	tmpl, err := kubeletServingCertificate(srv)
-	if err != nil {
-		return err
-	}
-	cert, key, err := ensurePair(paths.KubeletServingCert, paths.KubeletServingKey, func() (*x509.Certificate, *ecdsa.PrivateKey, error) {
+// ensureServing issues a serving certificate. It is issued again, for the same
+// key, when a name or address of tmpl is not in it. That happens after a change
+// of the address or of tls-san, and after a restore on another host.
+func ensureServing(ca *x509.Certificate, caKey *ecdsa.PrivateKey, certPath, keyPath string, tmpl *x509.Certificate) error {
+	cert, key, err := ensurePair(certPath, keyPath, func() (*x509.Certificate, *ecdsa.PrivateKey, error) {
 		return sign(ca, caKey, tmpl)
 	})
 	if err != nil {
@@ -220,12 +222,15 @@ func ensureKubeletServing(srv config.Server, ca *x509.Certificate, caKey *ecdsa.
 		return err
 	}
 	// A rename keeps the old certificate whole if the process stops here.
-	next := paths.KubeletServingCert + ".new"
+	next := certPath + ".new"
 	if err := writeCert(next, cert); err != nil {
 		return err
 	}
-	if err := os.Rename(next, paths.KubeletServingCert); err != nil {
-		return fmt.Errorf("replace certificate %s: %w", paths.KubeletServingCert, err)
+	if err := syncFile(next); err != nil {
+		return err
+	}
+	if err := os.Rename(next, certPath); err != nil {
+		return fmt.Errorf("replace certificate %s: %w", certPath, err)
 	}
 	return nil
 }
@@ -472,6 +477,20 @@ func writePair(certPath, keyPath string, cert *x509.Certificate, key *ecdsa.Priv
 		return err
 	}
 	return writeKey(keyPath, key)
+}
+
+// syncFile writes a file to the disk, so that a power cut after a rename does
+// not leave it empty.
+func syncFile(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- a certificate this program wrote
+	if err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync %s: %w", path, err)
+	}
+	return file.Close()
 }
 
 func writeCert(path string, cert *x509.Certificate) error {

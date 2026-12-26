@@ -57,7 +57,7 @@ func nodeIP(srv config.Server) (string, error) {
 			return ip.String(), nil
 		}
 	}
-	name, err := nodeName(srv)
+	name, err := NodeName(srv)
 	if err != nil {
 		return "", err
 	}
@@ -68,9 +68,23 @@ func nodeIP(srv config.Server) (string, error) {
 	return ip.String(), nil
 }
 
-func nodeName(srv config.Server) (string, error) {
+// NodeName is the name of this node. A node keeps the name of its first start.
+// The certificate of its kubelet, its pods, and its volumes belong to that
+// name, so a new host name changes nothing. A node-name that differs is an
+// error, because the kubelet could not register.
+func NodeName(srv config.Server) (string, error) {
+	first, err := firstNodeName(srv.DataDir)
+	if err != nil {
+		return "", err
+	}
 	if srv.NodeName != "" {
+		if first != "" && first != srv.NodeName {
+			return "", fmt.Errorf("node-name is %q, but this node was created as %q. A node can't be renamed. Set node-name to %q, or remove the setting", srv.NodeName, first, first)
+		}
 		return srv.NodeName, nil
+	}
+	if first != "" {
+		return first, nil
 	}
 	name, err := os.Hostname()
 	if err != nil || name == "" {
@@ -79,13 +93,28 @@ func nodeName(srv config.Server) (string, error) {
 	return name, nil
 }
 
+// firstNodeName reads the name from the client certificate of the kubelet. It
+// is empty before the first start.
+func firstNodeName(dataDir string) (string, error) {
+	path := certPathsFor(tlsDir(dataDir), "").KubeletCert
+	there, err := fileThere(path)
+	if err != nil || !there {
+		return "", err
+	}
+	cert, err := loadCert(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(cert.Subject.CommonName, nodeUserPrefix), nil
+}
+
 func servingCertificate(srv config.Server) (*x509.Certificate, error) {
 	names := newNameSet()
 	names.addDNS("localhost")
 	names.addIP(net.ParseIP("127.0.0.1"))
 	names.addIP(net.ParseIP("::1"))
 
-	name, err := nodeName(srv)
+	name, err := NodeName(srv)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +168,7 @@ func servingCertificate(srv config.Server) (*x509.Certificate, error) {
 // A node-ip in kubelet-arg is what kubelet reports, so it is included too.
 func kubeletServingCertificate(srv config.Server) (*x509.Certificate, error) {
 	names := newNameSet()
-	name, err := nodeName(srv)
+	name, err := NodeName(srv)
 	if err != nil {
 		return nil, err
 	}

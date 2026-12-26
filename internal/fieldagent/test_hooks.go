@@ -9,18 +9,9 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 )
 
-// ResetControllerRegisterStateForTest clears in-memory register markers.
+// ResetControllerRegisterStateForTest forgets the registration of the controller.
 func ResetControllerRegisterStateForTest() {
-	GetInstance().resetControllerRegisterState()
-}
-
-// MarkControllerRegisterSucceededForTest marks a controller UUID as registered in memory.
-func MarkControllerRegisterSucceededForTest(uuid string) {
-	fa := GetInstance()
-	if fa.controllerRegister == nil {
-		fa.controllerRegister = newControllerRegisterState()
-	}
-	fa.controllerRegister.markSucceeded(uuid)
+	GetInstance().resetControllerRegistration()
 }
 
 // HoldProvisioningForTest keeps the provisioning lock, as a running deprovision cleanup
@@ -60,4 +51,12 @@ func ConfigureRegisterTestRuntime(ctx context.Context, connected bool) {
 		fa.state.SetControllerStatus(models.ControllerStatusNotProvisioned)
 		fa.state.SetControllerVerified(false)
 	}
+}
+
+// SetLatestMicroservicesForTest replaces the microservices of the Controller and returns
+// the function that restores them.
+func (fa *FieldAgent) SetLatestMicroservicesForTest(microservices []*models.Microservice) (restore func()) {
+	previous := fa.GetLatestMicroservices()
+	fa.replaceLatestMicroservices(microservices)
+	return func() { fa.replaceLatestMicroservices(previous) }
 }

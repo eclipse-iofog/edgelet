@@ -23,8 +23,7 @@ done
 log_step "cgroup v1/hybrid VM gate (${VM_NAME})"
 
 if ! limactl list --json 2>/dev/null | jq -e "select(.name == \"${VM_NAME}\")" >/dev/null; then
-    log_warn "VM ${VM_NAME} not found — create with: limactl start --name=${VM_NAME} ${SCRIPT_DIR}/lima-ubuntu-v1.yaml"
-    exit 0
+    die "VM ${VM_NAME} not found — use ./test/embedded/run-all-cgroup-v1.sh"
 fi
 
 R() { echo "$*" | limactl --tty=false shell "${VM_NAME}" -- sudo bash; }
@@ -32,17 +31,11 @@ R() { echo "$*" | limactl --tty=false shell "${VM_NAME}" -- sudo bash; }
 assert_ok "host reports hybrid cgroup v1 (not pure v2)" \
     R "source ${REPO_ROOT}/test/embedded/lib/cgroup-v1-host.sh && cgroup_v1_hybrid_host_ready"
 
-assert_ok "edgelet-containerd service active on v1 VM (split)" \
-    R "systemctl is-active --quiet edgelet-containerd"
+assert_ok "edgelet service active, without a second service" \
+    R "systemctl is-active --quiet edgelet && test ! -e /etc/systemd/system/edgelet-containerd.service"
 
-assert_ok "edgelet service active on v1 VM" \
-    R "systemctl is-active --quiet edgelet"
-
-assert_ok "split unit installed" \
-    R "test -f /etc/systemd/system/edgelet-containerd.service"
-
-assert_ok "data plane cgroup mode is v1 or hybrid (split install)" \
-    R 'journalctl -u edgelet-containerd --no-pager | grep -Eq "cgroup mode=(v1|hybrid)"'
+assert_ok "cgroup mode is v1 or hybrid" \
+    R "edgelet system status | grep -Eq '^cgroupMode: (v1|hybrid)$'"
 
 assert_contains "deploy manifest succeeds on hybrid/v1 host" "microservice manifest applied successfully" \
     R "set -e
@@ -60,5 +53,12 @@ spec:
   schedule: 50
 EOF
 edgelet deploy -f /tmp/iofog-v1-ms.yaml"
+
+assert_ok "microservice reaches running" \
+    R "for i in \$(seq 1 60); do
+  edgelet ms ls --source local | grep -F v1-test-ms | grep -qi running && exit 0
+  sleep 2
+done
+exit 1"
 
 print_summary

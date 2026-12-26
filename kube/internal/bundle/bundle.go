@@ -25,12 +25,16 @@ const (
 	CleanupCommand = "cleanup"
 	// SELinuxCommand installs, checks, or removes the SELinux policy module.
 	SELinuxCommand = "selinux"
+	// BackupCommand saves the state of the node to a file.
+	BackupCommand = "backup"
+	// RestoreCommand puts a backup in place while the server is stopped.
+	RestoreCommand = "restore"
 )
 
 // Runtime reports whether name is a command of the fat runtime itself.
 func Runtime(name string) bool {
 	switch name {
-	case ServerCommand, StopPodsCommand, CleanupCommand, SELinuxCommand:
+	case ServerCommand, StopPodsCommand, CleanupCommand, SELinuxCommand, BackupCommand, RestoreCommand:
 		return true
 	default:
 		return false

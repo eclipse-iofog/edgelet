@@ -64,6 +64,19 @@ Binaries are published from two repositories:
 
 Both publish the same tags and artifacts. Each release's `install.sh` downloads from the repository that published it. To download from another repository, set `EDGELET_GITHUB_REPO`.
 
+### Container images
+
+Each release also has a multi-arch Linux image for `amd64`, `arm64`, `arm` and `riscv64`:
+
+| Publisher | Image |
+| --- | --- |
+| Eclipse ioFog | `ghcr.io/eclipse-iofog/edgelet:<version>` |
+| Datasance | `ghcr.io/datasance/edgelet:<version>` |
+
+The image tag is the release tag without the leading `v`. See [Deploy Edgelet in production](deployment.md#container-image-linux) for how to run the image.
+
+### Build the binaries yourself
+
 To build the release binaries yourself, run `make release-binaries VERSION=<tag>`. The output goes to `dist/`.
 
 The fat runtime in the Linux bundle is statically linked by default (`STATIC_BUILD=true`), so one binary runs on glibc and musl systems such as Alpine and OpenWrt. CI runs `scripts/check-embed-static.sh` after packaging to confirm it.
@@ -323,7 +336,7 @@ With `docker` or `podman`, the script restarts Edgelet only, and the containers 
 
 If the installed version cannot hand over, the drain runs while Edgelet is still up:
 
-1. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`.
+1. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`. SIGKILL also ends a backup or another host process with an open volume file, so stop it before the upgrade.
 2. If some are still running, try once more. If that fails too, `install.sh` exits with `Microservices did not stop; nothing was changed`.
 3. Stop Edgelet, and the `edgelet-containerd` service if the node has it. Then replace the binary.
 
@@ -484,7 +497,7 @@ A Controller-driven upgrade replaces the node's ed25519 key and keeps its `iofog
 
 A manual `install.sh` run doesn't write a pending file, so the node keeps its key.
 
-`ChangeVersion` checks readiness again before it starts the script. A command that arrives while the node isn't ready is ignored.
+Without a target version, the node is ready only when the latest release is newer than the installed version. A named target can also be an older version. `ChangeVersion` checks readiness again before it starts the script. A command that arrives while the node isn't ready is ignored.
 
 Edgelet starts the script in a new session (`Setsid`), so the upgrade continues when the daemon stops:
 
@@ -556,7 +569,6 @@ On OpenRC, the script waits until the microservices have stopped, for up to 120 
 sudo ./test/install/install-fresh-linux.sh
 sudo ./test/install/install-upgrade-rollback.sh
 sudo ./test/install/install-airgap.sh
-./test/install/install-ota-embed-lima.sh       # Lima: embedded-runtime upgrade between two releases
 ./test/embedded/run-all.sh --ci --arch=arm64   # Lima VM on macOS
 ```
 

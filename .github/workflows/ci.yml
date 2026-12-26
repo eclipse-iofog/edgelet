@@ -107,6 +107,9 @@ jobs:
       - name: Install script assemble drift gate
         run: make install-scripts-check
 
+      - name: Release notes script
+        run: ./scripts/release-notes_test.sh
+
       - name: CLI help regression
         run: make cli-help-check
 

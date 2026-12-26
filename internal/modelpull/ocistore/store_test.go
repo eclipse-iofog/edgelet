@@ -2,12 +2,16 @@ package ocistore
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -283,5 +287,137 @@ func TestWriteBlob_AppendMismatchRemovesPartial(t *testing.T) {
 	has, err := store.HasBlob(digest)
 	if err != nil || has {
 		t.Fatalf("mismatch must not commit the blob, has=%v err=%v", has, err)
+	}
+}
+
+func TestClaim_KeepsBlobsOfRunningPull(t *testing.T) {
+	root := t.TempDir()
+	puller, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBlob, newBlob := []byte("old"), []byte("new")
+	for _, b := range [][]byte{oldBlob, newBlob} {
+		if err := puller.WriteBlob(sha256Digest(b), bytes.NewReader(b), int64(len(b))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := puller.Track("m", sha256Digest([]byte("manifest")), []string{sha256Digest(oldBlob)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := puller.Claim("m", []string{sha256Digest(newBlob)}); err != nil {
+		t.Fatal(err)
+	}
+	pruner, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := pruner.CollectUnused(); err != nil || n != 0 {
+		t.Fatalf("prune during a pull removed %d blobs, %v", n, err)
+	}
+	if err := puller.Track("m", sha256Digest([]byte("manifest2")), []string{sha256Digest(newBlob)}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := pruner.CollectUnused(); err != nil || n != 1 {
+		t.Fatalf("after the pull the old blob is unused: removed %d, %v", n, err)
+	}
+}
+
+func TestTrack_StoresOnOneRootKeepEachOthersClaims(t *testing.T) {
+	root := t.TempDir()
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			s, err := Open(root)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := s.Track(fmt.Sprintf("m%d", i), "", nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := s.readRefs()
+	if err != nil || len(refs.Models) != 20 {
+		t.Fatalf("got %d claims, %v, want 20", len(refs.Models), err)
+	}
+}
+
+func TestLockBlob_StopsWaitingWithContext(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256Digest([]byte("x"))
+	unlock, err := s.LockBlob(context.Background(), digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.LockBlob(ctx, digest); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want canceled", err)
+	}
+	unlock()
+	unlock, err = s.LockBlob(context.Background(), digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}
+
+func TestCheckBlob_RemovesChangedBlob(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("weights")
+	digest := sha256Digest(data)
+	if err := s.WriteBlob(digest, bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.CheckBlob(digest); err != nil || !ok {
+		t.Fatalf("good blob: %v, %v", ok, err)
+	}
+	path, err := s.blobPath(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("WEIGHTS"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.CheckBlob(digest); err != nil || ok {
+		t.Fatalf("changed blob: %v, %v", ok, err)
+	}
+	if has, err := s.HasBlob(digest); err != nil || has {
+		t.Fatalf("a changed blob must be gone: %v, %v", has, err)
+	}
+}
+
+func TestLink_RefusesBlobChangedAfterTheCheck(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("weights")
+	digest := sha256Digest(data)
+	if err := s.WriteBlob(digest, bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.blobPath(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("changed!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if linked, err := s.ForModel("m").Link(digest, filepath.Join(t.TempDir(), "f")); err == nil || linked {
+		t.Fatalf("linked=%v, err=%v", linked, err)
 	}
 }

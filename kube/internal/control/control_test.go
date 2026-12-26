@@ -22,6 +22,7 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/config"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/helm"
+	"github.com/eclipse-iofog/edgelet-kube/internal/netpol"
 	"github.com/eclipse-iofog/edgelet-kube/internal/network"
 	"github.com/eclipse-iofog/edgelet-kube/internal/place"
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
@@ -46,6 +47,9 @@ func TestMain(m *testing.M) {
 		<-ctx.Done()
 		return nil
 	}
+	// The real ones change the firewall of this host.
+	startPolicies = func(ctx context.Context, _ netpol.Config) { <-ctx.Done() }
+	removePolicies = func(context.Context) error { return nil }
 	m.Run()
 }
 

@@ -85,6 +85,20 @@ func TestDefaultDatabasePath(t *testing.T) {
 	}
 }
 
+func TestSQLiteFile(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		"":  "/data/db/state.db",
+		" ": "/data/db/state.db",
+		"sqlite:///srv/kine.db?_txlock=immediate": "/srv/kine.db",
+		"postgres://db.example/kine":              "",
+		"https://etcd.example:2379":               "",
+	} {
+		if got := SQLiteFile("/data", endpoint); got != want {
+			t.Errorf("%q: got %q, want %q", endpoint, got, want)
+		}
+	}
+}
+
 func TestSetEndpointDoesNotOpenSQLite(t *testing.T) {
 	dir := filepath.Join("/tmp", fmt.Sprintf("edgelet-kube-db-set-%d", os.Getpid()))
 	if err := os.MkdirAll(dir, 0o755); err != nil {

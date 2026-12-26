@@ -51,6 +51,7 @@ make vulncheck-kube  # same for the kube module (edgelet-kube)
 |-------|------------|-----------|-----------|--------------|
 | GO-2025-3521 | CVE-2025-1767, GHSA-3wgm-2gw2-vh5m | `k8s.io/kubernetes` (kubelet gitRepo volume) | No fixed version of `k8s.io/kubernetes` exists. The advisory names no symbols, so govulncheck reports every use of the module, and edgelet-kube embeds the API server and kubelet. edgelet-kube is not released. | Re-check on every Kubernetes bump; remove when a fixed version is listed. |
 | GO-2025-3547 | CVE-2024-7598, GHSA-r56h-j38w-hrqq | `k8s.io/kubernetes` (kube-apiserver) | No fixed version of `k8s.io/kubernetes` exists. The advisory names no symbols, so govulncheck reports every use of the module, and edgelet-kube embeds the API server and kubelet. edgelet-kube is not released. | Re-check on every Kubernetes bump; remove when a fixed version is listed. |
+| GO-2026-5354 | GHSA-fcmh-qfxc-w685 | `github.com/cloudnativelabs/kube-router/v2` (BGP routing) | No fixed version is listed. The advisory is about BGP peer passwords in the log. edgelet-kube uses only the network policy packages of kube-router. The routing package is not in the program, and there is no setting for a peer password. The advisory names no symbols, so govulncheck reports every use of the module. | Re-check on every kube-router bump; remove when a fixed version is listed. |
 
 Previously accepted exceptions removed after dependency fixes:
 
@@ -63,6 +64,6 @@ New exceptions require:
 
 1. Entry in this table (GO ID, CVE if any, component, rationale, fix timeline).
 2. Matching ID in `scripts/vulncheck.sh` (edgelet) or `kube/scripts/vulncheck.sh` (edgelet-kube) `ALLOWED_VULNS`.
-3. Brief note under **Known limitations** in `CHANGELOG.md` at next release (15-4).
+3. Brief note under **Known limitations** in `CHANGELOG.md` (edgelet) or `kube/CHANGELOG.md` (edgelet-kube) at next release (15-4).
 
 Undocumented findings **fail** `make vulncheck` and CI.

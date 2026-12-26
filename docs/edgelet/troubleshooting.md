@@ -339,9 +339,32 @@ grep containerEngineUrl /etc/edgelet/config.yaml
 
 Ensure the configured `containerEngineUrl` matches the running engine socket.
 
+### New Docker containers fail with `unsupported protocol`
+
+Symptoms: after a restart of containerd or a reboot, `docker run` ends with `failed to create TTRPC connection: unsupported protocol`, or with `connection refused` on containerd 1.7. Containers that were already running keep running.
+
+Cause: Edgelet v1.1.5 and earlier link their own `containerd-shim-runc-v2` into `/usr/local/bin`, with every container engine. The containerd of Docker finds that link before its own shim. Containerd 2.2 and earlier cannot use it.
+
+```bash
+readlink /usr/local/bin/containerd-shim-runc-v2   # /var/lib/edgelet-containerd/bin/... on an affected host
+```
+
+Upgrade Edgelet. At its first start, the new version points the link to the shim that the packages of the host installed, for example `/usr/bin/containerd-shim-runc-v2`. Docker needs no restart. Start containers that failed during a boot again with `docker start`. On a host without another containerd, Edgelet removes the link.
+
+If Docker or containerd was unpacked by hand into `/usr/local/bin`, the earlier Edgelet version replaced its shim. The link then stays and Edgelet logs a warning. After the upgrade, delete the link and install the shim of your containerd version again:
+
+```bash
+sudo rm /usr/local/bin/containerd-shim-runc-v2
+sudo install -m 0755 <unpacked-archive>/containerd-shim-runc-v2 /usr/local/bin/
+```
+
 ## Leftover process holding a volume
 
 Symptoms: microservice status or `errorMessage` is `volume in use by a leftover process`; a new container logs `Cannot lock file` or another exclusive-lock error and exits (databases that exclusive-lock a file often do this). Common after an upgrade or a stop whose drain did not verify. The volume files are still on disk. A host process still has them open.
+
+The processes of a microservice normally end with its container. The holder is usually something else on the host, for example a backup job or a `sqlite3` or `tail -f` session on a volume file. When both versions can hand microservices over, `install.sh --upgrade --drain` stops the microservices, but not such a process.
+
+A container of another engine that mounts the volume directory can hold a file too. Edgelet usually can't detect it, because the process sees the file under another path. The microservice then starts without the wait text and can fail with the lock error.
 
 Do not run `edgelet volume rm` (or delete `volumes/data/` / `volumes/shared/`) to clear the lock. That destroys retained data and does not stop the process that holds the file.
 
@@ -371,13 +394,13 @@ Recovery: stop the process that holds the volume. Reconcile keeps the current ru
 
 On a node that is already up, stopping the holder is enough.
 
-If an upgrade stopped with this error, stop the holder, then drain again while Edgelet runs:
+If an upgrade stopped with this error, stop the holder, then drain again while Edgelet runs. This command stops all microservices, and Edgelet starts them again afterwards. It also sends SIGKILL to every process that it finds with an open file under `volumes/data/` or `volumes/shared/`, including a backup. Stop such a process yourself first, so that it can end cleanly.
 
 ```bash
 sudo edgelet runtime drain --direct
 ```
 
-Exit 0 means that no process holds a volume any more. Then run the upgrade again.
+Exit 0 means that Edgelet finds no process with an open volume file any more. It doesn't cover containers of another engine. Then run the upgrade again.
 
 ## Microservice crash / restart loop
 

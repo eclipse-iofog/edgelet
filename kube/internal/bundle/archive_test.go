@@ -10,6 +10,7 @@ import (
 
 	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
 	"github.com/eclipse-iofog/edgelet/pkg/untar"
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestPackListsMembers(t *testing.T) {
@@ -20,6 +21,7 @@ bin/aux/
 bin/aux/ip6tables -> xtables-nft-multi
 bin/aux/ip6tables-restore -> xtables-nft-multi
 bin/aux/ip6tables-save -> xtables-nft-multi
+bin/aux/ipset
 bin/aux/iptables -> xtables-nft-multi
 bin/aux/iptables-restore -> xtables-nft-multi
 bin/aux/iptables-save -> xtables-nft-multi
@@ -51,7 +53,7 @@ bin/portmap -> cni
 	}
 
 	dir := t.TempDir()
-	if err := untar.Untar(bytes.NewReader(packed), dir); err != nil {
+	if err := untar.Untar(bytes.NewReader(zstdBytes(t, packed)), dir); err != nil {
 		t.Fatal(err)
 	}
 	assertLink(t, filepath.Join(dir, "bin", "aux", "iptables"), "xtables-nft-multi")
@@ -173,6 +175,22 @@ func TestPackRejectsExtraCNIPlugin(t *testing.T) {
 	}
 }
 
+func zstdBytes(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func packStage(t *testing.T, dir string) []byte {
 	t.Helper()
 	packed, err := Pack(dir)
@@ -196,6 +214,7 @@ func writeStage(t *testing.T) string {
 		"cni",
 		"ip",
 		"busybox",
+		filepath.Join("aux", "ipset"),
 		filepath.Join("aux", "xtables-nft-multi"),
 	}
 	for _, name := range files {

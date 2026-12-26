@@ -119,13 +119,20 @@ func (f *Facade) RestartControlPlane(pull bool) (*models.ControlPlaneDeployment,
 	item.RuntimeState = "restarting"
 	item.LastTransitionAt = nowSec
 	item.LastStartAttemptAt = nowSec
-	if err := f.db.UpsertSystemControlPlane(item); err != nil {
+	saved, err := f.db.UpdateSystemControlPlaneStatus(item)
+	if err != nil {
 		return nil, err
+	}
+	if !saved {
+		return nil, ErrControlPlaneNotFound
 	}
 
 	f.stopControlPlaneExecSessions(item.ControllerUUID)
 
 	if err := processmanager.GetInstance().RestartControlPlaneDeployment(item, pull); err != nil {
+		if errors.Is(err, processmanager.ErrControlPlaneRemoved) {
+			return nil, ErrControlPlaneNotFound
+		}
 		return nil, err
 	}
 	return f.GetControlPlaneDeployment()
@@ -258,13 +265,18 @@ func (f *Facade) ApplyControlPlaneManifest(manifest, sourceName string, dryRun b
 		item.ContainerID = strings.TrimSpace(existing.ContainerID)
 	}
 	if existing != nil {
-		item.ControllerRegistered = existing.ControllerRegistered
 		item.InitialRebuildSkipped = existing.InitialRebuildSkipped
 	}
 
 	emitDeployProgress(progress, DeployStagePersisting, "saving control plane deployment")
-	if err := f.db.UpsertSystemControlPlane(item); err != nil {
+	if existing == nil {
+		if err := f.db.UpsertSystemControlPlane(item); err != nil {
+			return nil, err
+		}
+	} else if saved, err := f.db.DeploySystemControlPlane(item); err != nil {
 		return nil, err
+	} else if !saved {
+		return nil, processmanager.ErrControlPlaneRemoved
 	}
 
 	launchProgress := func(stage, message string) {
@@ -289,7 +301,8 @@ func (f *Facade) ApplyControlPlaneManifest(manifest, sourceName string, dryRun b
 
 	if mode == "patch" && f.fa != nil && !f.fa.NotProvisioned() &&
 		strings.EqualFold(strings.TrimSpace(got.RuntimeState), "running") {
-		f.fa.SyncControllerRegister(true)
+		// The new controller is often not ready yet. The field agent then tries again.
+		f.fa.SyncControllerRegister()
 	}
 
 	emitDeployProgress(progress, DeployStageDone, "control plane apply completed")

@@ -80,9 +80,13 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 		}
 	}
 	if req.Disk != nil {
-		if err := req.Disk.Ensure(totalBytes); err != nil {
+		if err := req.Disk.Ensure(bytesToStore(ociManifest, store, req.Name)); err != nil {
 			return nil, err
 		}
+	}
+	// A prune during the download must not delete the blobs that are already here.
+	if err := store.Claim(req.Name, files); err != nil {
+		return nil, err
 	}
 	req.ReportProgress(0, totalBytes)
 
@@ -91,12 +95,6 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 		if desc.Digest == "" {
 			continue
 		}
-		already, _ := store.IncompleteSize(string(desc.Digest))
-		if has, _ := store.HasBlob(string(desc.Digest)); has && desc.Size > 0 {
-			already = desc.Size
-		}
-		downloaded += already
-		req.ReportProgress(downloaded, totalBytes)
 		if err := pullBlob(ctx, src, store, desc, func(n int64) {
 			downloaded += n
 			req.ReportProgress(downloaded, totalBytes)
@@ -106,10 +104,10 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 	}
 
 	digest := string(manifestDesc.Digest)
-	if err := store.WriteManifest(digest, manifestRaw, []string{resolved.Tag}, files); err != nil {
+	if err := store.Track(req.Name, digest, files); err != nil {
 		return nil, err
 	}
-	if err := store.Track(req.Name, digest, files); err != nil {
+	if err := store.WriteManifest(digest, manifestRaw, []string{resolved.Tag}, files); err != nil {
 		return nil, err
 	}
 
@@ -120,7 +118,7 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 		return nil, fmt.Errorf("create content directory: %w", err)
 	}
 
-	unpacked, err := format.Unpack(kind, ociManifest, store, tmpContent)
+	unpacked, err := format.Unpack(kind, ociManifest, store.ForModel(req.Name), tmpContent)
 	if err != nil {
 		_ = os.RemoveAll(tmpContent)
 		return nil, err
@@ -260,16 +258,47 @@ func isIndexMedia(mediaType string) bool {
 	return mt == ocispec.MediaTypeImageIndex || mt == "application/vnd.docker.distribution.manifest.list.v2+json"
 }
 
+// bytesToStore estimates the disk space a pull still needs. A layer that is stored as
+// one file shares its data with content/. A tar layer is unpacked next to its blob
+// and needs at least its own size again. A blob that another model uses needs a copy.
+func bytesToStore(manifest ocispec.Manifest, store *ocistore.Store, modelName string) int64 {
+	blobs := store.ForModel(modelName)
+	missing := func(desc ocispec.Descriptor) int64 {
+		if has, err := store.HasBlob(string(desc.Digest)); err != nil || has {
+			return 0
+		}
+		partial, _ := store.IncompleteSize(string(desc.Digest))
+		return max(desc.Size-partial, 0)
+	}
+	needed := missing(manifest.Config)
+	for _, layer := range manifest.Layers {
+		left := missing(layer)
+		needed += left
+		if format.IsTarLayer(layer) || (left == 0 && !blobs.CanShare(string(layer.Digest))) {
+			needed += layer.Size
+		}
+	}
+	return needed
+}
+
+// pullBlob stores one blob and reports each new byte once, those of an earlier
+// download included.
 func pullBlob(ctx context.Context, src ArtifactSource, store *ocistore.Store, desc ocispec.Descriptor, onWrite func(n int64)) error {
 	digest := string(desc.Digest)
 	if digest == "" {
 		return errors.New("blob descriptor is missing a digest")
 	}
-	has, err := store.HasBlob(digest)
+	unlock, err := store.LockBlob(ctx, digest)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	has, err := store.CheckBlob(digest)
 	if err != nil {
 		return err
 	}
 	if has {
+		onWrite(desc.Size)
 		return nil
 	}
 
@@ -277,10 +306,18 @@ func pullBlob(ctx context.Context, src ArtifactSource, store *ocistore.Store, de
 	if err != nil {
 		return err
 	}
-	wrap := func(rc io.ReadCloser, already int64) io.Reader {
-		if onWrite == nil {
-			return rc
+	if desc.Size > 0 && incomplete >= desc.Size {
+		// All bytes are here, only the last step was cut off. There is nothing to ask for.
+		if err := store.AppendBlob(digest, strings.NewReader(""), desc.Size); err == nil {
+			onWrite(desc.Size)
+			return nil
 		}
+		if err := store.RemoveIncomplete(digest); err != nil {
+			return err
+		}
+		incomplete = 0
+	}
+	wrap := func(rc io.ReadCloser, already int64) io.Reader {
 		seen := already
 		return modelpull.WatchReader(rc, already, desc.Size, func(downloaded, _ int64) {
 			if downloaded > seen {
@@ -298,6 +335,7 @@ func pullBlob(ctx context.Context, src ArtifactSource, store *ocistore.Store, de
 			_ = rc.Close()
 		}()
 		if resumed {
+			onWrite(incomplete)
 			return store.AppendBlob(digest, wrap(rc, incomplete), desc.Size)
 		}
 		_ = store.RemoveIncomplete(digest)

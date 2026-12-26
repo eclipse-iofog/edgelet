@@ -8,6 +8,7 @@
 // and writes the node IP onto LoadBalancer Services.
 // The containerd child serves containerd and returns.
 // stop-pods and cleanup work on the pods while the server is stopped.
+// backup and restore save the state of the node and put it back.
 // selinux installs, checks, or removes the SELinux policy module.
 // kubectl, ctr, and crictl are recognized from argv0.
 package main
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/backup"
 	"github.com/eclipse-iofog/edgelet-kube/internal/boot"
 	"github.com/eclipse-iofog/edgelet-kube/internal/bundle"
 	"github.com/eclipse-iofog/edgelet-kube/internal/cgroup"
@@ -38,6 +40,7 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/host"
 	"github.com/eclipse-iofog/edgelet-kube/internal/kubectl"
 	"github.com/eclipse-iofog/edgelet-kube/internal/logfile"
+	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
 	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
 )
@@ -101,6 +104,17 @@ func main() {
 		}
 		return
 	}
+	if name == bundle.BackupCommand || name == bundle.RestoreCommand {
+		run := backupNode
+		if name == bundle.RestoreCommand {
+			run = restoreNode
+		}
+		if err := run(os.Args); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	_, _ = fmt.Printf("%s %s\n", readyLine, name)
 }
 
@@ -116,7 +130,13 @@ func serve() error {
 	defer stop()
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
-	loaded, err := config.Load(os.Args, os.LookupEnv)
+	release, err := backup.Hold(paths.ContainerdState)
+	if err == nil {
+		defer release()
+	} else if !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	loaded, err := loadFinished()
 	if err != nil {
 		return err
 	}
@@ -141,7 +161,7 @@ func serve() error {
 			_, _ = fmt.Printf("edgelet-kube: moved to cgroup %s\n", group)
 		}
 	}
-	if err := prepareHost(ctx, loaded.ProtectKernelDefaults); err != nil {
+	if err := prepareHost(ctx, loaded); err != nil {
 		return err
 	}
 	// The containerd child inherits PATH. The bridge plugin looks up iptables there.
@@ -205,7 +225,7 @@ func serve() error {
 
 // prepareHost readies the kernel and the mounts for pods. Without root it
 // changes nothing, and the server then stops at the runtime directories.
-func prepareHost(ctx context.Context, protectKernel bool) error {
+func prepareHost(ctx context.Context, loaded config.Server) error {
 	if os.Geteuid() != 0 {
 		return nil
 	}
@@ -214,7 +234,12 @@ func prepareHost(ctx context.Context, protectKernel bool) error {
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
-	return host.Prepare(ctx, host.Config{ProtectKernelDefaults: protectKernel, BundledBin: filepath.Dir(exe), Log: os.Stdout})
+	return host.Prepare(ctx, host.Config{
+		ProtectKernelDefaults: loaded.ProtectKernelDefaults,
+		FilterIPv6:            !loaded.DisableNetworkPolicy,
+		BundledBin:            filepath.Dir(exe),
+		Log:                   os.Stdout,
+	})
 }
 
 // containerdFailure is the reason ctx ended when containerd could not be kept

@@ -302,7 +302,9 @@ Edgelet sends `POST /api/v3/agent/controller/register` with the node's credentia
 
 After a `200`, Edgelet sets `controllerRegistered` on the deployment row and the 30-second worker stops calling. Deprovisioning clears the flag.
 
-When you apply a changed manifest while the node is provisioned and the apply ends with `runtimeState: running`, Edgelet registers again with `force`, so the Controller updates the environment, image and ports. `edgelet controlplane restart` doesn't register again; it keeps the UUID, volumes and registration state.
+When you apply a manifest again, Edgelet clears `controllerRegistered` and registers again, so the Controller updates the environment, image and ports. The new Controller is often not ready when the apply ends, so the worker repeats the request until it succeeds. Until then, Edgelet keeps the image and registry of the applied manifest and ignores those from the Controller. This also holds when the apply failed, or when the Controller refuses the request, for example because it does not have the registry. The Edgelet log then has the reason as `controller register request failed`.
+
+When the Controller already has this microservice and answers `Port '…' is not available`, Edgelet logs a warning and registers without `ports`. The Controller then keeps the ports it has stored. Controller v3.9.6 and earlier always give this answer to a second registration. `edgelet controlplane restart` doesn't register again; it keeps the UUID, volumes and registration state.
 
 The deployment has three names:
 
@@ -321,11 +323,11 @@ When `getChanges` includes `microserviceList`, the Controller client loads the m
 | Signal from the Controller | What Edgelet does |
 | --- | --- |
 | `delete: true` | Ignored while the ControlPlane exists. Edgelet logs a warning and clears the flag in memory. |
-| `rebuild: true` | The first rebuild after registration is skipped once (`initialRebuildSkipped`), to avoid recreating the container right after it registered. Later rebuilds increment `generation`, mark the reconcile as needed and can pull on recreate. |
-| Image or `registryId` differs from the local manifest | Edgelet updates `spec.controller.image` or `spec.controller.registry` in the stored manifest, increments `generation` and recreates the container. |
+| `rebuild: true` | A rebuild that the Controller requests because of the registration itself is skipped once (`initialRebuildSkipped`), to avoid recreating the container right after it registered. Later rebuilds increment `generation`, mark the reconcile as needed and can pull on recreate. |
+| Image or `registryId` differs from the local manifest, and `controllerRegistered` is set | Edgelet updates `spec.controller.image` or `spec.controller.registry` in the stored manifest, increments `generation` and recreates the container. |
 | Any other field (environment, ports, configuration) | Not merged. Change the local YAML and run `edgelet deploy -f`. |
 
-After the merge, the process manager reconciles the Controller from the manifest in SQLite.
+After the merge, the process manager reconciles the Controller from the manifest in SQLite. A change that arrives while Edgelet checks, restarts or replaces the container is applied in the next pass.
 
 While the node is provisioned, `edgelet ms rm`, `stop`, `kill`, `start` and `restart` are rejected for the Controller's UUID. Use `edgelet controlplane restart` or deploy the YAML again. `controlplane delete` is rejected until you deprovision.
 
@@ -337,7 +339,7 @@ The Controller still polls status, logs and exec sessions for the registered Con
 edgelet controlplane get
 edgelet controlplane get --manifest   # secrets masked
 edgelet ms ls --source controlplane
-edgelet ms inspect <uuid|namespace.name>   # engine inspect (raw.engineInspect)
+edgelet ms inspect <uuid|name|namespace.name>   # engine inspect (raw.engineInspect)
 ```
 
 `controlplane get` shows the deployment status and manifest. `ms inspect` shows the engine's inspect of the running container, as for any microservice, not the manifest in SQLite.
@@ -361,6 +363,8 @@ edgelet controlplane delete
 ```
 
 This is the only supported way to remove the Controller deployment and its private database and log volumes. It is rejected while the node is provisioned, so deprovision first. On an unprovisioned node, `edgelet ms rm` on the Controller's UUID is rejected too, and Edgelet recreates the container as long as the ControlPlane row exists. `edgelet deprovision --purge-volumes` doesn't remove these volumes.
+
+The command removes every Controller container on the node, also ones that no deployment names any more. A deploy or restart of the Controller that is still running ends with an error.
 
 ## Ports
 

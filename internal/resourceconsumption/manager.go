@@ -16,6 +16,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/mem"
@@ -302,13 +303,23 @@ func (rcm *Manager) directorySize(path string) int64 {
 	}
 
 	var size int64
+	// A model has one name in the store and one for each microservice that uses it.
+	// It takes its space once.
+	seen := map[fsutil.FileID]struct{}{}
 	err := filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
-		if !info.IsDir() {
-			size += info.Size()
+		if info.IsDir() {
+			return nil
 		}
+		if id, links, ok := fsutil.Links(info); ok && links > 1 {
+			if _, dup := seen[id]; dup {
+				return nil
+			}
+			seen[id] = struct{}{}
+		}
+		size += info.Size()
 		return nil
 	})
 	if err != nil {

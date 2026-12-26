@@ -87,6 +87,20 @@ func TestParseArgv0Client(t *testing.T) {
 	}
 }
 
+func TestParseIgnoresDataDirOfContainerCommand(t *testing.T) {
+	for _, args := range [][]string{
+		{"edgelet-kube", "crictl", "exec", "id", "server", "--data-dir=/data"},
+		{"edgelet-kube", "ctr", "-n", "k8s.io", "run", "image", "id", "server", "--data-dir", "/data"},
+		{"/usr/local/bin/crictl", "--timeout", "10s", "exec", "id", "server", "--data-dir"},
+		{"/usr/local/bin/kubectl", "exec", "pod", "--", "server", "--data-dir", "/data"},
+	} {
+		got, err := Parse(args, "/work")
+		if err != nil || got.DataDir != "/work" {
+			t.Errorf("%v: data dir %q, %v", args, got.DataDir, err)
+		}
+	}
+}
+
 func TestParseUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"edgelet-kube"},
@@ -103,7 +117,7 @@ func TestParseUsage(t *testing.T) {
 }
 
 func TestParseRuntimeCommands(t *testing.T) {
-	for _, name := range []string{bundle.StopPodsCommand, bundle.CleanupCommand} {
+	for _, name := range []string{bundle.StopPodsCommand, bundle.CleanupCommand, bundle.BackupCommand, bundle.RestoreCommand} {
 		args := []string{"edgelet-kube", "--data-dir=/data", name}
 		got, err := Parse(args, "")
 		if err != nil || got.DataDir != "/data" || len(got.Args) != 3 || got.Args[2] != name {

@@ -68,7 +68,12 @@ type ProcessManager struct {
 	controlPlanePullOnRecreateMu sync.Mutex
 	// controlPlaneMu is held while a command or a reconcile replaces the
 	// controller container, so that only one of them starts it.
-	controlPlaneMu           sync.Mutex
+	controlPlaneMu sync.Mutex
+	// controlPlaneRemovalMu guards the two fields below. A delete uses them to
+	// end an image pull of the holder of controlPlaneMu.
+	controlPlaneRemovalMu    sync.Mutex
+	controlPlaneRemovals     int
+	controlPlanePullCancel   context.CancelFunc
 	execRegistry             *ExecSessionRegistry
 	watchdogLocalModelsMu    sync.Mutex
 	watchdogLocalModelsFn    func()
@@ -687,9 +692,7 @@ func (pm *ProcessManager) containersMonitor() {
 
 		idle := pm.reconcileScheduled(reconcileStats)
 		if !idle {
-			pm.deleteRemainingMicroservices()
-			pm.pruneStaleProcessManagerStatuses()
-			pm.updateRunningMicroservicesCount()
+			pm.cleanupAfterReconcile()
 		}
 		pm.cleanupLocalModelsForWatchdog()
 		pm.cleanupLocalKnowledgeForWatchdog()
@@ -712,6 +715,19 @@ func (pm *ProcessManager) containersMonitor() {
 	}
 }
 
+// cleanupAfterReconcile removes what is not configured any more and updates the
+// running count. One list of containers serves all steps, because a list asks the
+// runtime about every container.
+func (pm *ProcessManager) cleanupAfterReconcile() {
+	containers, err := pm.deleteRemainingMicroservices()
+	if err != nil {
+		pm.logger.Errorf("Error getting all containers: %v", err)
+		return
+	}
+	pm.pruneStaleProcessManagerStatuses(containers)
+	pm.updateRunningMicroservicesCount(containers)
+}
+
 func (pm *ProcessManager) reconcileLocalDeployments() {
 	if LocalWorkloadsOutOfScope(config.GetInstance().WatchdogEnabled) {
 		return
@@ -729,7 +745,9 @@ func (pm *ProcessManager) reconcileLocalDeployments() {
 	}
 }
 
-func (pm *ProcessManager) pruneStaleProcessManagerStatuses() {
+// pruneStaleProcessManagerStatuses drops the statuses of microservices that are
+// neither configured nor in runtimeContainers, a list of all containers.
+func (pm *ProcessManager) pruneStaleProcessManagerStatuses(runtimeContainers []engine.Container) {
 	if pm.microserviceManager == nil || pm.engine == nil {
 		pm.logger.Debug("process-manager status prune skipped: dependencies not initialized")
 		return
@@ -762,11 +780,6 @@ func (pm *ProcessManager) pruneStaleProcessManagerStatuses() {
 		}
 	}
 
-	runtimeContainers, err := pm.engine.GetAllContainers()
-	if err != nil {
-		pm.logger.Warnf("process-manager status prune skipped: runtime container list unavailable err=%v", err)
-		return
-	}
 	runtimeUUIDs := make(map[string]struct{}, len(runtimeContainers))
 	for _, container := range runtimeContainers {
 		uuid := strings.TrimSpace(workloadmeta.MicroserviceUIDFromLabels(container.Labels))
@@ -1405,7 +1418,12 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 		}
 	case TaskActionUpdate:
 		if ms != nil {
-			err = pm.containerManager.UpdateContainer(opCtx, ms, false)
+			update := pm.containerManager.UpdateContainer
+			if pm.restartsSameContainer(task, ms) {
+				update = pm.containerManager.RestartContainerFromLocalImage
+				GetRestartStuckChecker().PullNextRestart(ms.MicroserviceUUID)
+			}
+			err = update(opCtx, ms, false)
 			err = normalizeCatalogTaskError(task.MicroserviceUUID, err)
 		}
 	case TaskActionRemove:
@@ -1511,6 +1529,10 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		// flight is found by UUID, and the microservice is reconciled again after it.
 		// A delete does not wait for the task.
 		if pm.taskQueue.SkipInFlight(ms.MicroserviceUUID) && !ms.Delete {
+			if ms.Rebuild {
+				// The next list can come without the request before the task runs.
+				GetRestartStuckChecker().PullNextRestart(ms.MicroserviceUUID)
+			}
 			continue
 		}
 		if holdReconcile() {
@@ -1666,7 +1688,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 			statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 				s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 			})
-			pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+			pm.addTask(newUpdateTask(ms, status))
 			continue
 		}
 		if status.Status == models.MicroserviceStateCreated {
@@ -1713,7 +1735,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 					statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 						s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 					})
-					pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+					pm.addTask(newUpdateTask(ms, status))
 					continue
 				}
 				pm.recordFailedStart(ms.MicroserviceUUID)
@@ -1877,10 +1899,36 @@ func (pm *ProcessManager) updateMicroservice(container *engine.Container, ms *mo
 			status.ClearImagePullStatus(ms.MicroserviceUUID)
 			status.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 		})
-		pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+		pm.addTask(newUpdateTask(ms, status))
 	}
 
 	pm.logger.Debug("Finished update microservice")
+}
+
+// newUpdateTask returns the task that replaces the container of ms. It is a restart when the
+// container has stopped and the Controller asked for nothing.
+func newUpdateTask(ms *models.Microservice, status *models.MicroserviceStatus) *ContainerTask {
+	task := NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID)
+	task.restart = !ms.Rebuild && status != nil && status.Status != models.MicroserviceStateRunning
+	return task
+}
+
+// restartsSameContainer reports whether task only starts the stopped container of ms again.
+// A change that arrived since the task was queued counts. After a failure the answer is no,
+// because the local image can be the reason, and the registry can have a repaired one.
+func (pm *ProcessManager) restartsSameContainer(task *ContainerTask, ms *models.Microservice) bool {
+	if !task.restart || task.Retries > 0 || ms.Rebuild || GetRestartStuckChecker().RestartNeedsPull(ms.MicroserviceUUID) {
+		return false
+	}
+	container, err := pm.containerManager.GetContainerForMicroservice(ms.MicroserviceUUID)
+	if err != nil || container == nil {
+		return false
+	}
+	registry, err := resolveRegistryForMicroservice(pm.microserviceManager, ms)
+	if err != nil || registry == nil {
+		return false
+	}
+	return pm.engine.AreMicroserviceAndContainerEqual(container.ID, ms, registry)
 }
 
 // shouldContainerBeUpdated determines if a running container needs to be rebuilt.
@@ -2055,8 +2103,9 @@ func parseCRIReasonAndExitCode(message string) (string, int32) {
 	return reason, exitCode
 }
 
-// deleteRemainingMicroservices deletes containers that are no longer in the latest microservices list
-func (pm *ProcessManager) deleteRemainingMicroservices() {
+// deleteRemainingMicroservices deletes containers that are no longer in the latest
+// microservices list. It returns the containers that are there afterwards.
+func (pm *ProcessManager) deleteRemainingMicroservices() ([]engine.Container, error) {
 	pm.logger.Debug("Start delete Remaining Microservices")
 
 	// Get latest and current microservice UUIDs
@@ -2075,8 +2124,7 @@ func (pm *ProcessManager) deleteRemainingMicroservices() {
 
 	allContainers, err := pm.engine.GetAllContainers()
 	if err != nil {
-		pm.logger.Errorf("Error getting all containers: %v", err)
-		return
+		return nil, err
 	}
 
 	oldAgentUUIDs := make([]string, 0)
@@ -2134,6 +2182,10 @@ func (pm *ProcessManager) deleteRemainingMicroservices() {
 	}
 
 	pm.logger.Debug("Finished delete Remaining Microservices")
+	if len(oldAgentUUIDs) == 0 && len(unknownContainerIDs) == 0 {
+		return allContainers, nil
+	}
+	return pm.engine.GetAllContainers()
 }
 
 func isProcessManagerStatusReportTombstone(status *models.MicroserviceStatus) bool {
@@ -2151,18 +2203,12 @@ func isProcessManagerStatusReportTombstone(status *models.MicroserviceStatus) bo
 	}
 }
 
-// updateRunningMicroservicesCount updates the count of running managed microservices.
-func (pm *ProcessManager) updateRunningMicroservicesCount() {
+// updateRunningMicroservicesCount updates the count of running managed microservices
+// from a list of all containers.
+func (pm *ProcessManager) updateRunningMicroservicesCount(containers []engine.Container) {
 	pm.logger.Debug("Update running microservice count")
 
-	containers, err := pm.engine.GetRunningContainers()
-	if err != nil {
-		pm.logger.Errorf("Error getting running containers: %v", err)
-		return
-	}
-
-	count := 0
-	count = countManagedRunningContainers(containers)
+	count := countManagedRunningContainers(containers)
 
 	statusreporter.GetInstance().UpdateProcessManagerStatus(func(status *models.ProcessManagerStatus) {
 		status.SetRunningMicroservicesCount(count)
@@ -2173,7 +2219,7 @@ func (pm *ProcessManager) updateRunningMicroservicesCount() {
 func countManagedRunningContainers(containers []engine.Container) int {
 	count := 0
 	for _, c := range containers {
-		if workloadmeta.IsManagedByIofog(c.Labels) {
+		if c.State == engine.ContainerStateRunning && workloadmeta.IsManagedByIofog(c.Labels) {
 			count++
 		}
 	}
@@ -2203,40 +2249,6 @@ func (pm *ProcessManager) GetContainerForMicroservice(microserviceUUID string) (
 		return nil, errors.New("process manager is not initialized")
 	}
 	return pm.containerManager.GetContainerForMicroservice(microserviceUUID)
-}
-
-// GetContainerByIDPrefix resolves a container by ID prefix.
-// Returns the matched container and a list of matching IDs for ambiguity reporting.
-func (pm *ProcessManager) GetContainerByIDPrefix(prefix string) (*engine.Container, []string, error) {
-	if pm.engine == nil {
-		return nil, nil, errors.New("process manager engine is not initialized")
-	}
-	trimmed := strings.TrimSpace(prefix)
-	if trimmed == "" {
-		return nil, nil, errors.New("container id prefix is required")
-	}
-	all, err := pm.engine.GetAllContainers()
-	if err != nil {
-		return nil, nil, err
-	}
-	matches := make([]engine.Container, 0)
-	ids := make([]string, 0)
-	for _, cont := range all {
-		if strings.HasPrefix(cont.ID, trimmed) {
-			matches = append(matches, cont)
-			ids = append(ids, cont.ID)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return nil, nil, nil
-	case 1:
-		c := matches[0]
-		return &c, ids, nil
-	default:
-		slices.Sort(ids)
-		return nil, ids, nil
-	}
 }
 
 // GetContainerByID resolves one container by concrete container id.
@@ -2763,7 +2775,13 @@ func (pm *ProcessManager) launchLocalMicroserviceWithProgressLocked(ms *models.M
 		var pullErr error
 		opts := &engine.PullImageOptions{Platform: msPlatform(ms)}
 		if !fromCache {
-			if err := pullImageUntilStop(pm.ctx, pm.engine, pullRef, registry, opts); err != nil {
+			pullCtx, pullDone := pm.ctx, func() {}
+			if ms.IsController {
+				pullCtx, pullDone = pm.controlPlanePullContext()
+			}
+			err := pullImageUntilStop(pullCtx, pm.engine, pullRef, registry, opts)
+			pullDone()
+			if err != nil {
 				if errors.Is(err, engine.ErrReconcilePaused) {
 					return "", err
 				}

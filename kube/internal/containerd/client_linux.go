@@ -8,17 +8,23 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/containerd/containerd/v2/cmd/ctr/app"
+	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	runtimev1 "k8s.io/cri-api/pkg/apis/runtime/v1"
+	"sigs.k8s.io/cri-tools/cmd/crictl"
+	"sigs.k8s.io/cri-tools/pkg/version"
+
+	"github.com/eclipse-iofog/edgelet-kube/internal/bundle"
 )
 
 // RunCtr runs ctr against the containerd socket.
 func RunCtr(args []string) error {
-	socket, rest, err := clientSocket(args)
+	socket, _, rest, err := clientSockets("ctr", args)
 	if err != nil {
 		return err
 	}
@@ -29,24 +35,59 @@ func RunCtr(args []string) error {
 	return nil
 }
 
-// RunCrictl runs crictl against the containerd CRI socket.
+// RunCrictl runs crictl against the containerd CRI socket. The socket goes in
+// the environment, where it wins over /etc/crictl.yaml, a file that can belong
+// to another runtime on this host. crictl ends the process when it fails.
 func RunCrictl(args []string) error {
-	socket, rest, err := clientSocket(args)
+	runtime, image, rest, err := clientSockets("crictl", args)
 	if err != nil {
 		return err
 	}
-	if len(rest) == 0 || rest[0] != "version" {
-		command := ""
-		if len(rest) > 0 {
-			command = rest[0]
+	for name, socket := range map[string]string{"CONTAINER_RUNTIME_ENDPOINT": runtime, "IMAGE_SERVICE_ENDPOINT": image} {
+		if err := os.Setenv(name, "unix://"+socket); err != nil {
+			return fmt.Errorf("crictl: %w", err)
 		}
-		return fmt.Errorf("crictl command %q is unavailable", command)
 	}
-	version, err := RuntimeVersion(context.Background(), socket)
-	if err != nil {
+	if err := noCrictlConfig(rest); err != nil {
 		return err
 	}
-	fmt.Printf("RuntimeName: %s\nRuntimeVersion: %s\nRuntimeApiVersion: %s\n", version.RuntimeName, version.RuntimeVersion, version.RuntimeAPIVersion)
+	pinCrictlVersion()
+	os.Args = append([]string{"crictl"}, rest...)
+	crictl.Main()
+	return nil
+}
+
+// pinCrictlVersion makes crictl --version print the version of its module. ctr
+// replaces the version output of every program in this process.
+func pinCrictlVersion() {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, module := range info.Deps {
+			if module.Path == "sigs.k8s.io/cri-tools" {
+				version.Version = module.Version
+			}
+		}
+	}
+	cli.VersionPrinter = func(c *cli.Context) {
+		_, _ = fmt.Fprintf(c.App.Writer, "%s version %s\n", c.App.Name, c.App.Version)
+	}
+}
+
+// noCrictlConfig names an empty config file when the host has none. Without it,
+// crictl warns about the missing file at every call. With it, a call to a
+// stopped server fails at once, because the file sets no retries. The config command keeps
+// the default path, because it can create the file.
+func noCrictlConfig(args []string) error {
+	const file, env = "/etc/crictl.yaml", "CRI_CONFIG_FILE"
+	_, command := bundle.GlobalArgs("crictl", args)
+	if os.Getenv(env) != "" || len(command) > 0 && command[0] == "config" {
+		return nil
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := os.Setenv(env, os.DevNull); err != nil {
+		return fmt.Errorf("crictl: %w", err)
+	}
 	return nil
 }
 

@@ -281,7 +281,7 @@ func (s *Supervisor) Start() error {
 	s.dockerPruningManager.SetEngine(eng)
 	pruneUnusedLocalModels := func() {
 		modelsRoot := modelpull.Root(s.config.DiskDirectory)
-		mm := modelmanager.New(store.GetInstance(), modelsRoot)
+		mm := modelmanager.Shared(store.GetInstance(), modelsRoot)
 		mm.SetLiveConfig(s.config)
 		mm.SetDiskPolicy(s.config.DiskDirectory, s.config.AvailableDiskThreshold, nil)
 		if _, err := mm.PruneDangling(); err != nil {
@@ -290,7 +290,7 @@ func (s *Supervisor) Start() error {
 	}
 	pruneUnusedLocalKnowledge := func() {
 		knowledgeRoot := modelpull.KnowledgeRoot(s.config.DiskDirectory)
-		km := knowledgemanager.New(store.GetInstance(), knowledgeRoot)
+		km := knowledgemanager.Shared(store.GetInstance(), knowledgeRoot)
 		km.SetLiveConfig(s.config)
 		km.SetDiskPolicy(s.config.DiskDirectory, s.config.AvailableDiskThreshold, nil)
 		if _, err := km.PruneDangling(); err != nil {

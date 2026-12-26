@@ -29,7 +29,7 @@ func (f *Facade) knowledgeManager() *knowledgemanager.Manager {
 	defer f.knowledgeMu.Unlock()
 	disk, threshold := f.liveDiskPolicy()
 	if f.knowledge == nil {
-		f.knowledge = knowledgemanager.New(f.db, modelpull.KnowledgeRoot(disk))
+		f.knowledge = knowledgemanager.Shared(f.db, modelpull.KnowledgeRoot(disk))
 	}
 	f.knowledge.SetLiveConfig(f.cfg)
 	f.knowledge.SetDiskPolicy(disk, threshold, nil)

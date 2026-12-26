@@ -138,7 +138,6 @@ func TestRejectedKeysNameThemselves(t *testing.T) {
 		"disable-scheduler",
 		"disable-kube-proxy",
 		"disable-cloud-controller",
-		"disable-network-policy",
 		"disable-agent",
 		"docker",
 		"rootless",
@@ -221,7 +220,7 @@ func TestConfigFlagRequiresPath(t *testing.T) {
 }
 
 func TestConfigPathFlagOverridesEnv(t *testing.T) {
-	path, err := configPath([]string{"--config", "/from-flag", "--config=/from-equals"}, func(string) (string, bool) {
+	path, err := Path([]string{"--config", "/from-flag", "--config=/from-equals"}, func(string) (string, bool) {
 		return "/from-env", true
 	})
 	if err != nil {
@@ -326,6 +325,7 @@ datastore-nats-creds: /nats.creds
 disable:
   - traefik
 disable-helm-controller: true
+disable-network-policy: true
 default-local-storage-path: /storage
 cluster-issuer-email: "ops@example.com"
 debug: true
@@ -407,6 +407,7 @@ disable-default-registry-endpoint: true
 		DatastoreNATSCreds:             "/nats.creds",
 		Disable:                        []string{"traefik"},
 		DisableHelmController:          true,
+		DisableNetworkPolicy:           true,
 		DefaultLocalStoragePath:        "/storage",
 		ClusterIssuerEmail:             "ops@example.com",
 		Debug:                          true,

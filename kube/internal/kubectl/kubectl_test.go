@@ -32,6 +32,10 @@ func TestDataDirFlagIsRemoved(t *testing.T) {
 	if strings.Join(got, " ") != "get nodes" {
 		t.Fatalf("args %v", got)
 	}
+	got = withoutRuntimeFlags([]string{"--data-dir=/tmp/work", "exec", "pod", "--", "server", "--data-dir", "/data"})
+	if strings.Join(got, " ") != "exec pod -- server --data-dir /data" {
+		t.Fatalf("args %v", got)
+	}
 }
 
 func TestAdminKubeconfigIsUsedWhenUnset(t *testing.T) {

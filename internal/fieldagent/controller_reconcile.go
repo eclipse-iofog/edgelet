@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/eclipse-iofog/edgelet/internal/controlplane"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
@@ -11,22 +12,46 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Microservice) {
+// storedMicroserviceList stands for a list that was applied when it arrived.
+const storedMicroserviceList = int64(-1)
+
+// controllerChangeAttempts limits how often a change is worked out again.
+const controllerChangeAttempts = 5
+
+// reconcileControllerMicroservice applies what the Controller changed on the controller
+// microservice of this node. accepted is the number of accepted registrations before the
+// list was requested, or storedMicroserviceList.
+func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Microservice, accepted int64) {
 	if len(microservices) == 0 {
 		return
 	}
-	db := store.GetInstance()
-	if db.Conn() == nil {
+	if store.GetInstance().Conn() == nil {
 		return
 	}
+	// A deploy or a restart can change the record at the same time. The change is then
+	// worked out again from the new record.
+	for range controllerChangeAttempts {
+		if fa.applyControllerMicroservice(microservices, accepted) {
+			return
+		}
+	}
+	logging.LogWarn(moduleName, "the change of the controller microservice was not applied: the control plane kept changing")
+}
+
+// applyControllerMicroservice returns false when the control plane changed after it was read.
+func (fa *FieldAgent) applyControllerMicroservice(microservices []*models.Microservice, accepted int64) (done bool) {
+	db := store.GetInstance()
 	cp, found, err := db.GetSystemControlPlane()
 	if err != nil || !found || cp == nil {
-		return
+		return true
 	}
+	// Read after the record: a registration makes the Controller announce a new list, and an
+	// older one still has the image from before.
+	useImage := cp.ControllerRegistered && accepted == fa.controllerRegistration.accepted.Load()
 	cp.NormalizeDefaults()
 	cpUUID := strings.TrimSpace(cp.ControllerUUID)
 	if cpUUID == "" {
-		return
+		return true
 	}
 
 	var controllerMS *models.Microservice
@@ -45,7 +70,7 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 		ms.IsController = true
 	}
 	if controllerMS == nil {
-		return
+		return true
 	}
 
 	if controllerMS.Delete {
@@ -58,13 +83,13 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 
 	changed := false
 	pullOnRecreate := false
+	manifestYAML, image := cp.ManifestYAML, cp.Image
 	if controllerMS.Rebuild {
 		controllerMS.Rebuild = false
-		if fa.controllerRegister != nil &&
-			fa.controllerRegister.isSucceeded(cpUUID) &&
-			!fa.controllerRegister.isInitialRebuildSkipped(cpUUID) {
-			fa.controllerRegister.markInitialRebuildSkipped(cpUUID)
-			if fa.persistControllerInitialRebuildSkipped(cpUUID) {
+		if cp.ControllerRegistered && !cp.InitialRebuildSkipped {
+			if saved, err := db.MarkSystemControlPlaneRebuildSkipped(cpUUID); err != nil {
+				logging.LogWarn(moduleName, fmt.Sprintf("persist controller initial rebuild skipped uuid=%s err=%v", cpUUID, err))
+			} else if saved {
 				clearStoredControllerRebuild(cpUUID)
 			}
 			logging.LogDebug(moduleName, fmt.Sprintf(
@@ -79,11 +104,11 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 
 	potImage := strings.TrimSpace(controllerMS.ImageName)
 	cpImage := strings.TrimSpace(cp.Image)
-	if potImage != "" && cpImage != "" {
+	if useImage && potImage != "" && cpImage != "" {
 		doc, parseErr := models.ParseControlPlaneManifest(cp.ManifestYAML)
 		if parseErr != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("controller reconcile manifest parse failed: %v", parseErr))
-			return
+			return true
 		}
 		registry := resolveControllerReconcileRegistry(controllerMS.RegistryID, doc)
 		registryURL, fromCache := imageref.MatchParamsOptional(registry.URL)
@@ -97,31 +122,34 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 		if imageChanged || registryChanged {
 			if imageChanged {
 				doc.Spec.Controller.Image = potImage
-				cp.Image = potImage
+				image = potImage
 			}
 			if registryChanged {
 				regID := controllerMS.RegistryID
 				doc.Spec.Controller.Registry = &regID
 			}
-			manifestYAML, marshalErr := yaml.Marshal(doc)
+			changedYAML, marshalErr := yaml.Marshal(doc)
 			if marshalErr != nil {
 				logging.LogWarn(moduleName, fmt.Sprintf("controller reconcile manifest marshal failed: %v", marshalErr))
-				return
+				return true
 			}
-			cp.ManifestYAML = string(manifestYAML)
+			manifestYAML = string(changedYAML)
 			changed = true
 		}
 	}
 
 	if !changed {
-		return
+		return true
 	}
 
-	cp.Generation++
-	cp.LastTransitionAt = cp.LastReconcileAt
-	if err := db.UpsertSystemControlPlane(cp); err != nil {
+	saved, err := db.ChangeSystemControlPlaneManifest(cp, manifestYAML, image)
+	if err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("controller reconcile persist failed uuid=%s err=%v", cpUUID, err))
-		return
+		return true
+	}
+	if !saved {
+		controllerMS.Rebuild = pullOnRecreate
+		return false
 	}
 	if pullOnRecreate {
 		clearStoredControllerRebuild(cpUUID)
@@ -132,7 +160,8 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 	if fa.processManager != nil {
 		fa.processManager.MarkReconcile(cpUUID)
 	}
-	logging.LogInfo(moduleName, fmt.Sprintf("merged controller microservice spec uuid=%s generation=%d", cpUUID, cp.Generation))
+	logging.LogInfo(moduleName, fmt.Sprintf("merged controller microservice spec uuid=%s generation=%d", cpUUID, cp.Generation+1))
+	return true
 }
 
 // clearStoredControllerRebuild clears the stored rebuild request once the control plane
@@ -164,7 +193,7 @@ func controllerRegistryDrift(potRegistryID int, doc *models.ControlPlaneManifest
 	}
 	manifestRegID, ok := doc.ControllerRegistryID()
 	if !ok {
-		return true
+		manifestRegID = controlplane.DefaultRegistryID // what the registration sends
 	}
 	return potRegistryID != manifestRegID
 }

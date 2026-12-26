@@ -1124,8 +1124,10 @@ paths:
       tags: [Microservices]
       summary: Inspect microservice
       description: >
-        Selector supports UUID, container ID prefix, or dotted application/name.
-        Local microservices can be resolved as edgelet.<name> (for example edgelet.router).
+        The id is the UUID, the name, application.name, or the start of the container ID.
+        A local microservice has the application edgelet (for example edgelet.router).
+        An id that matches more than one microservice is refused.
+        All other paths with this id accept the same values.
         Crash fields: errorMessage (current; cleared after 30s continuous RUNNING),
         lastError / lastErrorAt (last crash; not cleared on recovery; omitted when empty),
         restartCount (omitted when 0). Docker/Podman text is exitCode=N oomKilled=…;
@@ -1151,6 +1153,8 @@ paths:
       tags: [Microservices]
       summary: Remove microservice
       description: >
+        The id is the UUID, the name, application.name, or at least the first 12 characters
+        of the container ID. Nothing is removed when no microservice matches or more than one does.
         Persistent VOLUME directories are retained. Shared claims drop this consumer only.
         cleanup=true records a reserved bit for later explicit volume prune and does not
         delete data now.
@@ -1169,8 +1173,12 @@ paths:
       responses:
         "200":
           description: Remove result
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/ms/{id}/start:
     post:
       tags: [Microservices]
@@ -1184,8 +1192,12 @@ paths:
       responses:
         "200":
           description: Start result
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/ms/{id}/stop:
     post:
       tags: [Microservices]
@@ -1199,8 +1211,12 @@ paths:
       responses:
         "200":
           description: Stop result
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/ms/{id}/kill:
     post:
       tags: [Microservices]
@@ -1223,8 +1239,12 @@ paths:
       responses:
         "200":
           description: Kill result
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/ms/{id}/restart:
     post:
       tags: [Microservices]
@@ -1238,8 +1258,12 @@ paths:
       responses:
         "200":
           description: Restart result
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/ms/{id}/logs:
     get:
       tags: [Logs]

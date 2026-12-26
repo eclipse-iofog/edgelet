@@ -93,6 +93,13 @@ int main(int argc, char **argv) {
 	}
 	if (strcmp(command, "selinux") == 0) return getenv("SELINUX_FAILS") != NULL;
 	if (strcmp(command, "cleanup") == 0) return getenv("CLEANUP_FAILS") != NULL;
+	if (strcmp(command, "backup") == 0) {
+		if (getenv("BACKUP_FAILS") != NULL) return 1;
+		FILE *state = fopen(argv[2], "w");
+		fputs("state\n", state);
+		return fclose(state);
+	}
+	if (strcmp(command, "restore") == 0) return getenv("RESTORE_FAILS") != NULL || access(argv[2], R_OK) != 0;
 	if (strcmp(command, "server") != 0) return 2;
 	signal(SIGTERM, quit);
 	for (;;) pause();
@@ -157,8 +164,14 @@ done
 [ ! -e "$data/backup/edgelet-kube" ] || fail "a first install made a backup"
 expect_calls 'daemon-reload' 'enable edgelet-kube.service' 'restart edgelet-kube.service'
 
+echo "upgrade without a cluster to save"
+if sh "$install" --init=systemd --bin-path="$work/binary-new" --no-start >"$work/out" 2>&1; then fail "an upgrade of a running server without its cluster was not refused"; fi
+need 'nothing was changed' "$work/out"
+cmp -s "$work/binary" "$bin/edgelet-kube" || fail "a refused upgrade replaced the binary"
+
 echo "upgrade"
-mkdir -p "$data/db"
+mkdir -p "$data/db" "$data/server/tls"
+echo key >"$data/server/tls/ca.key"
 echo database >"$data/db/state.db"
 old=$(cat "$work/server")
 : >"$work/stale"
@@ -166,6 +179,7 @@ STALE=$work/stale sh "$install" --init=systemd --bin-path="$work/binary-new" >"$
 [ "$(grep -c answer "$work/stale.answers")" -eq 2 ] || fail "the status of the old server was taken for the new one"
 cmp -s "$work/binary-new" "$bin/edgelet-kube" || fail "upgrade did not replace the binary"
 cmp -s "$work/binary" "$data/backup/edgelet-kube" || fail "the old binary was not kept"
+[ "$(cat "$data/backup/cluster.backup")" = state ] || fail "no backup of the cluster was kept"
 [ "$(cat "$data/db/state.db")" = database ] || fail "the database changed"
 [ "$(cat "$work/server")" != "$old" ] || fail "the server was not restarted"
 : >"$work/systemctl.log"
@@ -182,7 +196,38 @@ if SERVER_FAILS=1 sh "$install" --init=systemd --bin-path="$work/binary" >"$work
 fi
 need 'does not keep running' "$work/out"
 need 'log line of the server' "$work/out"
-need 'To go back to the old binary' "$work/out"
+need 'run this script with --rollback' "$work/out"
+
+echo "rollback"
+if sh "$install" --init=systemd --bin-path="$data/backup/edgelet-kube" >"$work/out" 2>&1; then fail "the kept binary was installed without its cluster"; fi
+need 'use --rollback' "$work/out"
+[ -e "$data/backup/edgelet-kube" ] || fail "the kept binary is gone"
+: >"$RECORD/calls"
+: >"$work/systemctl.log"
+if RESTORE_FAILS=1 sh "$install" --init=systemd --rollback >"$work/out" 2>&1; then fail "a failed restore was ignored"; fi
+cmp -s "$work/binary" "$bin/edgelet-kube" || fail "the binary was replaced after a failed restore"
+sh "$install" --init=systemd --rollback >"$work/out" 2>&1 || {
+	cat "$work/out" >&2
+	fail "rollback"
+}
+need 'Changes to the cluster since then are lost' "$work/out"
+need 'The node is Ready' "$work/out"
+cmp -s "$work/binary-new" "$bin/edgelet-kube" || fail "the old binary is not back"
+expect_calls 'stop edgelet-kube.service' 'restart edgelet-kube.service' 'stop edgelet-kube.service' 'restart edgelet-kube.service'
+if sh "$install" --init=systemd --rollback >"$work/out" 2>&1; then fail "a second rollback was not refused"; fi
+need 'already has the version' "$work/out"
+[ ! -s "$work/systemctl.log" ] || fail "a refused rollback touched the service"
+if sh "$install" --rollback --bin-path="$work/binary" >"$work/out" 2>&1; then fail "--rollback took a binary"; fi
+
+echo "upgrade without a backup"
+if BACKUP_FAILS=1 sh "$install" --init=systemd --bin-path="$work/binary" --no-start >"$work/out" 2>&1; then fail "a failed backup was ignored"; fi
+need 'nothing was changed' "$work/out"
+cmp -s "$work/binary-new" "$bin/edgelet-kube" || fail "the binary was replaced without a backup"
+[ -e "$data/backup/cluster.backup" ] || fail "a failed backup removed the one before"
+[ ! -e "$data/backup.new" ] || fail "a failed backup left files"
+BACKUP_FAILS=1 sh "$install" --init=systemd --bin-path="$work/binary" --no-start --no-backup >"$work/out" 2>&1 || fail "--no-backup"
+[ ! -e "$data/backup" ] || fail "an old backup stayed beside a newer binary"
+if sh "$install" --init=systemd --rollback >"$work/out" 2>&1; then fail "a rollback without a backup succeeded"; fi
 
 echo "download"
 cat >"$work/stubs/curl" <<EOF
@@ -262,6 +307,21 @@ if [ -s "$RECORD/calls" ] || [ -s "$work/dnf.log" ]; then fail "selinux: false d
 cp "$work/config.yaml" "$ROOT/etc/edgelet-kube/config.yaml"
 mv "$ROOT/sys" "$work/sys"
 : >"$work/systemctl.log"
+
+echo "kernel without ipset support"
+modules=$ROOT/lib/modules/$(uname -r)
+mkdir -p "$modules/kernel"
+for module in ip_set ip_set_hash_ip ip_set_hash_net xt_physdev xt_multiport; do
+	echo "kernel/net/$module.ko" >>"$modules/modules.builtin"
+done
+: >"$modules/kernel/xt_NFLOG.ko.zst"
+sh "$install" --init=systemd --bin-path="$work/binary" --no-start >"$work/out" 2>&1 || fail "install without xt_set"
+need 'NetworkPolicy objects will have no effect. The kernel modules are missing: xt_set$' "$work/out"
+cp "$ROOT/etc/edgelet-kube/config.yaml" "$work/config.yaml"
+echo 'disable-network-policy: true' >>"$ROOT/etc/edgelet-kube/config.yaml"
+sh "$install" --init=systemd --bin-path="$work/binary" --no-start >"$work/out" 2>&1 || fail "install without policies"
+if grep -q NetworkPolicy "$work/out"; then fail "a warning about policies that are off"; fi
+cp "$work/config.yaml" "$ROOT/etc/edgelet-kube/config.yaml"
 
 echo "options"
 for option in --bin-path= --bin-path="$work/missing" --images="$work/missing" --init=launchd --init=procd --unknown; do

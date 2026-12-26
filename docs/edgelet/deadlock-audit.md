@@ -49,7 +49,8 @@ No additional re-entrant mutex deadlocks were found in the audit packages. Lock 
 | `reconcileMu` | `reconnect_reconcile.go` | `controllerReconcile` single-flight | Does not nest `state.mu`; see reconnect reconcile section below |
 | `reconnect.mu` | `reconnect_reconcile.go` | Connect generation + last reconcile metadata | Independent of `reconcileMu`; lock order: `reconcileMu` then brief `reconnect.mu` at end of reconcile |
 | `state.mu` | `state.go` | Controller status / init flags | `shouldSkipInitReload` reads init under `reconnect.mu` only; reconcile reads init without holding `reconcileMu` across Controller HTTP calls |
-| `controllerRegister.mu` | `controller_register.go` | Register retry state | Independent |
+| `controllerRegistration.requestMu` | `controller_register.go` | One register request at a time, held across Controller HTTP | Taken without other FA locks; then briefly `resetMu` |
+| `controllerRegistration.resetMu` | `controller_register.go` | Reset count and register state in SQLite | Leaf lock, not held across HTTP |
 
 WebSocket / log-session mutexes (`connMu`, `writeMu`, `lsm.mu`, `exec_callback.mu`) are per-handler; documented deadlock avoidance in `log_session_manager.go` (async stream start).
 

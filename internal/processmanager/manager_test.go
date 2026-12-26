@@ -75,18 +75,16 @@ func TestStreamMicroserviceLogs_EngineNotInitialized(t *testing.T) {
 
 func TestCountManagedRunningContainers_UsesCanonicalLabels(t *testing.T) {
 	containers := []engine.Container{
+		managedTestContainer("ms-1", engine.ContainerStateRunning),
+		managedTestContainer("ms-2", "stopped"),
 		{
-			Labels: map[string]string{
-				workloadmeta.LabelAppManagedBy:    workloadmeta.ManagedByValue,
-				workloadmeta.LabelMicroserviceUID: "ms-1",
-			},
-		},
-		{
+			State: engine.ContainerStateRunning,
 			Labels: map[string]string{
 				"example.com/non-canonical-identity": "not-ms",
 			},
 		},
 		{
+			State: engine.ContainerStateRunning,
 			Labels: map[string]string{
 				workloadmeta.LabelAppManagedBy: workloadmeta.ManagedByValue,
 			},

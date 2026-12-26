@@ -8,6 +8,7 @@
 #   ./test/run-all.sh --suite=engine-lifecycle
 #   ./test/run-all.sh --suite=image-pull-failure
 #   ./test/run-all.sh --suite=init
+#   ./test/run-all.sh --suite=lifecycle [--node=alpine]
 #   ./test/run-all.sh --suite=nested-docker
 #   ./test/run-all.sh --suite=unit
 
@@ -36,6 +37,7 @@ Suites:
   engine-lifecycle      Cold engine switch
   image-pull-failure    Missing image stays queued; running controller stays up
   init                  Init packaging smokes
+  lifecycle             Upgrade, crash, drain, reboot and uninstall (Ubuntu or Alpine)
   nested-docker         Build edgelet image + nested Docker smokes (Mac host)
   unit                  go test internal/cgroups + supervisor (short)
 
@@ -71,6 +73,9 @@ run_suite() {
             ;;
         init)
             exec "${REPO_ROOT}/test/init/run-all.sh" "${FORWARD_ARGS[@]}"
+            ;;
+        lifecycle)
+            exec "${REPO_ROOT}/test/lifecycle/run-all.sh" "${FORWARD_ARGS[@]}"
             ;;
         nested-docker)
             exec "${REPO_ROOT}/test/embedded/run-all-nested-docker.sh" "${FORWARD_ARGS[@]}"

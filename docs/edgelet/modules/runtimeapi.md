@@ -116,7 +116,8 @@ Handlers map facade errors to:
 |---------|----------|-------|
 | RuntimeClass 400 | `INVALID_ARGUMENT` | Desktop/lite build or docker engine |
 | CP apply 409 | `CONFLICT` | Apply already in progress |
-| Ambiguous MS selector | `INVALID_ARGUMENT` | Multiple matches for `namespace.name` |
+| Ambiguous MS selector | `INVALID_ARGUMENT` | The name, `application.name`, or start of a container ID matches more than one microservice |
+| MS selector without a match in `start`, `stop`, `restart`, `kill` or `rm` | `NOT_FOUND` | Also for `rm` of a microservice that is already removed |
 
 ## Code map
 

@@ -11,7 +11,7 @@ import (
 )
 
 // ErrUsage is returned when the arguments do not name a runtime command.
-var ErrUsage = errors.New("usage: edgelet-kube server|stop-pods|cleanup|selinux|kubectl|ctr|crictl")
+var ErrUsage = errors.New("usage: edgelet-kube server|stop-pods|cleanup|selinux|backup|restore|kubectl|ctr|crictl")
 
 // Command is the exec the thin binary performs after extract.
 type Command struct {
@@ -27,11 +27,15 @@ func Parse(args []string, envDataDir string) (Command, error) {
 	if len(args) == 0 {
 		return Command{}, ErrUsage
 	}
-	dataDir, err := dataDir(args, envDataDir)
+	execArgs, err := execArgs(args)
 	if err != nil {
 		return Command{}, err
 	}
-	execArgs, err := execArgs(args)
+	flags := execArgs[1:]
+	if client := filepath.Base(execArgs[0]); bundle.Client(client) {
+		flags, _ = bundle.GlobalArgs(client, flags)
+	}
+	dataDir, err := dataDir(flags, envDataDir)
 	if err != nil {
 		return Command{}, err
 	}
@@ -44,7 +48,7 @@ func dataDir(args []string, envDataDir string) (string, error) {
 		dir = bundle.DefaultDataDir
 	}
 	flag := "--" + bundle.DataDirFlag
-	for i := 1; i < len(args); i++ {
+	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case arg == flag:

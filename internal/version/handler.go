@@ -278,7 +278,7 @@ func (h *Handler) IsReadyToUpgradeWithAction(actionData map[string]any) bool {
 	}
 
 	installed := h.manager.GetInstalledVersion()
-	ready := installed != "" && installed != target
+	ready := upgradeApplies(actionData, installed, target)
 	logging.LogDebug(moduleName, fmt.Sprintf("Is ready to upgrade: %v (installed=%s target=%s)", ready, installed, target))
 	return ready
 }
@@ -289,7 +289,7 @@ func (h *Handler) containerUpgradeReady(actionData map[string]any) bool {
 		return false
 	}
 	installed := normalizeVersion(h.manager.runningVersion())
-	return installed != "" && installed != target
+	return upgradeApplies(actionData, installed, target)
 }
 
 // IsReadyToRollback reports rollback readiness from previous-release and cache/url.

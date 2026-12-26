@@ -1,265 +1,96 @@
 # Edgelet
 
 [![CI](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci.yml/badge.svg)](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/eclipse-iofog/edgelet?include_prereleases)](https://github.com/eclipse-iofog/edgelet/releases)
-[![Go](https://img.shields.io/badge/Go-1.27.5-blue.svg)](https://go.dev/)
-[![License](https://img.shields.io/badge/License-EPL--2.0-blue.svg)](LICENSE)
-[![Binary size](https://img.shields.io/badge/linux%20thin-~35%20MiB-informational)](https://github.com/eclipse-iofog/edgelet/releases)
-[![govulncheck](https://github.com/eclipse-iofog/edgelet/actions/workflows/govulncheck.yml/badge.svg)](https://github.com/eclipse-iofog/edgelet/actions/workflows/govulncheck.yml)
-[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/eclipse-iofog/edgelet/badge)](https://securityscorecards.dev/viewer/?uri=github.com/eclipse-iofog/edgelet)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/13141/badge)](https://www.bestpractices.dev/en/projects/13141)
+[![Release](https://img.shields.io/github/v/release/eclipse-iofog/edgelet?filter=v*)](https://github.com/eclipse-iofog/edgelet/releases/latest)
+[![License](https://img.shields.io/badge/license-EPL--2.0-blue)](LICENSE)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/13141/badge)](https://www.bestpractices.dev/projects/13141)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/eclipse-iofog/edgelet/badge)](https://scorecard.dev/viewer/?uri=github.com/eclipse-iofog/edgelet)
 
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/eclipse-iofog/edgelet/total?logo=github)
+**Run containers at the edge, on one device or on a fleet.**
 
-[![Linux amd64](https://img.shields.io/badge/linux--amd64-supported-2ea44f?style=flat&logo=linux&logoColor=white)](https://github.com/eclipse-iofog/edgelet/releases)
-[![Linux arm64](https://img.shields.io/badge/linux--arm64-supported-2ea44f?style=flat&logo=linux&logoColor=white)](https://github.com/eclipse-iofog/edgelet/releases)
-[![Linux armv7](https://img.shields.io/badge/linux--armv7-supported-2ea44f?style=flat&logo=linux&logoColor=white)](https://github.com/eclipse-iofog/edgelet/releases)
-[![Linux riscv64](https://img.shields.io/badge/linux--riscv64-supported-2ea44f?style=flat&logo=linux&logoColor=white)](https://github.com/eclipse-iofog/edgelet/releases)
-[![Container (Eclipse)](https://img.shields.io/badge/ghcr.io-eclipse--iofog%2Fedgelet-2496ED?style=flat&logo=docker&logoColor=white)](https://ghcr.io/eclipse-iofog/edgelet)
-[![Container (Datasance)](https://img.shields.io/badge/ghcr.io-datasance%2Fedgelet-2496ED?style=flat&logo=docker&logoColor=white)](https://ghcr.io/datasance/edgelet)
+This repository has two products for hosts outside the data center. Each is one binary that brings its own container runtime on Linux.
 
-[![macOS arm64](https://img.shields.io/badge/macos--arm64-supported-2ea44f?style=flat&logo=apple&logoColor=white)](https://github.com/eclipse-iofog/edgelet/releases)
-[![macOS amd64](https://img.shields.io/badge/macos--amd64-supported-2ea44f?style=flat&logo=apple&logoColor=white)](https://github.com/eclipse-iofog/edgelet/releases)
-[![Windows amd64](https://img.shields.io/badge/windows--amd64-supported-2ea44f?style=flat&logo=windows&logoColor=white)](https://github.com/eclipse-iofog/edgelet/releases)
+| | **Edgelet** | **[edgelet-kube](kube/README.md)** |
+| --- | --- | --- |
+| What it is | Node agent and container runtime for [Eclipse ioFog](https://github.com/eclipse-iofog) and [Datasance PoT](https://github.com/Datasance) | Single-node Kubernetes distribution |
+| Choose it for | Devices and gateways, alone or as a fleet under one Controller | One server at a branch or site that should run Kubernetes workloads |
+| You deploy with | Edgelet manifests, or the Controller | `kubectl`, Helm charts, Kubernetes manifests |
+| Runs on | Linux. macOS and Windows for development, with Docker or Podman | Linux |
+| Status | Released | In development, no release yet |
+| Release tags | `v*` | `edgelet-kube-v*` |
+| Changes | [CHANGELOG.md](CHANGELOG.md) | [kube/CHANGELOG.md](kube/CHANGELOG.md) |
 
+They are separate: each has its own service and data directory, and edgelet-kube does not connect to a Controller.
 
+The upstream repository is [eclipse-iofog/edgelet](https://github.com/eclipse-iofog/edgelet). [Datasance/edgelet](https://github.com/Datasance/edgelet) is the Datasance distribution, built from the same code. To install from it, use its `install.sh`, which downloads from the repository that published it.
 
-**Upstream:** [eclipse-iofog/edgelet](https://github.com/eclipse-iofog/edgelet) · **Datasance distribution:** [Datasance/edgelet](https://github.com/Datasance/edgelet)
+## Quick start: Edgelet
 
-**Lightweight container runtime for far-edge devices and ioFog/PoT node agent.**
-
-Edgelet is a single `edgelet` binary per platform. On Linux it ships a thin CLI wrapper with an embedded container runtime. On macOS and Windows it runs as a monolithic binary against an external Docker or Podman engine. The daemon manages microservice workloads, syncs with the Controller, and exposes the on-device **EdgeletAPI** for local administration.
-
-**Documentation:** [docs/edgelet/README.md](docs/edgelet/README.md)
-
-## Platforms
-
-| Platform | Binary model | Container engine | Role in beta |
-|----------|--------------|------------------|--------------|
-| **Linux** (amd64, arm64, arm, riscv64) | Thin wrapper (~31 MiB) + embedded fat runtime | `edgelet` (default), `docker`, `podman` | Production far-edge / device-edge node agent |
-| **macOS** (amd64, arm64) | Monolithic ELF | `docker`, `podman` only — Docker Desktop, Podman Machine, or OrbStack | Supported **development platform** (not a production edge node OS) |
-| **Windows** (amd64) | Monolithic `.exe` | `docker`, `podman` only | **Tier 2** — CLI and cross-compile verified; no Windows integration-test matrix |
-
-Linux thin binary installs to `/usr/local/bin/edgelet`, lazy-extracts the fat runtime to `/var/lib/edgelet/data/current/`, and starts the daemon with `edgelet daemon` or `systemctl start edgelet`. Desktop platforms do not embed a runtime; point `containerEngineUrl` at your local engine socket.
-
-## macOS development
-
-Use an external engine and the desktop monolithic build:
-
-```bash
-make install-dev start-dev
-export SNAP_COMMON=$(pwd)/dev
-edgelet system status
-edgelet system info
+```sh
+curl -fsSLO https://github.com/eclipse-iofog/edgelet/releases/latest/download/install.sh
+sudo sh install.sh
+sudo edgelet system status
 ```
 
-Stop and inspect logs:
-
-```bash
-make stop-dev
-tail -f dev/var/log/edgelet/daemon-startup.log
-```
-
-CLI reference: [docs/cli/README.md](docs/cli/README.md) · [output schemas](docs/cli/output-schemas.md) · [CLI migration from legacy ioFog Agent](docs/edgelet/migration-from-iofog-agent-cli.md)
-
-## Project structure
-
-```
-.
-├── cmd/edgelet/             # Multicall entry (CLI, daemon, containerd child)
-├── internal/
-│   ├── auth/                # TLS / JWT / EdgeletAPI PKI
-│   ├── edgeletapi/          # EdgeletAPI HTTP/WebSocket (:54321)
-│   ├── fieldagent/          # Controller communication
-│   ├── processmanager/      # Container reconciliation
-│   ├── store/               # SQLite persistence
-│   └── supervisor/          # Module orchestration
-├── pkg/
-│   ├── containerd/          # In-process containerd (edgelet engine)
-│   └── engine/              # ContainerEngine + docker/podman/edgelet adapters
-├── install.sh               # Binary installer (multi-OS)
-├── uninstall.sh             # Clean uninstaller
-├── packaging/               # systemd unit, config templates
-└── docs/edgelet/            # Operator documentation
-```
-
-## Prerequisites
-
-| Tool | Version | Notes |
-|------|---------|-------|
-| Go | **1.27.5+** | See `go.mod` |
-| Make | any | GNU Make |
-| Docker | 26.1+ | Required for macOS release builds and embed CI |
-| Docker / Podman | Docker 27.3+, Podman 3.0+ | When `containerEngine` is `docker` or `podman`. Edgelet uses Docker API 1.47. |
-| golangci-lint | v2.16.0 | Auto-installed by `make lint` |
-
-On **Linux** native embed builds, install cross-compilers:
-
-```bash
-sudo apt-get install -y \
-  gcc gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf gcc-riscv64-linux-gnu \
-  musl-tools musl-dev
-```
-
-## Container engine
-
-Runtime selection via `containerEngine` in config (validated per GOOS):
-
-| Platform | Allowed `containerEngine` | Default |
-|----------|---------------------------|---------|
-| **linux** | `edgelet`, `docker`, `podman` | **`edgelet`** |
-| **darwin / windows** | `docker`, `podman` | `docker` |
+Save a microservice manifest as `hello.yaml`:
 
 ```yaml
-profiles:
-  production:
-    containerEngine: edgelet
-    containerEngineUrl: unix:///run/edgelet/containerd.sock
-    pruningFrequency: 24
-    watchdogEnabled: true
+apiVersion: edgelet.iofog.org/v1
+kind: Microservice
+metadata:
+  name: hello
+spec:
+  image: library/nginx:alpine
+  registry: 1   # Docker Hub, see: edgelet registry ls
+  container:
+    ports:
+      - internal: 80
+        external: 8080
 ```
 
-Details: [docs/edgelet/container-engine.md](docs/edgelet/container-engine.md)
+Then run it:
 
-## Building
-
-**macOS (release matrix):** use the Docker embed loop — do **not** use `make build-all-archs` (requires native Linux cross-toolchains):
-
-```bash
-./test/release/build-all.sh    # all 7 release binaries
-make build-release-matrix      # alias for build-all.sh
+```sh
+sudo edgelet deploy -f hello.yaml
+sudo edgelet ms ls
+curl http://localhost:8080
 ```
 
-After changing embed build dependencies, refresh CI images:
+Or connect the node to a Controller:
 
-```bash
-RELEASE_FRESH_CI_IMAGE=1 ./test/release/build-all.sh
+```sh
+sudo edgelet config --a <controller-url>
+sudo edgelet provision <key>
 ```
 
-**Linux:** `./test/release/build-all.sh` or `make build-all-archs`, plus desktop targets:
+See [Install Edgelet](docs/edgelet/installation.md), the [example manifests](docs/edgelet/examples) and the [Edgelet reference](docs/edgelet/README.md).
 
-```bash
-make build-desktop-darwin build-desktop-windows
-scripts/release-binaries.sh v1.1.4
+## Quick start: edgelet-kube
+
+Build the binary first, see [Build from source](kube/README.md#build-from-source). Then:
+
+```sh
+sudo sh kube/scripts/install.sh --bin-path=kube/build/edgelet-kube
+sudo edgelet-kube kubectl get nodes
 ```
 
-Local / single-target builds:
+See the [edgelet-kube README](kube/README.md).
 
-```bash
-make build                    # host OS: linux thin or desktop monolithic
-make build-edgelet-linux      # unified linux thin (ARCH=amd64 default)
-make deps                     # embed pipeline before linux thin build
-make build-linux-amd64        # deps + thin for amd64
-make build-linux-arm64        # deps + thin for arm64
-make build-desktop-darwin     # darwin monolithic
-make release-binaries VERSION=v1.1.4
-```
+## Documentation
 
-## Testing
-
-```bash
-make test
-make test-unit
-make test-coverage
-```
-
-Embedded-engine integration (Lima VM on macOS): [test/embedded/README.md](test/embedded/README.md)
-
-Quality gates before contributing:
-
-```bash
-make lint
-make security-code
-make vulncheck
-make fmt
-```
-
-## Installation
-
-Binary-only releases (no DEB/RPM, no release `.tar.gz` bundles). Default Linux engine: **edgelet**.
-
-| Channel | GitHub repo | Container image |
-|---------|-------------|-----------------|
-| **Eclipse (canonical)** | [eclipse-iofog/edgelet](https://github.com/eclipse-iofog/edgelet) | `ghcr.io/eclipse-iofog/edgelet:<tag>` |
-| **Datasance mirror** | [Datasance/edgelet](https://github.com/Datasance/edgelet) | `ghcr.io/datasance/edgelet:<tag>` |
-
-Identical builds and tags; choose the channel that matches your fleet docs. Override install source at runtime with `EDGELET_GITHUB_REPO`.
-
-### Eclipse (canonical)
-
-```bash
-curl -fsSL https://github.com/eclipse-iofog/edgelet/releases/download/v1.1.4/install.sh -o install.sh
-chmod +x install.sh
-sudo ./install.sh --version=v1.1.4
-# dev / CI: sudo ./install.sh --bin-path=build/edgelet-linux-amd64 --version=dev
-```
-
-### Datasance mirror
-
-```bash
-curl -fsSL https://github.com/Datasance/edgelet/releases/download/v1.1.4/install.sh -o install.sh
-chmod +x install.sh
-sudo ./install.sh --version=v1.1.4
-```
-
-Release artifacts per tag: seven binaries (`edgelet-linux-<arch>`, `edgelet-darwin-<arch>`, `edgelet-windows-amd64.exe`), a CycloneDX and SPDX SBOM beside each binary, `LICENSE-3RD-PARTY.md`, `SHA256SUMS`, `install.sh`, `uninstall.sh`, and config/CA samples. The source-tree inventory is `SBOM.md` at the repository root.
-
-### Install paths
-
-| Purpose | Linux | macOS | Windows |
-|---------|-------|-------|---------|
-| Binary | `/usr/local/bin/edgelet` | `/usr/local/bin/edgelet` | `%ProgramFiles%\Edgelet\edgelet.exe` |
-| Config | `/etc/edgelet/config.yaml` | `/etc/edgelet/config.yaml` | `%ProgramData%\Edgelet\config\config.yaml` |
-| Data | `/var/lib/edgelet/` | `/var/lib/edgelet/` | `%ProgramData%\Edgelet\data\` |
-| Runtime | `/run/edgelet/` | `/var/run/edgelet/` | `%ProgramData%\Edgelet\run\` |
-| Logs | `/var/log/edgelet/` | `/var/log/edgelet/` | `%ProgramData%\Edgelet\log\` |
-| Scripts | `/usr/share/edgelet/` | `/usr/local/share/edgelet/` | `%ProgramData%\Edgelet\scripts\` |
-
-```bash
-sudo edgelet init-config                     # default config if missing
-edgelet daemon                               # foreground
-systemctl start edgelet                      # production (linux)
-edgelet config --a <iofog/pot controller-api-endpoint> # configure which controller edgelet is going to connect (post-install)
-edgelet provision <key>                      # register with Controller (post-install)
-```
-
-Installation: [docs/edgelet/installation.md](docs/edgelet/installation.md) · Deployment topology: [docs/edgelet/deployment.md](docs/edgelet/deployment.md)
-
-Local IT container tag: `edgelet:local` (`EDGELET_IMAGE=edgelet:local`).
-
-### Uninstall
-
-```bash
-sudo sh uninstall.sh
-sudo sh uninstall.sh --remove-data
-```
-
-## EdgeletAPI
-
-On-device operator API (daemon↔CLI):
-
-| Item | Value |
-|------|--------|
-| HTTPS | `https://127.0.0.1:54321` |
-| Routes | `/v1/...` |
-| CLI token | `/etc/edgelet/edgelet-api` |
-| TLS CA | `/etc/edgelet/edgeletapi-ca.crt` |
-
-Guide: [docs/edgelet/edgelet-api-v1.md](docs/edgelet/edgelet-api-v1.md) · OpenAPI: [docs/edgelet/edgelet-api-v1-openapi.yaml](docs/edgelet/edgelet-api-v1-openapi.yaml)
-
-Controller REST (field agent) uses `/api/v3/...` on the controller URL — separate from EdgeletAPI.
-
-## CI
-
-| Workflow | Purpose |
-|----------|---------|
-| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Build, lint, unit tests |
-| [`.github/workflows/govulncheck.yml`](.github/workflows/govulncheck.yml) | Dependency vulnerability scan |
-| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Release matrix on tag push |
+| Topic | Page |
+| --- | --- |
+| How Edgelet is built | [Architecture](docs/edgelet/architecture.md) |
+| Platforms, install paths, upgrades, container images | [Install Edgelet](docs/edgelet/installation.md) |
+| Settings | [Configuration reference](docs/edgelet/config.md) |
+| Embedded engine, Docker and Podman | [Container engines](docs/edgelet/container-engine.md) |
+| Commands | [CLI reference](docs/cli/README.md) |
+| Local API of the node | [EdgeletAPI guide](docs/edgelet/edgelet-api-v1.md) |
+| Backup, network policies and security of edgelet-kube | [edgelet-kube README](kube/README.md#documentation) |
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to build and test both products. Report a problem in the [issues](https://github.com/eclipse-iofog/edgelet/issues), and a security problem as described in [SECURITY.md](SECURITY.md). [SBOM.md](SBOM.md) lists the dependencies.
 
 ## License
 

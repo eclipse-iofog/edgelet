@@ -11,10 +11,10 @@ source "${REPO_ROOT_WC}/test/lima/lib/log.sh"
 source "${REPO_ROOT_WC}/test/lima/lib/arch.sh"
 # shellcheck source=test/lima/lib/remote.sh
 source "${REPO_ROOT_WC}/test/lima/lib/remote.sh"
-# shellcheck source=test/lima/lib/split-gate.sh
-source "${REPO_ROOT_WC}/test/lima/lib/split-gate.sh"
-# shellcheck source=test/lima/lib/install-split.sh
-source "${REPO_ROOT_WC}/test/lima/lib/install-split.sh"
+# shellcheck source=test/lima/lib/embedded-gate.sh
+source "${REPO_ROOT_WC}/test/lima/lib/embedded-gate.sh"
+# shellcheck source=test/lima/lib/install-embedded.sh
+source "${REPO_ROOT_WC}/test/lima/lib/install-embedded.sh"
 
 wc_repo_root() {
     lima_repo_root
@@ -34,46 +34,6 @@ wc_remote() {
 
 wc_edgelet_bin() {
     lima_edgelet_bin "$@"
-}
-
-# List running workload container IDs in embedded k8s.io namespace (ctr, not crictl).
-wc_cri_container_ids() {
-    local _vm="$1"
-    wc_remote "${_vm}" \
-        "ctr --address /run/edgelet/containerd.sock -n k8s.io containers list -q 2>/dev/null | sort | tr '\n' ' '"
-}
-
-# wc_wait_embedded_control_ready VM [TIMEOUT] — data + control units, CRI socket, API.
-wc_wait_embedded_control_ready() {
-    local _vm="$1" _timeout="${2:-120}" _elapsed=0
-    while (( _elapsed < _timeout )); do
-        if wc_remote "${_vm}" \
-            "systemctl is-active --quiet edgelet-containerd \
-             && systemctl is-active --quiet edgelet \
-             && test -S /run/edgelet/containerd.sock"; then
-            if wc_wait_edgelet_api "${_vm}" 30; then
-                return 0
-            fi
-        fi
-        sleep 2
-        _elapsed=$(( _elapsed + 2 ))
-    done
-    return 1
-}
-
-# wc_wait_cri_ids_unchanged VM BEFORE_IDS [TIMEOUT] — stable ctr IDs after control restart.
-wc_wait_cri_ids_unchanged() {
-    local _vm="$1" _before="$2" _timeout="${3:-120}" _elapsed=0 _after=""
-    while (( _elapsed < _timeout )); do
-        _after="$(wc_cri_container_ids "${_vm}")"
-        if [[ -n "${_after// /}" && "${_before}" == "${_after}" ]]; then
-            printf '%s' "${_after}"
-            return 0
-        fi
-        sleep 2
-        _elapsed=$(( _elapsed + 2 ))
-    done
-    return 1
 }
 
 # wc_ms_local_running VM MS_NAME — MS listed in local source with running state.
@@ -121,20 +81,10 @@ wc_wait_docker_ms_container_id() {
     return 1
 }
 
-wc_embedded_split_active() {
-    lima_embedded_split_active "$1"
-}
-
-wc_embedded_ms_running() {
+# wc_embedded_ready VM — embedded engine active with at least one running container.
+wc_embedded_ready() {
     local _vm="$1"
-    local _ids
-    _ids="$(wc_cri_container_ids "${_vm}")"
-    [[ -n "${_ids// /}" ]]
-}
-
-wc_embedded_split_gate() {
-    local _vm="$1"
-    wc_embedded_split_active "${_vm}" && wc_embedded_ms_running "${_vm}"
+    lima_embedded_active "${_vm}" && [[ -n "$(lima_workload_processes "${_vm}")" ]]
 }
 
 wc_deploy_ms() {
@@ -162,8 +112,8 @@ wc_wait_edgelet_api() {
     lima_wait_edgelet_api "$@"
 }
 
-wc_install_embedded_split() {
-    lima_install_embedded_split "$1" "$2" "$3" "dev-wc"
+wc_install_embedded() {
+    lima_install_embedded "$1" "$2" "$3" "${4:-dev-wc}"
 }
 
 # ensure_docker_vm REPO_ROOT VM_DOCKER SKIP_SETUP FIXTURE
@@ -214,42 +164,24 @@ ensure_docker_vm() {
     die "no running ${_ms} after deploy"
 }
 
-# ensure_embedded_split REPO_ROOT VM_EMBED ARCH FIXTURE [STRICT]
-ensure_embedded_split() {
-    local _root="$1" _vm="$2" _arch="$3" _fixture="$4" _strict="${5:-false}"
+# ensure_embedded REPO_ROOT VM_EMBED ARCH FIXTURE — edgelet from build/ with a running workload-ms.
+ensure_embedded() {
+    local _root="$1" _vm="$2" _arch="$3" _fixture="$4" _ms="workload-ms"
 
-    command -v limactl >/dev/null || {
-        [[ "${_strict}" == true ]] && die "limactl required for embedded tests"
-        log_warn "limactl not found — cannot run embedded control restart/D"
-        return 1
-    }
+    command -v limactl >/dev/null || die "limactl required for embedded tests"
 
     "${_root}/test/embedded/vm-start.sh" --vm-name="${_vm}"
 
-    if wc_embedded_split_gate "${_vm}"; then
-        log_info "Embedded split + MS already present on ${_vm}"
-        return 0
+    if lima_embedded_current "${_root}" "${_vm}" "${_arch}"; then
+        log_info "This build is already installed on ${_vm}"
+        wc_wait_edgelet_api "${_vm}" 120 || die "edgelet not ready on ${_vm}"
+    else
+        wc_install_embedded "${_root}" "${_vm}" "${_arch}"
     fi
 
-    if wc_embedded_split_active "${_vm}" && ! wc_embedded_ms_running "${_vm}"; then
-        log_info "Split active but no MS — deploying workload-ms"
-        wc_deploy_ms "${_vm}" "${_fixture}" || {
-            [[ "${_strict}" == true ]] && die "MS deploy failed on ${_vm}"
-            return 1
-        }
-        return 0
+    if ! wc_ms_local_running "${_vm}" "${_ms}"; then
+        wc_deploy_ms "${_vm}" "${_fixture}" "${_ms}" || die "failed to deploy ${_ms} on ${_vm}"
     fi
-
-    wc_install_embedded_split "${_root}" "${_vm}" "${_arch}"
-    wc_deploy_ms "${_vm}" "${_fixture}" || {
-        [[ "${_strict}" == true ]] && die "MS deploy failed after split install"
-        return 1
-    }
-
-    wc_embedded_split_gate "${_vm}" || {
-        [[ "${_strict}" == true ]] && die "embedded split gate failed after prep"
-        return 1
-    }
-    log_ok "Embedded VM ${_vm} ready for embedded control restart/D"
-    return 0
+    wc_embedded_ready "${_vm}" || die "no running container on ${_vm} after deploy"
+    log_ok "Embedded VM ${_vm} ready"
 }

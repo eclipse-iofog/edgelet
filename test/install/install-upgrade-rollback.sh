@@ -57,8 +57,8 @@ echo ">>> Install baseline ${V_A}"
 echo ">>> Upgrade to ${V_B}"
 _UPGRADE_LOG=$(mktemp)
 "${INSTALL_SH}" --upgrade --bin-path="${BIN}" --version="${V_B}" --arch="${ARCH}" 2>&1 | tee "${_UPGRADE_LOG}"
-if grep -q "data-plane restart required" "${_UPGRADE_LOG}"; then
-    echo "ERROR: same-binary upgrade must not restart data plane (embed hash unchanged)" >&2
+if grep -q "Stopping microservices" "${_UPGRADE_LOG}"; then
+    echo "ERROR: an upgrade to the same build must not stop microservices" >&2
     cat "${_UPGRADE_LOG}" >&2
     exit 1
 fi

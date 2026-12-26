@@ -24,6 +24,8 @@ import (
 
 	v1stats "github.com/containerd/cgroups/v3/cgroup1/stats"
 	v2stats "github.com/containerd/cgroups/v3/cgroup2/stats"
+	"github.com/containerd/containerd/api/services/tasks/v1"
+	tasktypes "github.com/containerd/containerd/api/types/task"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
@@ -33,6 +35,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 	tuypeurl "github.com/containerd/typeurl/v2"
 	"github.com/eclipse-iofog/edgelet/internal/dnsresolver"
 	"github.com/eclipse-iofog/edgelet/pkg/engine/edgelet/cri"
@@ -273,11 +276,31 @@ func (e *Engine) ctx() context.Context {
 	return namespaces.WithNamespace(context.Background(), constants.EdgeletContainerdNamespace)
 }
 
+// loadedInfo returns the metadata that came with a container from Containers or
+// LoadContainer. Info alone would ask containerd for the same record again.
+func loadedInfo(ctx context.Context, c client.Container) (containers.Container, error) {
+	return c.Info(ctx, client.WithoutRefreshedMetadata)
+}
+
+// taskState returns the state of a container's task with one request. It returns
+// an error when the container has no task.
+func (e *Engine) taskState(ctx context.Context, containerID string) (client.ProcessStatus, error) {
+	resp, err := e.client.TaskService().Get(ctx, &tasks.GetRequest{ContainerID: containerID})
+	if err != nil {
+		return "", errgrpc.ToNative(err)
+	}
+	return processStatus(resp.GetProcess().GetStatus()), nil
+}
+
+func processStatus(status tasktypes.Status) client.ProcessStatus {
+	return client.ProcessStatus(strings.ToLower(status.String()))
+}
+
 // isSandboxContainer returns true if the container is the CRI pod sandbox (pause).
 // We must exclude sandbox containers from GetContainer/GetAllContainers so we never
 // return or operate on the pause container instead of the actual microservice.
 func isSandboxContainer(ctx context.Context, c client.Container) bool {
-	info, err := c.Info(ctx)
+	info, err := loadedInfo(ctx, c)
 	if err != nil {
 		return false
 	}
@@ -302,7 +325,7 @@ func (e *Engine) GetContainer(microserviceUUID string) (*engine.Container, error
 		if isSandboxContainer(ctx, c) {
 			continue
 		}
-		return containerFromContainerd(ctx, c)
+		return e.containerFromContainerd(ctx, c)
 	}
 	return nil, nil
 }
@@ -316,7 +339,7 @@ func (e *Engine) GetContainerByID(containerID string) (*engine.Container, error)
 	if isSandboxContainer(ctx, c) {
 		return nil, nil
 	}
-	return containerFromContainerd(ctx, c)
+	return e.containerFromContainerd(ctx, c)
 }
 
 func (e *Engine) GetContainerSandboxID(containerID string) (string, error) {
@@ -335,7 +358,7 @@ func (e *Engine) GetContainerSandboxID(containerID string) (string, error) {
 	if err != nil {
 		return "", nil
 	}
-	info, err := c.Info(ctx)
+	info, err := loadedInfo(ctx, c)
 	if err != nil {
 		return "", nil
 	}
@@ -358,17 +381,12 @@ func (e *Engine) GetRunningContainers() ([]engine.Container, error) {
 		if isSandboxContainer(ctx, c) {
 			continue
 		}
-		task, err := c.Task(ctx, nil)
-		if err != nil {
-			continue // No task → not running.
-		}
-		st, err := task.Status(ctx)
-		if err != nil || st.Status != client.Running {
-			continue
-		}
-		ec, err := containerFromContainerd(ctx, c)
+		ec, err := e.containerFromContainerd(ctx, c)
 		if err != nil {
 			log.Warnf("Skipping container %s: %v", c.ID(), err)
+			continue
+		}
+		if ec.State != engine.ContainerStateRunning {
 			continue
 		}
 		out = append(out, *ec)
@@ -387,7 +405,7 @@ func (e *Engine) GetAllContainers() ([]engine.Container, error) {
 		if isSandboxContainer(ctx, c) {
 			continue
 		}
-		ec, err := containerFromContainerd(ctx, c)
+		ec, err := e.containerFromContainerd(ctx, c)
 		if err != nil {
 			log.Warnf("Skipping container %s: %v", c.ID(), err)
 			continue
@@ -822,7 +840,7 @@ func (e *Engine) runtimeDNSSnapshot(ctx context.Context) ([]dnsresolver.Workload
 		if isSandboxContainer(nsCtx, c) {
 			continue
 		}
-		info, err := c.Info(nsCtx)
+		info, err := loadedInfo(nsCtx, c)
 		if err != nil || info.Labels == nil {
 			continue
 		}
@@ -841,10 +859,8 @@ func (e *Engine) runtimeDNSSnapshot(ctx context.Context) ([]dnsresolver.Workload
 		if rec.UUID == "" {
 			continue
 		}
-		if task, err := c.Task(nsCtx, nil); err == nil {
-			if status, err := task.Status(nsCtx); err == nil {
-				rec.Active = status.Status == client.Running
-			}
+		if state, err := e.taskState(nsCtx, c.ID()); err == nil {
+			rec.Active = state == client.Running
 		}
 		rec.StartedAt = st.startedAt
 		records = append(records, rec)
@@ -1242,8 +1258,7 @@ func (e *Engine) RemoveNamedVolume(_ context.Context, name string) error {
 
 func (e *Engine) GetContainerStatus(containerID, _ string) (*models.MicroserviceStatus, error) {
 	ctx := e.ctx()
-	c, err := e.client.LoadContainer(ctx, containerID)
-	if err != nil {
+	if _, err := e.client.LoadContainer(ctx, containerID); err != nil {
 		return nil, fmt.Errorf("load container %s: %w", containerID, err)
 	}
 
@@ -1253,7 +1268,7 @@ func (e *Engine) GetContainerStatus(containerID, _ string) (*models.Microservice
 		status.PodID = sandboxID
 	}
 
-	task, err := c.Task(ctx, nil)
+	state, err := e.taskState(ctx, containerID)
 	if err != nil {
 		// Containerd removes the task when the container exits. CRI state decides
 		// whether that container is still running, already finished, or not started.
@@ -1283,13 +1298,7 @@ func (e *Engine) GetContainerStatus(containerID, _ string) (*models.Microservice
 		return status, nil
 	}
 
-	tStatus, err := task.Status(ctx)
-	if err != nil {
-		status.Status = models.MicroserviceStateUnknown
-		return status, nil
-	}
-
-	switch tStatus.Status {
+	switch state {
 	case client.Running:
 		status.Status = models.MicroserviceStateRunning
 	case client.Stopped:
@@ -1343,22 +1352,17 @@ func fallbackMessage(primary, fallback string) string {
 // It uses a two-sample approach for CPU percentage: the first call returns 0%
 // CPU while storing the baseline; subsequent calls compute the delta.
 func (e *Engine) GetContainerStats(containerID string) (*engine.ContainerStats, error) {
-	ctx := e.ctx()
-	c, err := e.client.LoadContainer(ctx, containerID)
-	if err != nil {
-		return nil, fmt.Errorf("load container %s: %w", containerID, err)
-	}
-	task, err := c.Task(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("get task for %s: %w", containerID, err)
-	}
-	statsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	statsCtx, cancel := context.WithTimeout(e.ctx(), 2*time.Second)
 	defer cancel()
 
-	metric, err := task.Metrics(statsCtx)
+	resp, err := e.client.TaskService().Metrics(statsCtx, &tasks.MetricsRequest{Filters: []string{"id==" + containerID}})
 	if err != nil {
-		return nil, fmt.Errorf("get metrics for %s: %w", containerID, err)
+		return nil, fmt.Errorf("get metrics for %s: %w", containerID, errgrpc.ToNative(err))
 	}
+	if len(resp.GetMetrics()) == 0 {
+		return nil, fmt.Errorf("get metrics for %s: %w", containerID, errdefs.ErrNotFound)
+	}
+	metric := resp.GetMetrics()[0]
 
 	stats := &engine.ContainerStats{}
 	now := time.Now()
@@ -1431,7 +1435,7 @@ func (e *Engine) GetContainerIPAddress(containerID string) (string, error) {
 	if err != nil {
 		return "", nil
 	}
-	info, err := c.Info(ctx)
+	info, err := loadedInfo(ctx, c)
 	if err != nil {
 		return "", nil
 	}
@@ -1453,7 +1457,7 @@ func (e *Engine) GetContainerStartedAt(containerID string) (int64, error) {
 	if err != nil {
 		return time.Now().UnixMilli(), nil
 	}
-	info, err := c.Info(ctx)
+	info, err := loadedInfo(ctx, c)
 	if err != nil {
 		return time.Now().UnixMilli(), nil
 	}
@@ -1953,7 +1957,7 @@ func (e *Engine) AreMicroserviceAndContainerEqual(containerID string, ms *models
 		return false
 	}
 
-	info, err := c.Info(ctx)
+	info, err := loadedInfo(ctx, c)
 	if err != nil {
 		log.Debugf("AreMicroserviceAndContainerEqual %s: Info error: %v", shortID, err)
 		return false
@@ -2565,8 +2569,8 @@ func (e *Engine) GetContainerName(cont engine.Container) string {
 
 // containerFromContainerd adapts a containerd Container to engine.Container,
 // querying the actual task state instead of hardcoding "running".
-func containerFromContainerd(ctx context.Context, c client.Container) (*engine.Container, error) {
-	info, err := c.Info(ctx)
+func (e *Engine) containerFromContainerd(ctx context.Context, c client.Container) (*engine.Container, error) {
+	info, err := loadedInfo(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -2574,20 +2578,14 @@ func containerFromContainerd(ctx context.Context, c client.Container) (*engine.C
 	state := "stopped"
 	status := "Exited"
 
-	task, err := c.Task(ctx, nil)
-	if err == nil {
-		ts, err := task.Status(ctx)
-		if err == nil {
-			switch ts.Status {
-			case client.Running:
-				state, status = "running", "Up"
-			case client.Created:
-				state, status = "created", "Created"
-			case client.Paused, client.Pausing:
-				state, status = "paused", "Paused"
-			default:
-				state, status = "stopped", "Exited"
-			}
+	if taskState, err := e.taskState(ctx, c.ID()); err == nil {
+		switch taskState {
+		case client.Running:
+			state, status = engine.ContainerStateRunning, "Up"
+		case client.Created:
+			state, status = "created", "Created"
+		case client.Paused, client.Pausing:
+			state, status = "paused", "Paused"
 		}
 	}
 

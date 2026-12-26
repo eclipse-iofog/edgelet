@@ -28,11 +28,12 @@ var installedSocket = paths.ContainerdSocket
 
 // WantsClient reports whether args invoke ctr or crictl with a client command.
 // A data-dir flag on its own leaves the process on the recognition path.
+// Without any argument, the client prints its help.
 func WantsClient(name string, args []string) bool {
 	if name != "ctr" && name != "crictl" {
 		return false
 	}
-	return hasClientArgs(args)
+	return len(args) == 1 || hasClientArgs(args)
 }
 
 func hasClientArgs(args []string) bool {
@@ -49,68 +50,63 @@ func hasClientArgs(args []string) bool {
 	return false
 }
 
-// clientSocket resolves the containerd socket and the arguments left for the client.
-func clientSocket(args []string) (string, []string, error) {
-	explicit, rest, err := splitClientArgs(args)
+// clientSockets resolves the runtime and image sockets and the arguments left
+// for the client. An image socket differs only when a flag names one.
+func clientSockets(client string, args []string) (runtime, image string, rest []string, err error) {
+	runtime, image, rest, err = splitClientArgs(client, args)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
-	socket := explicit
-	if socket == "" {
-		socket = os.Getenv(SocketEnv)
+	if runtime == "" {
+		runtime = os.Getenv(SocketEnv)
 	}
-	if socket == "" {
-		socket = installedSocket
+	if runtime == "" {
+		runtime = installedSocket
 	}
-	socket = socketPath(socket)
-	if socket == "" {
-		return "", nil, errors.New("containerd socket is required")
+	if image == "" {
+		image = runtime
 	}
-	if err := checkSocket(socket); err != nil {
-		return "", nil, err
-	}
-	return socket, rest, nil
-}
-
-func splitClientArgs(args []string) (string, []string, error) {
-	var explicit string
-	var rest []string
-	dataFlag := "--" + bundle.DataDirFlag
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == dataFlag:
-			if i+1 >= len(args) || args[i+1] == "" {
-				return "", nil, fmt.Errorf("%s requires a path", bundle.DataDirFlag)
-			}
-			i++
-		case strings.HasPrefix(arg, dataFlag+"="):
-			if strings.TrimPrefix(arg, dataFlag+"=") == "" {
-				return "", nil, fmt.Errorf("%s requires a path", bundle.DataDirFlag)
-			}
-		case arg == "--address" || arg == "--runtime-endpoint" || arg == "--image-endpoint":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return "", nil, fmt.Errorf("%s requires a value", strings.TrimPrefix(arg, "--"))
-			}
-			i++
-			explicit = args[i]
-		case strings.HasPrefix(arg, "--address="):
-			explicit = strings.TrimPrefix(arg, "--address=")
-		case strings.HasPrefix(arg, "--runtime-endpoint="):
-			explicit = strings.TrimPrefix(arg, "--runtime-endpoint=")
-		case strings.HasPrefix(arg, "--image-endpoint="):
-			explicit = strings.TrimPrefix(arg, "--image-endpoint=")
-		default:
-			rest = append(rest, arg)
+	runtime, image = socketPath(runtime), socketPath(image)
+	for _, socket := range []string{runtime, image} {
+		if socket == "" {
+			return "", "", nil, errors.New("containerd socket is required")
+		}
+		if err := checkSocket(socket); err != nil {
+			return "", "", nil, err
 		}
 	}
-	if explicit == "" {
-		return "", rest, nil
+	return runtime, image, rest, nil
+}
+
+// splitClientArgs takes the socket flags and our data-dir flag out of args. It
+// leaves the client's subcommand and what follows it alone.
+func splitClientArgs(client string, args []string) (runtime, image string, rest []string, err error) {
+	global, command := bundle.GlobalArgs(client, args)
+	for i := 0; i < len(global); i++ {
+		flag, value, hasValue := strings.Cut(global[i], "=")
+		var target *string
+		// ctr and crictl take a flag with one or two dashes.
+		switch name := strings.TrimPrefix(strings.TrimPrefix(flag, "-"), "-"); {
+		case flag == "--"+bundle.DataDirFlag:
+			target = new(string)
+		case name == "address" || name == "a" || name == "runtime-endpoint" || name == "r":
+			target = &runtime
+		case name == "image-endpoint" || name == "i":
+			target = &image
+		default:
+			rest = append(rest, global[i])
+			continue
+		}
+		if !hasValue && i+1 < len(global) {
+			i++
+			value = global[i]
+		}
+		if strings.TrimSpace(value) == "" {
+			return "", "", nil, fmt.Errorf("%s requires a value", strings.TrimLeft(flag, "-"))
+		}
+		*target = value
 	}
-	if socketPath(explicit) == "" {
-		return "", nil, errors.New("containerd socket is required")
-	}
-	return explicit, rest, nil
+	return runtime, image, append(rest, command...), nil
 }
 
 func socketPath(value string) string {

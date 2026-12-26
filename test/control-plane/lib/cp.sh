@@ -199,8 +199,8 @@ cp_assert_restart_count_min() {
     assert_ok "restartCount >= ${_min} in edgelet controlplane get -o json" \
         cp_remote "${_vm}" "
             set -e
-            count=\$(edgelet controlplane get -o json | jq -r '.restartCount // 0')
-            test \"\${count}\" -ge ${_min}
+            count=\$(edgelet controlplane get -o json | sed -n 's/.*\"restartCount\": *\"*\([0-9]*\).*/\1/p' | head -n1)
+            test \"\${count:-0}\" -ge ${_min}
         "
 }
 
@@ -364,18 +364,14 @@ cp_ensure_embedded_vm() {
     local _root="$1" _vm="$2" _arch="$3" _skip_setup="$4"
     command -v limactl >/dev/null || die "limactl required for embedded CP apply"
     "${_root}/test/embedded/vm-start.sh" --vm-name="${_vm}"
-    if cp_remote "${_vm}" "
-        systemctl is-active --quiet edgelet-containerd && \
-        systemctl is-active --quiet edgelet && \
-        edgelet system status 2>/dev/null | grep -q 'runtime.engine: edgelet'
-    " 2>/dev/null; then
-        log_info "Embedded split already active on ${_vm}"
+    if lima_embedded_current "${_root}" "${_vm}" "${_arch}"; then
+        log_info "This build is already installed on ${_vm}"
         wc_wait_edgelet_api "${_vm}" 120 || die "edgelet API not ready"
         return 0
     fi
     if [[ "${_skip_setup}" != true ]]; then
         "${_root}/test/embedded/setup.sh"
     fi
-    wc_install_embedded_split "${_root}" "${_vm}" "${_arch}" "dev-cp-it"
+    wc_install_embedded "${_root}" "${_vm}" "${_arch}" "dev-cp-it"
     wc_wait_edgelet_api "${_vm}" 120 || die "edgelet API not ready after embedded install"
 }
