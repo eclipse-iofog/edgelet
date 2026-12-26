@@ -10,6 +10,11 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+# shellcheck source=test/embedded/lib/log.sh
+source "${REPO_ROOT}/test/embedded/lib/log.sh"
+
 ARCH="${1:?arch required (arm|riscv64)}"
 DOCKER_PLATFORM="${2:-}"
 
@@ -25,11 +30,6 @@ case "${ARCH}" in
         ;;
 esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-# shellcheck source=test/embedded/lib/log.sh
-source "${REPO_ROOT}/test/embedded/lib/log.sh"
-
 BIN="${REPO_ROOT}/build/edgelet-linux-${ARCH}"
 CONFIG="${REPO_ROOT}/packaging/edgelet/etc/edgelet/config.default.yaml"
 
@@ -42,8 +42,6 @@ native_smoke() {
     source "${REPO_ROOT}/test/init/lib/stage-install-bundle.sh"
     validate_install_bundle_sources "${REPO_ROOT}"
 
-    systemctl stop edgelet edgelet-containerd 2>/dev/null || true
-    systemctl reset-failed edgelet edgelet-containerd 2>/dev/null || true
     "${REPO_ROOT}/install.sh" \
         --bin-path="${BIN}" \
         --version="dev-release-smoke" \
@@ -52,8 +50,7 @@ native_smoke() {
 
     local _elapsed=0 _timeout=180
     while (( _elapsed < _timeout )); do
-        if systemctl is-active --quiet edgelet-containerd \
-            && systemctl is-active --quiet edgelet \
+        if systemctl is-active --quiet edgelet \
             && test -S /run/edgelet/containerd.sock; then
             break
         fi
@@ -61,8 +58,8 @@ native_smoke() {
         _elapsed=$(( _elapsed + 2 ))
     done
 
-    assert_ok "edgelet-containerd.service active" systemctl is-active --quiet edgelet-containerd
-    assert_ok "edgelet.service active (daemon)" systemctl is-active --quiet edgelet
+    assert_ok "edgelet.service active" systemctl is-active --quiet edgelet
+    assert_ok "no edgelet-containerd.service" test ! -e /etc/systemd/system/edgelet-containerd.service
     assert_ok "edgelet version" sh -c 'edgelet version | grep -q .'
     assert_ok "CRI socket /run/edgelet/containerd.sock" test -S /run/edgelet/containerd.sock
     print_summary
@@ -158,7 +155,7 @@ exec env EDGELET_DAEMON=container /usr/local/bin/edgelet daemon
 
 use_native=false
 if [[ "$(uname -s)" == Linux && "$(id -u)" -eq 0 ]]; then
-    case "${ARCH}:${$(uname -m)}" in
+    case "${ARCH}:$(uname -m)" in
         arm:armv7l|arm:armv6l|arm:arm) use_native=true ;;
         riscv64:riscv64) use_native=true ;;
     esac

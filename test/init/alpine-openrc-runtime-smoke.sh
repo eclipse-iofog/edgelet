@@ -25,6 +25,10 @@ source "${SCRIPT_DIR}/lib/stage-install-bundle.sh"
 source "${SCRIPT_DIR}/lib/embed-runtime.sh"
 # shellcheck source=test/init/lib/lima.sh
 source "${SCRIPT_DIR}/lib/lima.sh"
+# shellcheck source=test/lima/lib/remote.sh
+source "${REPO_ROOT}/test/lima/lib/remote.sh"
+# shellcheck source=test/lima/lib/embedded-gate.sh
+source "${REPO_ROOT}/test/lima/lib/embedded-gate.sh"
 
 VM_NAME="edgelet-openrc"
 TARGET_ARCH="arm64"
@@ -76,26 +80,23 @@ SSH_HOST="lima-${VM_NAME}"
 STAGE="/tmp/edgelet-t10b-runtime"
 
 if [[ "${AFTER_T10_B}" == true ]]; then
-    log_info "Continuing after Alpine openrc smoke (no reinstall — avoids orphaned containerd-child)"
+    log_info "Continuing after Alpine openrc smoke (no reinstall)"
     if ! run_remote "test -x /usr/local/bin/edgelet"; then
         die "Alpine openrc runtime smoke --after-t10-b requires edgelet installed from alpine-openrc-smoke.sh"
     fi
-    log_info "Smoke already validated split restart — confirm readiness"
     run_remote "API_WAIT_SEC=120
-${EMBED_RUNTIME_WAIT_API_SNIPPET}"
+${OPENRC_WAIT_READY_SNIPPET}"
 else
     log_info "Fresh install path (stage + install.sh)"
     stage_install_bundle_ssh "${SSH_CONFIG}" "${SSH_HOST}" "${STAGE}" "${REPO_ROOT}" "${BIN}"
     run_remote "
         set -e
-        STOP_OPENRC=0
-        ${EMBED_RUNTIME_CLEANUP_SNIPPET}
         chmod +x ${STAGE}/install.sh ${STAGE}/edgelet
         ${STAGE}/install.sh --bin-path=${STAGE}/edgelet --version=dev-t10b-runtime --arch=${TARGET_ARCH} --container-engine=edgelet
     "
-    log_step "Wait for split install readiness (install.sh starts units via need)"
+    log_step "Wait until edgelet is ready"
     run_remote "API_WAIT_SEC=240
-${EMBED_RUNTIME_WAIT_API_SNIPPET}"
+${OPENRC_WAIT_READY_SNIPPET}"
 fi
 
 log_step "Fat runtime must be statically linked (static embed default)"
@@ -137,25 +138,38 @@ EOF
     edgelet ms ls | grep -q t10b-runtime-ms
 "
 
-log_step "OpenRC control-plane restart stability (data plane stays up)"
-run_remote "STOP_TIMEOUT_SEC=180
-API_WAIT_SEC=180
-${EMBED_RUNTIME_RESTART_SNIPPET}"
-run_remote "MS_NAME=t10b-runtime-ms
-MS_WAIT_SEC=120
-${EMBED_RUNTIME_OPENRC_WAIT_MS_SNIPPET}"
-run_remote "
-    set -e
-    test \"\$(pgrep -f edgelet-containerd-child | wc -l | tr -d ' ')\" -eq 1
-    test -S /run/edgelet/containerd.sock || test -S /var/run/edgelet/containerd.sock
-    test -S /run/edgelet/edgelet.sock || test -S /var/run/edgelet/edgelet.sock
-"
+wait_ms_running() {
+    run_remote "MS_NAME=t10b-runtime-ms
+MS_WAIT_SEC=${1}
+${OPENRC_WAIT_MS_RUNNING_SNIPPET}"
+}
 
-log_step "OpenRC data-plane restart (MS stop then reconcile via need)"
-run_remote "API_WAIT_SEC=240
-${EMBED_RUNTIME_OPENRC_RESTART_DATAPLANE_SNIPPET}"
-run_remote "MS_NAME=t10b-runtime-ms
-MS_WAIT_SEC=240
-${EMBED_RUNTIME_OPENRC_WAIT_MS_SNIPPET}"
+wait_ms_running 120
+BEFORE="$(lima_workload_processes "${VM_NAME}")"
+[[ -n "${BEFORE}" ]] || die "no running container after deploy"
+
+log_step "OpenRC restart keeps the microservice running"
+run_remote "rc-service edgelet restart"
+run_remote "${OPENRC_WAIT_READY_SNIPPET}"
+wait_ms_running 120
+lima_wait_same_processes "${VM_NAME}" "${BEFORE}" 60 \
+    || die "containers were restarted or replaced by the service restart"
+log_ok "same containers and processes after the restart"
+
+log_step "A containerd crash keeps the microservice running"
+CHILD="$(lima_containerd_child_pid "${VM_NAME}")"
+[[ -n "${CHILD}" ]] || die "embedded containerd process not found"
+run_remote "kill -KILL ${CHILD}"
+for _i in $(seq 1 60); do
+    _pid="$(lima_containerd_child_pid "${VM_NAME}")"
+    [[ -n "${_pid}" && "${_pid}" != "${CHILD}" ]] && break
+    sleep 1
+done
+[[ -n "${_pid}" && "${_pid}" != "${CHILD}" ]] || die "edgelet did not start containerd again"
+run_remote "${OPENRC_WAIT_READY_SNIPPET}"
+wait_ms_running 120
+lima_wait_same_processes "${VM_NAME}" "${BEFORE}" 60 \
+    || die "containers were restarted or replaced by the containerd crash"
+log_ok "same containers and processes after the containerd crash"
 
 log_success "Alpine openrc runtime smoke Alpine openrc runtime smoke passed"

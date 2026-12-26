@@ -12,9 +12,10 @@ test/embedded/
 ├── setup.sh                # Install macOS prerequisites via Homebrew
 ├── build.sh                # Embed pipeline + cross-compile unified linux/arm64 (or amd64) binary
 ├── vm-start.sh             # Create / start the Lima Ubuntu VM
-├── vm-install.sh           # install.sh split install (edgelet-containerd + edgelet)
+├── vm-install.sh           # install.sh with the embedded engine; skipped when the VM runs this build
 ├── vm-test.sh              # Run all test assertions inside VM
 ├── vm-test-cgroup-v1.sh    # Hybrid v1 gate: host probe, status, deploy smoke
+├── volume-drain.sh         # Drain with a locked persistent volume; upgrade with --drain
 ├── vm-stop.sh              # Stop (and optionally delete) the VM
 ├── lima-ubuntu.yaml        # Lima VM definition (Ubuntu 24.04, cgroups v2, overlayfs)
 ├── lima-ubuntu-v1.yaml     # Lima VM definition (hybrid cgroup v1)
@@ -26,7 +27,6 @@ test/embedded/
 ## Quick Start
 
 ```bash
-# From the repository root:
 # From the repository root:
 
 # Full pipeline (first run ~5-10 minutes including VM boot + image pull):
@@ -63,7 +63,7 @@ Installed automatically by `setup.sh`:
   --skip-build      Skip cross-compile (reuse build/edgelet-linux-*)
   --skip-start      Skip VM creation/start (VM must already be running)
   --delete-vm       Delete the VM after tests complete
-  --vm-name=NAME    Lima VM name (default: edgelet-test)
+  --vm-name=NAME    Lima VM name (default: iofog-test)
   --arch=ARCH       Target Linux arch: arm64 | amd64 (default: auto-detect from host)
   --timeout=N       Seconds to wait for VM readiness (default: 300)
   --ci              CI mode — deletes VM on failure
@@ -86,22 +86,16 @@ Separate from the default v2 embedded matrix. Uses **`iofog-test-v1`** and
 | Lima YAML | `lima-ubuntu.yaml` | `lima-ubuntu-v1.yaml` |
 | Test script | `vm-test.sh` (full matrix) | `vm-test-cgroup-v1.sh` (bootstrap + deploy) |
 
-Both embedded suites use **`install.sh` split** install via `test/lima/lib/install-split.sh`.
+Both embedded suites install with `install.sh` through `test/lima/lib/install-embedded.sh`.
 See [docs/edgelet/workload-continuity.md](../../docs/edgelet/workload-continuity.md).
 
-## Data-plane drain (fat embed change)
+## Drain with a locked volume
 
-Host checks (docs and `KillMode=process`) do not need a VM:
-
-```bash
-./test/embedded/ota-dataplane-drain.sh --docs
-```
-
-Live checks run inside the embedded Lima VM after `vm-install.sh`. They deploy a private volume workload, restart control while the ready embed hash matches (shim processes stay), then lock that volume and drain through CRI. Pass `--upgrade-bin` when a second thin binary has a different embed hash. That fat replace remounts `/run` `noexec` for the upgrade and expects the drain runtime under the data directory.
+`volume-drain.sh` runs in the embedded Lima VM after `vm-install.sh`. It deploys a microservice that ignores SIGTERM and locks a file on its private volume, and restarts `edgelet` (the shims stay). Then a leftover host process locks another file on that volume, and `edgelet runtime drain --direct` must end it, free the lock and keep the data. With `--upgrade-bin`, a second binary with a different embed hash, it then runs `install.sh --upgrade --drain` while `/run` is mounted `noexec`: the new container must get the lock.
 
 ```bash
-./test/embedded/ota-dataplane-drain.sh --vm-name=iofog-test
-./test/embedded/ota-dataplane-drain.sh --vm-name=iofog-test --upgrade-bin=build/edgelet-linux-arm64
+./test/embedded/volume-drain.sh --vm-name=iofog-test
+./test/embedded/volume-drain.sh --vm-name=iofog-test --upgrade-bin=/path/to/edgelet-linux-arm64
 ```
 
 Unified orchestrator:
@@ -144,27 +138,28 @@ Output: **`build/edgelet-linux-<arch>`** — unified linux thin binary (CLI + em
 | 4 | EdgeletAPI v1 and CLI checks (`ms ls` table output, `auth whoami`, local `deploy -f`) |
 | 5 | Container run, IP forwarding, crun version |
 | 6 | CLI: `version`, `info` shows engine=edgelet |
-| 7 | Chaos gates (restart storm + child crash recovery) |
+| 7 | Ten restarts and a containerd crash: same containers and processes afterwards, DNS still works |
 | 8 | RuntimeClass dual-shim flow (Spin + Edgelet), restart convergence, availableRuntimes, runtime-pinned workloads |
 | 9 | Built-in registries (ids 1–3 immutable); tiny HF pull (`hf-internal-testing/tiny-random-gpt2`); tiny OCI pull (`ai/smollm2` 135m, ~101 MiB) |
 | 10 | Catalog bind (`{bindPath}/{name}/`); unknown-name apply reject; `model rm` refuse while bound; in-place add item; bindPath recreate; container fields (cpus, memory, shm, tmpfs, sysctls, ulimits, devices, runAsGroup, supplementalGroups, read-only root) |
 | 11 | Persistent `VOLUME` retain: private vs shared vs BIND; restart + `pruningFrequency` + `system prune`; `ms rm` keep; in-use `volume rm` abort; explicit reclaim |
 | 12 | Knowledge HF dataset pull (`hf-internal-testing/dataset_with_data_files`); catalog bind (`{bindPath}/{name}/`); `knowledge rm` refuse while bound; in-place add; bindPath recreate; unknown-name reject; both catalogs Ready; `system prune` leaves Knowledge trees |
+| 13 | Image pull failure: queued when nothing is running; a running controller stays up |
 
-## RuntimeClass dual-shim coverage (Lima arm64)
+## RuntimeClass dual-shim coverage
 
-`vm-test.sh` validates external shim activation through RuntimeClass using these artifacts:
+`vm-test.sh` validates external shim activation through RuntimeClass using these artifacts (`<cpu>` is `aarch64` or `x86_64`, from the VM):
 
 - Spin shim:
-  - `https://github.com/spinframework/containerd-shim-spin/releases/download/v0.24.0/containerd-shim-spin-v2-linux-aarch64.tar.gz`
+  - `https://github.com/spinframework/containerd-shim-spin/releases/download/v0.24.0/containerd-shim-spin-v2-linux-<cpu>.tar.gz`
 - Edgelet WASM shim (handler **`edgelet-wasmtime`**, `io.containerd.edgelet.v2`):
-  - `https://github.com/Datasance/containerd-shim-edgelet/releases/download/v0.1.1/containerd-shim-edgelet-wasm-v2-aarch64-linux-gnu.tar.gz`
+  - `https://github.com/Datasance/containerd-shim-edgelet/releases/download/v0.1.1/containerd-shim-edgelet-wasm-v2-<cpu>-linux-gnu.tar.gz`
 
 Coverage includes:
 
-- shim binary install into embedded runtime bin directory
+- shim binary install into `/usr/local/bin`, found after a restart of `edgelet`
 - RuntimeClass validate/apply via CLI/API (sync success or async accepted + poll to terminal)
-- controlled containerd restart convergence after apply
+- three restarts of `edgelet` with both workloads running: the runtimes stay listed and the workloads serve again
 - `availableRuntimes` visibility for class and class-local entries
 - runtime-pinned local workloads running for each RuntimeClass
 - RuntimeClass delete guard rejection while runtime-pinned workload exists
@@ -210,13 +205,13 @@ the test script against the same VM:
 
 ```bash
 # Open a shell
-limactl shell edgelet-test
+limactl shell iofog-test
 
 # View daemon logs
-limactl shell edgelet-test -- sudo journalctl -fu edgelet
+limactl shell iofog-test -- sudo journalctl -fu edgelet
 
 # Direct containerd access via ctr
-limactl shell edgelet-test -- sudo ctr \
+limactl shell iofog-test -- sudo ctr \
     --address /run/edgelet/containerd.sock \
     --namespace k8s.io \
     images list
@@ -227,7 +222,7 @@ limactl shell edgelet-test -- sudo ctr \
 | Item | Value |
 |---|---|
 | Binary | `edgelet` (single multicall) |
-| systemd unit | `edgelet.service` + `edgelet-containerd.service` (split) |
+| systemd unit | `edgelet.service`. It runs the daemon and embedded containerd |
 | Data paths | `/var/lib/edgelet`, `/run/edgelet`, `/var/lib/edgelet-containerd` |
 | Config | `/etc/edgelet/config.yaml` |
 | `containerEngine` | `edgelet` |

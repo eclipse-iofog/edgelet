@@ -8,9 +8,8 @@ Operator guide: [docs/edgelet/workload-continuity.md](../../docs/edgelet/workloa
 |------|--------|------|---------------|
 | **docker-restart** | `docker-restart.sh` | leave-running policy | `restart edgelet` → same Docker container IDs; MS running |
 | **engine-lifecycle regression** | (regression) | after leave-running | `test/engine-lifecycle/run-all.sh` still green |
-| **embedded-restart** | `embedded-restart.sh` | runtime split active | restart **edgelet** only → CRI containers survive |
-| **embedded-runtime-restart** | `embedded-runtime-restart.sh` | runtime split active | restart containerd unit; poll until CRI drain (0 ctr rows), then MS reconciles |
-| **monolithic doc** | doc | pre-split | Monolithic embedded restart still drains MS |
+| **embedded-restart** | `embedded-restart.sh` | embedded engine | `restart edgelet`, then a stop and a later start → same containers, same processes. They also run while the service is stopped |
+| **embedded-crash** | `embedded-crash.sh` | embedded engine | containerd killed, then the daemon killed → both come back; same containers, same processes |
 
 ## Runner
 
@@ -18,6 +17,7 @@ Operator guide: [docs/edgelet/workload-continuity.md](../../docs/edgelet/workloa
 ./test/workload-continuity/run-all.sh
 ./test/workload-continuity/run-all.sh --case=docker-restart
 ./test/workload-continuity/run-all.sh --case=embedded-restart
+./test/workload-continuity/run-all.sh --case=embedded-crash
 ./test/workload-continuity/run-all.sh --skip-build    # after test/embedded/build.sh
 ./test/workload-continuity/run-all.sh --skip-setup     # lima/lima deps already installed
 ```
@@ -25,33 +25,35 @@ Operator guide: [docs/edgelet/workload-continuity.md](../../docs/edgelet/workloa
 `run-all.sh` builds **once** (`test/embedded/build.sh`), then:
 
 1. **docker / engine-lifecycle:** `engine-lifecycle/setup.sh` → `vm-start` → docker engine + MS deploy → tests
-2. **embedded split:** `embedded/vm-start` → `install.sh` with split units + MS deploy → tests (strict — no skip)
+2. **embedded:** `embedded/vm-start` → `install.sh --container-engine=edgelet` + MS deploy → tests
 
 ## Install path
 
 Embedded cases use the **production install path** shared with embedded IT:
 
-- `test/lima/lib/install-split.sh` → `install.sh --container-engine=edgelet`
-- Split units: `edgelet-containerd.service` + `edgelet.service`
+- `test/lima/lib/install-embedded.sh` → `install.sh --container-engine=edgelet`
+- One service, `edgelet`, runs the daemon and embedded containerd
 - No manual bpf/crun prep in suite scripts
 
-## Embedded split gate
+The install is skipped only when the VM already runs the binary in `build/`.
 
-All of:
+## Ready check
 
-- `systemctl is-active edgelet-containerd`
+`test/lima/lib/embedded-gate.sh` waits for all of:
+
 - `systemctl is-active edgelet`
-- `/etc/systemd/system/edgelet-containerd.service` present
-- At least one container in `ctr -n k8s.io containers list`
+- no `/etc/systemd/system/edgelet-containerd.service` (earlier versions had this second service)
+- `/run/edgelet/containerd.sock`
+- `runtime.engine: edgelet` and `runtime.engineReady: true` in `edgelet system status`
 
-After changing `edgelet-containerd.service`, reinstall on the VM (`install.sh` or copy the unit) and run `systemctl daemon-reload` before embedded split tests.
+It identifies a container by its ID, the PID of its first process and the start time of that process.
 
 ## Lima VMs
 
 | VM | Purpose |
 |----|---------|
 | `edgelet-engine-lifecycle` | docker-restart + engine-lifecycle regression |
-| `iofog-test` | embedded split via `install.sh` |
+| `iofog-test` | embedded engine via `install.sh` |
 
 ## Related suites
 

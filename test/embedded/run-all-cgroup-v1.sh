@@ -110,8 +110,7 @@ else
     log_info "Skipping VM start (--skip-start)"
 fi
 
-# install.sh split (same path as iofog-test).
-log_step "Step 4/5: Installing agent in VM (install.sh split)"
+log_step "Step 4/5: Installing agent in VM (install.sh)"
 "${SCRIPT_DIR}/vm-install.sh" --vm-name="${VM_NAME}" --arch="${TARGET_ARCH}"
 
 log_step "Step 5/5: Running cgroup v1 integration tests"

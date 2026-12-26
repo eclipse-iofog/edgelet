@@ -569,7 +569,6 @@ On OpenRC, the script waits until the microservices have stopped, for up to 120 
 sudo ./test/install/install-fresh-linux.sh
 sudo ./test/install/install-upgrade-rollback.sh
 sudo ./test/install/install-airgap.sh
-./test/install/install-ota-embed-lima.sh       # Lima: embedded-runtime upgrade between two releases
 ./test/embedded/run-all.sh --ci --arch=arm64   # Lima VM on macOS
 ```
 

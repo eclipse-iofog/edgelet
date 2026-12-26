@@ -39,5 +39,5 @@ Regression (default when `--case=all`): `test/workload-continuity/run-all.sh`, `
 ## Prerequisites
 
 - macOS host with Lima
-- Network pull for `ghcr.io/datasance/controller:3.8.0-beta.0` and router/nats images
+- Network pull for the Controller, router and NATS images named in `fixtures/controlplane-it.yaml`
 - `go test` gates for packages are separate; this suite is end-to-end only
