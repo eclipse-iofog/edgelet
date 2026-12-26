@@ -76,7 +76,7 @@ make install-dev start-dev
 
 ## Pull requests
 
-1. Update **CHANGELOG.md** under `[Unreleased]` only if your change is user-facing and lands before the next tagged release; release prep may fold entries into the beta section.
+1. If your change is user-facing, add an entry under `[Unreleased]`: in [CHANGELOG.md](CHANGELOG.md) for Edgelet, in [kube/CHANGELOG.md](kube/CHANGELOG.md) for edgelet-kube, and in both when it changes both. The release page of a version shows its section. Release prep renames `[Unreleased]` to the version.
 2. Update operator docs under `docs/edgelet/` or `docs/cli/` when CLI or install behavior changes.
 3. Regenerate CLI docs when Cobra commands change: `make cli-docs`.
 4. Ensure all required gates pass locally or in CI.
