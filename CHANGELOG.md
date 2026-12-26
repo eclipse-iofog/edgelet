@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Image tag `latest`:** a pre-release, such as `v1.2.0-rc.1`, no longer moves the `latest` tag of the edgelet and debugger images. Only a release does.
 - **Hugging Face pulls:** when a pull fails, the next one keeps the files that are complete and continues the one that broke off. Before, it downloaded every file again. The check for free disk space and the progress now work for Hugging Face too: Edgelet did not ask the Hub for the file sizes. **Check the free space of a node before an upgrade:** a pull that would leave less free than `availableDiskThreshold` is now refused, as for OCI registries. All files of one pull now come from the same commit, also when a branch moves during the pull.
 - **Model and Knowledge pull during a prune:** a prune no longer removes the layers of a pull that is still running, or a local model that is being pulled. Before, the pull failed at its end and the download was lost. Two pulls that need the same OCI layer now download it once, and the limit of two pulls at a time counts the pulls of the Controller and the CLI together.
+- **Disk use:** a model or Knowledge that several microservices use is counted once in `diskUsage`. Before, it was counted again for each of them, so a node could report a disk limit violation that did not exist. A microservice with models or Knowledge no longer causes database writes at every check when nothing changed.
 
 ### Changed
 
