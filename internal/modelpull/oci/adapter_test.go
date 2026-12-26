@@ -27,6 +27,7 @@ type registryFixture struct {
 	manifestDesc ocispec.Descriptor
 	blobs        map[string][]byte
 	failAfter    map[string]int
+	blobGets     map[string]int
 	mu           sync.Mutex
 }
 
@@ -109,6 +110,12 @@ func (f *registryFixture) serveBlob(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	payload, ok := f.blobs[digestRef]
 	failAfter := f.failAfter[digestRef]
+	if r.Method == http.MethodGet {
+		if f.blobGets == nil {
+			f.blobGets = map[string]int{}
+		}
+		f.blobGets[digestRef]++
+	}
 	f.mu.Unlock()
 	if !ok {
 		http.NotFound(w, r)
@@ -450,5 +457,75 @@ func TestAdapterPull_IgnoresSpecFiles(t *testing.T) {
 	// empty revision → latest; fixture serves "latest" as the same manifest
 	if _, err := os.Stat(filepath.Join(root, "gemma3", "content", "model.gguf")); err != nil {
 		t.Fatalf("expected full artifact in content/: %v", err)
+	}
+}
+
+func pullFixture(t *testing.T, reg *models.Registry, root, name string) {
+	t.Helper()
+	if _, err := (&Adapter{}).Pull(context.Background(), modelpull.Request{
+		Name: name, Repo: "ai/m", Revision: "4b-q8_0", Registry: reg, ModelsRoot: root,
+	}); err != nil {
+		t.Fatalf("pull %s: %v", name, err)
+	}
+}
+
+func readModel(t *testing.T, root, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(modelpull.ContentDir(root, name), "model.gguf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestAdapterPull_SameBlobAtTheSameTime(t *testing.T) {
+	fixture := dockerModelFixture(t, bytes.Repeat([]byte("w"), 1<<20))
+	_, reg := startFixtureRegistry(t, fixture)
+	root := t.TempDir()
+	var wg sync.WaitGroup
+	for _, name := range []string{"a", "b", "c"} {
+		row := *reg
+		wg.Go(func() {
+			if _, err := (&Adapter{}).Pull(context.Background(), modelpull.Request{
+				Name: name, Repo: "ai/m", Revision: "4b-q8_0", Registry: &row, ModelsRoot: root,
+			}); err != nil {
+				t.Errorf("pull %s: %v", name, err)
+			}
+		})
+	}
+	wg.Wait()
+	for blob, n := range fixture.blobGets {
+		if n != 1 {
+			t.Errorf("blob %s was downloaded %d times", blob, n)
+		}
+	}
+}
+
+func TestAdapterPull_FinishesCompletePartialFile(t *testing.T) {
+	layer := []byte("complete-weights")
+	for name, partial := range map[string]string{"good": string(layer), "damaged": "complete-WEIGHTS"} {
+		t.Run(name, func(t *testing.T) {
+			fixture := dockerModelFixture(t, layer)
+			_, reg := startFixtureRegistry(t, fixture)
+			root := t.TempDir()
+			dir := filepath.Join(modelpull.OCIStoreDir(root), "blobs", "sha256")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, digest.FromBytes(layer).Encoded()+".incomplete"), []byte(partial), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			pullFixture(t, reg, root, "m")
+			if got := readModel(t, root, "m"); got != string(layer) {
+				t.Fatalf("got %q", got)
+			}
+			want := 0
+			if name == "damaged" {
+				want = 1
+			}
+			if n := fixture.blobGets[string(digest.FromBytes(layer))]; n != want {
+				t.Fatalf("downloaded %d times, want %d", n, want)
+			}
+		})
 	}
 }

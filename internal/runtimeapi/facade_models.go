@@ -29,7 +29,7 @@ func (f *Facade) modelManager() *modelmanager.Manager {
 	defer f.modelsMu.Unlock()
 	disk, threshold := f.liveDiskPolicy()
 	if f.models == nil {
-		f.models = modelmanager.New(f.db, modelpull.Root(disk))
+		f.models = modelmanager.Shared(f.db, modelpull.Root(disk))
 	}
 	f.models.SetLiveConfig(f.cfg)
 	f.models.SetDiskPolicy(disk, threshold, nil)

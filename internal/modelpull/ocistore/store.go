@@ -2,6 +2,7 @@
 package ocistore
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,12 +60,62 @@ type refIndex struct {
 // Store is a local content-addressed model artifact store.
 type Store struct {
 	root string
-	mu   sync.Mutex
+	// mu is shared by every Store opened on root. Each pull and prune opens its own.
+	mu *sync.Mutex
+}
+
+var (
+	rootLocksMu sync.Mutex
+	rootLocks   = map[string]*sync.Mutex{}
+	blobLocks   = map[string]chan struct{}{}
+)
+
+func rootLock(root string) *sync.Mutex {
+	rootLocksMu.Lock()
+	defer rootLocksMu.Unlock()
+	mu, ok := rootLocks[root]
+	if !ok {
+		mu = &sync.Mutex{}
+		rootLocks[root] = mu
+	}
+	return mu
+}
+
+// LockBlob waits until no other pull downloads digest and returns the unlock
+// function. Two pulls that need the same blob download it once.
+func (s *Store) LockBlob(ctx context.Context, digest string) (func(), error) {
+	path, err := s.blobPath(digest)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		rootLocksMu.Lock()
+		held, busy := blobLocks[path]
+		if !busy {
+			mine := make(chan struct{})
+			blobLocks[path] = mine
+			rootLocksMu.Unlock()
+			return func() {
+				rootLocksMu.Lock()
+				delete(blobLocks, path)
+				rootLocksMu.Unlock()
+				close(mine)
+			}, nil
+		}
+		rootLocksMu.Unlock()
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // Open initializes (or opens) a store at root.
 func Open(root string) (*Store, error) {
-	s := &Store{root: root}
+	s := &Store{root: root, mu: rootLock(filepath.Clean(root))}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := os.MkdirAll(root, 0o755); err != nil { // #nosec G301 -- oci-store root must be traversable for inspect
 		return nil, fmt.Errorf("create model store: %w", err)
 	}
@@ -203,6 +255,25 @@ func (s *Store) Track(modelName, digest string, blobs []string) error {
 		Digest: strings.TrimSpace(digest),
 		Blobs:  cleaned,
 	}
+	return s.writeRefs(refs)
+}
+
+// Claim records that a pull for modelName needs blobs. Until Track replaces the
+// claim, the blobs of the previous pull stay claimed too.
+func (s *Store) Claim(modelName string, blobs []string) error {
+	modelName = strings.TrimSpace(modelName)
+	if modelName == "" {
+		return errors.New("model name is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refs, err := s.readRefs()
+	if err != nil {
+		return err
+	}
+	rec := refs.Models[modelName]
+	rec.Blobs = uniqueDigests(slices.Concat(rec.Blobs, blobs))
+	refs.Models[modelName] = rec
 	return s.writeRefs(refs)
 }
 
@@ -622,6 +693,8 @@ func (s *Store) WriteManifest(digest string, raw []byte, tags []string, files []
 	if err := writeFileAtomic(path, raw); err != nil {
 		return fmt.Errorf("write manifest %s: %w", digest, err)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	idx, err := s.ReadIndex()
 	if err != nil {
 		return err

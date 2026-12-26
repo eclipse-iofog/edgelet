@@ -383,7 +383,7 @@ func (fa *FieldAgent) modelManager() *modelmanager.Manager {
 	if fa.config != nil {
 		disk = fa.config.DiskDirectory
 	}
-	fa.modelMgr = modelmanager.New(store.GetInstance(), modelpull.Root(disk))
+	fa.modelMgr = modelmanager.Shared(store.GetInstance(), modelpull.Root(disk))
 	fa.modelMgr.SetLiveConfig(fa.config)
 	return fa.modelMgr
 }
@@ -405,7 +405,7 @@ func (fa *FieldAgent) knowledgeManager() *knowledgemanager.Manager {
 	if fa.config != nil {
 		disk = fa.config.DiskDirectory
 	}
-	fa.knowledgeMgr = knowledgemanager.New(store.GetInstance(), modelpull.KnowledgeRoot(disk))
+	fa.knowledgeMgr = knowledgemanager.Shared(store.GetInstance(), modelpull.KnowledgeRoot(disk))
 	fa.knowledgeMgr.SetLiveConfig(fa.config)
 	return fa.knowledgeMgr
 }
