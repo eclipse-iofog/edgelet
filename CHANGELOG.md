@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **edgelet-kube Helm controller:** no leader election lease is taken or renewed on SQLite, which has one writer. An external datastore still uses the lease.
 - **edgelet-kube node proxy:** the API server reaches kubelet by the node's internal IP instead of its hostname. Requests through `/api/v1/nodes/<node>/proxy` now work when the hostname resolves to a loopback address. The kubelet serving certificate is issued again when the node name or address changes. Set `kubelet-preferred-address-types` in `kube-apiserver-arg` for another order.
 - **Image tag `latest`:** a pre-release, such as `v1.2.0-rc.1`, no longer moves the `latest` tag of the edgelet and debugger images. Only a release does.
+- **Hugging Face pulls:** when a pull fails, the next one keeps the files that are complete and continues the one that broke off. Before, it downloaded every file again. The check for free disk space and the progress now work for Hugging Face too: Edgelet did not ask the Hub for the file sizes. **Check the free space of a node before an upgrade:** a pull that would leave less free than `availableDiskThreshold` is now refused, as for OCI registries. All files of one pull now come from the same commit, also when a branch moves during the pull.
 
 ### Changed
 

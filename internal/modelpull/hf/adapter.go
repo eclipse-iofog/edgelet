@@ -63,7 +63,7 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 		sizeByPath[name] = f.Size
 	}
 
-	selected, err := resolvePullFiles(ctx, client, req.Repo, resolved.Revision, repoFiles, req.Files, class)
+	selected, err := resolvePullFiles(ctx, client, req.Repo, info.SHA, repoFiles, req.Files, class)
 	if err != nil {
 		return nil, err
 	}
@@ -80,18 +80,18 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 			estimated += sizeByPath[filePath]
 		}
 	}
+
+	contentDir := modelpull.ContentDir(req.ModelsRoot, req.Name)
+	tmpContent := modelpull.ContentStagingDir(req.ModelsRoot, req.Name)
+	if err := openStaging(tmpContent, stagingSource(client.baseURL, class, req.Repo, info.SHA, selected)); err != nil {
+		return nil, err
+	}
 	if req.Disk != nil {
-		if err := req.Disk.Ensure(estimated); err != nil {
+		if err := req.Disk.Ensure(estimated - stagedBytes(tmpContent, selected, sizeByPath)); err != nil {
 			return nil, err
 		}
 	}
 	req.ReportProgress(0, estimated)
-
-	contentDir := modelpull.ContentDir(req.ModelsRoot, req.Name)
-	tmpContent := modelpull.ContentStagingDir(req.ModelsRoot, req.Name)
-	if err := os.MkdirAll(tmpContent, 0o755); err != nil { // #nosec G301 -- staging content dir must be traversable
-		return nil, fmt.Errorf("create content directory: %w", err)
-	}
 
 	var totalBytes int64
 	var downloaded int64
@@ -101,7 +101,7 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 		if joinErr != nil {
 			return nil, joinErr
 		}
-		err := client.Download(ctx, req.Repo, resolved.Revision, filePath, dest, sizeByPath[filePath], func(n int64) {
+		err := client.Download(ctx, req.Repo, info.SHA, filePath, dest, sizeByPath[filePath], func(n int64) {
 			downloaded += n
 			req.ReportProgress(downloaded, estimated)
 		})
@@ -117,6 +117,9 @@ func (a *Adapter) Pull(ctx context.Context, req modelpull.Request) (*modelpull.R
 		relPaths = append(relPaths, filepath.ToSlash(filepath.Join(modelpull.ContentDirName, filePath)))
 	}
 
+	if err := closeStaging(tmpContent); err != nil {
+		return nil, err
+	}
 	if err := replaceDir(contentDir, tmpContent); err != nil {
 		_ = os.RemoveAll(tmpContent)
 		return nil, err
