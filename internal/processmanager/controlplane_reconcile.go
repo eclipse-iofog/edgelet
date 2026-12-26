@@ -91,6 +91,13 @@ func (pm *ProcessManager) controlPlanePullContext() (ctx context.Context, done f
 	}
 }
 
+// saveControlPlaneStatus stores the status of the controller container. A change of the
+// manifest that arrived since item was read stays, and the next pass applies it.
+func saveControlPlaneStatus(item *models.ControlPlaneDeployment) error {
+	_, err := store.GetInstance().UpdateSystemControlPlaneStatus(item)
+	return err
+}
+
 func (pm *ProcessManager) reconcileControlPlane() {
 	if !pm.controlPlaneMu.TryLock() {
 		pm.logger.Debugf("Skipping control plane reconcile: a command is replacing the controller container")
@@ -121,7 +128,7 @@ func (pm *ProcessManager) reconcileControlPlane() {
 		item.LastError = err.Error()
 		item.RuntimeState = "unknown"
 		item.State = item.RuntimeState
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		return
 	}
 
@@ -162,13 +169,13 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredDeleted(item *models.Contr
 			item.LastError = err.Error()
 			item.RuntimeState = "deleting"
 			item.State = item.RuntimeState
-			_ = store.GetInstance().UpsertSystemControlPlane(item)
+			_ = saveControlPlaneStatus(item)
 			return
 		}
 	}
 	item.ContainerID = ""
 	item.FailureCount = 0
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 }
 
 func (pm *ProcessManager) reconcileControlPlaneDesiredStopped(item *models.ControlPlaneDeployment, container *engine.Container, now int64) {
@@ -179,14 +186,14 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredStopped(item *models.Contr
 			item.LastError = err.Error()
 			item.RuntimeState = "stopping"
 			item.State = item.RuntimeState
-			_ = store.GetInstance().UpsertSystemControlPlane(item)
+			_ = saveControlPlaneStatus(item)
 			return
 		}
 	}
 	item.RuntimeState = "stopped"
 	item.State = item.RuntimeState
 	item.FailureCount = 0
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 }
 
 func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.ControlPlaneDeployment, container *engine.Container, now int64) {
@@ -208,15 +215,23 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 		return
 	}
 
+	var replaceErr error
 	if item.Generation > item.ObservedGeneration {
 		if !GetRestartStuckChecker().PullReady(item.ControllerUUID, controlPlaneDesiredImage(item), recreateSkipNone) {
 			pm.delayImagePull(item.ControllerUUID, "UPDATE")
 			return
 		}
 		pullImage := pm.consumeControlPlanePullOnRecreate()
-		if err := pm.recreateControlPlaneDeployment(item, pullImage, now); err == nil || runtimeWaitErr(err) || isImagePullMiss(err) {
+		replaceErr = pm.recreateControlPlaneDeployment(item, pullImage, now)
+		if replaceErr == nil || runtimeWaitErr(replaceErr) || isImagePullMiss(replaceErr) {
 			return
 		}
+		pm.logger.Warnf("control plane reconcile could not apply generation=%d uuid=%s: %v", item.Generation, item.ControllerUUID, replaceErr)
+	}
+	// A container that could not be replaced still has an earlier generation.
+	applied := item.Generation
+	if replaceErr != nil {
+		applied = item.ObservedGeneration
 	}
 
 	status, err := pm.getLocalContainerStatus(container.ID, item.ControllerUUID)
@@ -225,7 +240,7 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 		item.State = item.RuntimeState
 		item.LastError = err.Error()
 		item.LastTransitionAt = now
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		return
 	}
 
@@ -237,8 +252,12 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 
 	switch runtime {
 	case "running":
-		item.ObservedGeneration = item.Generation
+		item.ObservedGeneration = applied
 		item.FailureCount = 0
+		if replaceErr != nil {
+			item.LastError = replaceErr.Error()
+			pm.armImagePull(item.ControllerUUID, controlPlaneDesiredImage(item)) // tries again after a delay
+		}
 	case "created":
 		if err := pm.startLocalMicroservice(item.ControllerUUID); err != nil {
 			if errors.Is(err, engine.ErrReconcilePaused) {
@@ -265,7 +284,7 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 		} else {
 			item.RuntimeState = "running"
 			item.State = item.RuntimeState
-			item.ObservedGeneration = item.Generation
+			item.ObservedGeneration = applied
 			item.FailureCount = 0
 		}
 	case "exiting":
@@ -306,10 +325,10 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 		} else {
 			item.RuntimeState = "running"
 			item.State = item.RuntimeState
-			item.ObservedGeneration = item.Generation
+			item.ObservedGeneration = applied
 			item.FailureCount = 0
 		}
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		pm.syncControlPlaneProcessManagerStatus(item, container, status)
 		return
 	case "failed", "unknown":
@@ -320,7 +339,7 @@ func (pm *ProcessManager) reconcileControlPlaneDesiredRunning(item *models.Contr
 		}
 	}
 
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 	pm.syncControlPlaneProcessManagerStatus(item, container, status)
 }
 
@@ -414,7 +433,7 @@ func pauseControlPlaneLaunch(item *models.ControlPlaneDeployment, now int64) {
 	item.RuntimeState = "queued"
 	item.State = item.RuntimeState
 	item.LastTransitionAt = now
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 }
 
 func (pm *ProcessManager) noteControlPlaneVolumeHold(item *models.ControlPlaneDeployment) {
@@ -423,7 +442,7 @@ func (pm *ProcessManager) noteControlPlaneVolumeHold(item *models.ControlPlaneDe
 	}
 	pm.noteVolumeInUse(item.ControllerUUID)
 	item.LastError = volumeInUseStatusText
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 }
 
 func (pm *ProcessManager) launchControlPlaneWithHook(item *models.ControlPlaneDeployment, now int64) {
@@ -445,13 +464,13 @@ func (pm *ProcessManager) launchControlPlaneWithProgress(item *models.ControlPla
 		item.State = item.RuntimeState
 		pm.bumpControlPlaneFailure(item, err, item.RuntimeState)
 		item.LastTransitionAt = now
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		return
 	}
 	if pm.deferVolumeCreate(ms, nil) {
 		item.LastError = volumeInUseStatusText
 		item.LastTransitionAt = now
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		return
 	}
 
@@ -460,7 +479,7 @@ func (pm *ProcessManager) launchControlPlaneWithProgress(item *models.ControlPla
 	item.LastStartAttemptAt = now
 	item.LastTransitionAt = now
 	item.Image = doc.ManifestControllerImage()
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 
 	hostIP := network.GetInstance().GetCurrentIPAddress()
 	containerID, err := pm.LaunchLocalMicroserviceWithProgress(ms, registry, hostIP, progress)
@@ -476,14 +495,14 @@ func (pm *ProcessManager) launchControlPlaneWithProgress(item *models.ControlPla
 		if isImagePullMiss(err) {
 			pm.noteControlPlaneImagePullMiss(item, doc.ManifestControllerImage(), err, false)
 			item.LastTransitionAt = now
-			_ = store.GetInstance().UpsertSystemControlPlane(item)
+			_ = saveControlPlaneStatus(item)
 			return
 		}
 		item.RuntimeState = "failed"
 		item.State = item.RuntimeState
 		pm.bumpControlPlaneFailure(item, err, item.RuntimeState)
 		item.LastTransitionAt = now
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		return
 	}
 
@@ -495,7 +514,7 @@ func (pm *ProcessManager) launchControlPlaneWithProgress(item *models.ControlPla
 	item.FailureCount = 0
 	item.LastTransitionAt = now
 	clearImagePullFailure(item.ControllerUUID)
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 	pm.syncControlPlaneDNS(item, true)
 }
 
@@ -529,7 +548,7 @@ func (pm *ProcessManager) recreateControlPlaneDeploymentWithProgress(item *model
 		if isImagePullMiss(err) {
 			pm.noteControlPlaneImagePullMiss(item, controlPlaneDesiredImage(item), err, true)
 			item.LastTransitionAt = now
-			_ = store.GetInstance().UpsertSystemControlPlane(item)
+			_ = saveControlPlaneStatus(item)
 		}
 		return err
 	}
@@ -555,7 +574,7 @@ func (pm *ProcessManager) recreateControlPlaneDeploymentWithProgress(item *model
 			}
 			pm.noteControlPlaneImagePullMiss(item, controlPlaneDesiredImage(item), err, up)
 			item.LastTransitionAt = now
-			_ = store.GetInstance().UpsertSystemControlPlane(item)
+			_ = saveControlPlaneStatus(item)
 			return err
 		}
 		pm.bumpControlPlaneFailure(item, err, "failed")
@@ -569,7 +588,7 @@ func (pm *ProcessManager) recreateControlPlaneDeploymentWithProgress(item *model
 	item.FailureCount = 0
 	item.LastTransitionAt = now
 	clearImagePullFailure(item.ControllerUUID)
-	if err := store.GetInstance().UpsertSystemControlPlane(item); err != nil {
+	if err := saveControlPlaneStatus(item); err != nil {
 		return err
 	}
 	pm.syncControlPlaneDNS(item, true)

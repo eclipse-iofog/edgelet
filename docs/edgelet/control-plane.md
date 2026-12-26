@@ -327,7 +327,7 @@ When `getChanges` includes `microserviceList`, the Controller client loads the m
 | Image or `registryId` differs from the local manifest, and `controllerRegistered` is set | Edgelet updates `spec.controller.image` or `spec.controller.registry` in the stored manifest, increments `generation` and recreates the container. |
 | Any other field (environment, ports, configuration) | Not merged. Change the local YAML and run `edgelet deploy -f`. |
 
-After the merge, the process manager reconciles the Controller from the manifest in SQLite.
+After the merge, the process manager reconciles the Controller from the manifest in SQLite. A change that arrives while Edgelet checks, restarts or replaces the container is applied in the next pass.
 
 While the node is provisioned, `edgelet ms rm`, `stop`, `kill`, `start` and `restart` are rejected for the Controller's UUID. Use `edgelet controlplane restart` or deploy the YAML again. `controlplane delete` is rejected until you deprovision.
 

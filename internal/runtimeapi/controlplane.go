@@ -119,7 +119,7 @@ func (f *Facade) RestartControlPlane(pull bool) (*models.ControlPlaneDeployment,
 	item.RuntimeState = "restarting"
 	item.LastTransitionAt = nowSec
 	item.LastStartAttemptAt = nowSec
-	saved, err := f.db.UpdateSystemControlPlane(item)
+	saved, err := f.db.UpdateSystemControlPlaneStatus(item)
 	if err != nil {
 		return nil, err
 	}
