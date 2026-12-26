@@ -431,7 +431,7 @@ func (m *Manager) needsPull(row *models.LocalModel) (bool, error) {
 		if skip, err := m.canSkipPull(row); err != nil {
 			return false, err
 		} else if skip {
-			return false, m.markObservedReady(row, nil)
+			return false, m.markObservedReady("", row, nil)
 		}
 		return true, nil
 	}
@@ -503,7 +503,7 @@ func (m *Manager) touchReconcile(name string) error {
 	return m.db.UpsertLocalModel(row)
 }
 
-func (m *Manager) markObservedReady(row *models.LocalModel, result *modelpull.Result) error {
+func (m *Manager) markObservedReady(operationID string, row *models.LocalModel, result *modelpull.Result) error {
 	current, err := m.db.GetLocalModel(row.Name)
 	if err != nil {
 		return err
@@ -537,7 +537,7 @@ func (m *Manager) markObservedReady(row *models.LocalModel, result *modelpull.Re
 	}
 	// Drop the in-flight name before waking reconcile. A slow catalog scan
 	// must not leave a finished pull looking active.
-	m.releaseName(current.Name)
+	m.releaseName(current.Name, operationID)
 	noteCatalogTransition(current.Name, current.Source, prevState, current.State)
 	return nil
 }

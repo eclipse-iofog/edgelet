@@ -17,6 +17,8 @@ import (
 const (
 	defaultHubHost = "huggingface.co"
 	userAgent      = "edgelet-model-pull"
+	// maxRepoInfoBytes holds a list of about 200,000 files with their metadata.
+	maxRepoInfoBytes = 64 << 20
 )
 
 // RepoClass selects the Hub repository class (model vs dataset).
@@ -151,9 +153,12 @@ func (c *hubClient) getRepoInfo(ctx context.Context, rawURL string) (Info, error
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRepoInfoBytes+1))
 	if err != nil {
 		return Info{}, fmt.Errorf("read hub response: %w", err)
+	}
+	if len(body) > maxRepoInfoBytes {
+		return Info{}, fmt.Errorf("list repository files: the answer is larger than %d MiB", maxRepoInfoBytes>>20)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return Info{}, hubStatusError("list repository files", resp.StatusCode, body)
@@ -227,12 +232,13 @@ func hubResolvePrefix(class RepoClass) string {
 	return "/"
 }
 
+// hubAPIPath asks for blob metadata. Without it, the Hub lists files with no size.
 func hubAPIPath(repo, revision string, class RepoClass) string {
-	return hubAPIPrefix(class) + encodePath(repo) + "/revision/" + encodePath(revision)
+	return hubAPIPrefix(class) + encodePath(repo) + "/revision/" + encodePath(revision) + "?blobs=true"
 }
 
 func hubAPIQuery(repo, revision string, class RepoClass) string {
-	return hubAPIPrefix(class) + encodePath(repo) + "?revision=" + url.QueryEscape(revision)
+	return hubAPIPrefix(class) + encodePath(repo) + "?blobs=true&revision=" + url.QueryEscape(revision)
 }
 
 func encodePath(p string) string {

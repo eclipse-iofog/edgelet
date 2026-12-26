@@ -415,7 +415,7 @@ func (m *Manager) needsPull(row *models.LocalKnowledge) (bool, error) {
 	}
 	if skip {
 		if row.State != models.KnowledgeStateReady {
-			return false, m.markReady(row, nil)
+			return false, m.markReady("", row, nil)
 		}
 		return false, nil
 	}
@@ -485,7 +485,7 @@ func (m *Manager) resolveRegistry(id int) (*models.Registry, error) {
 	return reg, nil
 }
 
-func (m *Manager) markReady(row *models.LocalKnowledge, result *modelpull.Result) error {
+func (m *Manager) markReady(operationID string, row *models.LocalKnowledge, result *modelpull.Result) error {
 	current, err := m.db.GetLocalKnowledge(row.Name)
 	if err != nil {
 		return err
@@ -507,7 +507,7 @@ func (m *Manager) markReady(row *models.LocalKnowledge, result *modelpull.Result
 	}
 	// Drop the in-flight name before waking reconcile. A slow catalog scan
 	// must not leave a finished pull looking active.
-	m.releaseName(current.Name)
+	m.releaseName(current.Name, operationID)
 	noteCatalogTransition(current.Name, current.Source, prevState, current.State)
 	return nil
 }

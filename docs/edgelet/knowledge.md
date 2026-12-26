@@ -223,6 +223,8 @@ This is not a Model pull. Model + `type: hf` still uses `/api/models/…` and Mo
 
 Knowledge + `type: oci` is generic ORAS extract only. Edgelet does not run Docker model-spec, ModelPack, or ModelKit detectors on Knowledge.
 
+A layer that is a plain file takes its space once: `content/` and `knowledge/oci-store/` share the data. If a second Knowledge uses the same layer, it gets a copy, except on file systems that can clone files. Edgelet checks a stored blob before a later pull uses it again, and downloads it again if it was changed. A tar layer is unpacked, so the archive and its files both take space.
+
 Tag and digest pulls of the same blob share storage in `knowledge/oci-store/`. It is separate from the model store (`models/oci-store/`), which a Knowledge pull never writes to.
 
 How to package and push a corpus or index as ORAS: [Publish models and Knowledge as OCI artifacts](oci-artifacts.md).

@@ -12,6 +12,12 @@ func (d *DB) ReplaceKnowledgeRefs(msUUID string, names []string) error {
 	if msUUID == "" {
 		return errors.New("microservice uuid is required")
 	}
+	// Every reconcile pass calls this. Without a change nothing is written.
+	if same, err := d.sameRefs(names, "SELECT knowledge_name FROM knowledge_refs WHERE microservice_uuid = ?", msUUID); err != nil {
+		return err
+	} else if same {
+		return nil
+	}
 	tx, err := d.Conn().Begin()
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)

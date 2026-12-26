@@ -205,6 +205,8 @@ Format detection order:
 3. KitOps ModelKit
 4. Generic ORAS fallback
 
+A layer that is a plain file, such as a GGUF file, takes its space once: `content/` and `oci-store/` share the data. If a second model uses the same layer, it gets a copy, except on file systems that can clone files. Edgelet checks a stored blob before a later pull uses it again, and downloads it again if it was changed. A tar layer is unpacked, so the archive and its files both take space.
+
 Tag and digest pulls of the same blob share storage in `oci-store/`. Model pull never uses the container-engine image pull path.
 
 How to package and push an artifact (ORAS, Docker model-spec, ModelPack, ModelKit): [Publish models and Knowledge as OCI artifacts](oci-artifacts.md).

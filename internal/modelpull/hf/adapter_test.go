@@ -77,17 +77,22 @@ func (f *hubFixture) handler() http.Handler {
 	})
 }
 
-func (f *hubFixture) serveInfo(w http.ResponseWriter, _ *http.Request) {
+func (f *hubFixture) serveInfo(w http.ResponseWriter, r *http.Request) {
 	type sibling struct {
 		RFilename string `json:"rfilename"`
-		Size      int64  `json:"size"`
+		Size      int64  `json:"size,omitempty"`
 	}
 	payload := struct {
 		SHA      string    `json:"sha"`
 		Siblings []sibling `json:"siblings"`
 	}{SHA: f.sha}
 	for name, body := range f.files {
-		payload.Siblings = append(payload.Siblings, sibling{RFilename: name, Size: int64(len(body))})
+		item := sibling{RFilename: name}
+		// The Hub sends sizes only when they are asked for.
+		if r.URL.Query().Get("blobs") == "true" {
+			item.Size = int64(len(body))
+		}
+		payload.Siblings = append(payload.Siblings, item)
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

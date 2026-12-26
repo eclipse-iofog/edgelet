@@ -63,11 +63,46 @@ func (d *DB) CountModelRefs(name string) (int, error) {
 	return n, nil
 }
 
+// sameRefs reports whether query returns exactly names, in any order.
+func (d *DB) sameRefs(names []string, query string, args ...any) (bool, error) {
+	want := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			want[name] = struct{}{}
+		}
+	}
+	rows, err := d.Conn().Query(query, args...)
+	if err != nil {
+		return false, fmt.Errorf("failed to read refs: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	found := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, fmt.Errorf("failed to scan ref: %w", err)
+		}
+		if _, ok := want[name]; !ok {
+			return false, rows.Err()
+		}
+		found++
+	}
+	return found == len(want), rows.Err()
+}
+
 // ReplaceWorkloadModelRefs replaces catalog binds for one microservice UUID.
 func (d *DB) ReplaceWorkloadModelRefs(msUUID string, names []string) error {
 	msUUID = strings.TrimSpace(msUUID)
 	if msUUID == "" {
 		return errors.New("microservice uuid is required")
+	}
+	// Every reconcile pass calls this. Without a change nothing is written.
+	if same, err := d.sameRefs(names, "SELECT model_name FROM model_refs WHERE kind = ? AND ref_id = ?", ModelRefKindWorkload, msUUID); err != nil {
+		return err
+	} else if same {
+		return nil
 	}
 	tx, err := d.Conn().Begin()
 	if err != nil {

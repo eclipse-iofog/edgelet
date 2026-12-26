@@ -44,6 +44,17 @@ func (c *hubClient) Download(ctx context.Context, repo, revision, path, dest str
 		existing = 0
 	}
 
+	if expectedSize > 0 && existing == expectedSize {
+		// All bytes are here, only the last step was cut off. There is nothing to ask for.
+		if onWrite != nil {
+			onWrite(existing)
+		}
+		if err := os.Rename(partial, dest); err != nil {
+			return fmt.Errorf("commit download %q: %w", dest, err)
+		}
+		return nil
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.resolveURL(repo, revision, path), nil)
 	if err != nil {
 		return fmt.Errorf("create hub download request: %w", err)

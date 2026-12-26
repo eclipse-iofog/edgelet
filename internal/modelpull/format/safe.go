@@ -2,19 +2,30 @@ package format
 
 import (
 	"archive/tar"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/klauspost/compress/gzip"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 // BlobOpener opens a stored blob by digest (sha256:…).
 type BlobOpener interface {
 	Open(digest string) (io.ReadCloser, error)
+}
+
+// BlobLinker is a BlobOpener that can make a content file the same file as a blob.
+type BlobLinker interface {
+	// Link reports false when the content needs a copy of its own.
+	Link(digest, dest string) (bool, error)
 }
 
 func safeJoin(root, rel string) (string, error) {
@@ -53,26 +64,55 @@ func copyBlobToFile(opener BlobOpener, digest, dest string) error {
 	defer func() {
 		_ = rc.Close()
 	}()
-	// A clone shares the data until one side is written. A hard link is not used:
-	// a writable catalog mount of content/ must not change the blob store.
+	// Two layers can name the same path. The first one can share its data with the
+	// blob store, so its name is removed, never written to.
+	if err := removeFile(dest); err != nil {
+		return err
+	}
+	// A clone shares the data until one side is written. Without clone support, the
+	// store decides whether content/ can be the same file as the blob.
+	from := io.Reader(rc)
+	var summer hash.Hash
 	if src, ok := rc.(*os.File); ok {
 		if err := cloneFile(src.Name(), dest); err == nil {
 			return nil
 		}
+		if linker, ok := opener.(BlobLinker); ok {
+			if linked, err := linker.Link(digest, dest); err != nil || linked {
+				return err
+			}
+		}
 		if _, seekErr := src.Seek(0, io.SeekStart); seekErr != nil {
 			return fmt.Errorf("rewind blob %s: %w", digest, seekErr)
+		}
+		// Through the mount of another model, the file can have changed since the check.
+		if info, err := src.Stat(); err == nil {
+			if _, links, ok := fsutil.Links(info); ok && links > 1 {
+				summer = sha256.New()
+				from = io.TeeReader(rc, summer)
+			}
 		}
 	}
 	f, err := os.Create(dest) // #nosec G304 -- dest is validated by safeJoin under the model content root
 	if err != nil {
 		return fmt.Errorf("create content file %q: %w", dest, err)
 	}
-	if _, err := io.Copy(f, rc); err != nil {
+	if _, err := io.Copy(f, from); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("write content file %q: %w", dest, err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close content file %q: %w", dest, err)
+	}
+	if summer != nil && !strings.EqualFold("sha256:"+hex.EncodeToString(summer.Sum(nil)), digest) {
+		return fmt.Errorf("blob %s changed while it was copied; pull again", digest)
+	}
+	return nil
+}
+
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("replace content file %q: %w", path, err)
 	}
 	return nil
 }
@@ -119,6 +159,9 @@ func extractTar(r io.Reader, destDir string, gzipped bool) ([]string, error) {
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil { // #nosec G301 -- unpacked model dirs must be traversable
 				return nil, fmt.Errorf("create tar parent: %w", err)
 			}
+			if err := removeFile(dest); err != nil {
+				return nil, err
+			}
 			f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, hdr.FileInfo().Mode().Perm()) // #nosec G304 -- dest is validated by safeJoin
 			if err != nil {
 				return nil, fmt.Errorf("create tar file %q: %w", name, err)
@@ -141,6 +184,11 @@ func extractTar(r io.Reader, destDir string, gzipped bool) ([]string, error) {
 		}
 	}
 	return paths, nil
+}
+
+// IsTarLayer reports whether a layer is unpacked instead of stored as one file.
+func IsTarLayer(layer ocispec.Descriptor) bool {
+	return isTarMedia(layer.MediaType)
 }
 
 func isTarMedia(mediaType string) bool {
