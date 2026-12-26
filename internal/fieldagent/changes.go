@@ -23,6 +23,12 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 	initialization := fa.state.IsInitialization()
 	logging.LogDebug(moduleName, fmt.Sprintf("Processing changes with initialization flag: %v", initialization))
 
+	// The first poll loads everything, unless a reconnect has just done so. A change is
+	// always loaded: it can be newer than that load, or the load can have failed.
+	skipReload := func(changed bool) bool {
+		return !changed && initialization && fa.shouldSkipInitReload()
+	}
+
 	// Process deleteNode change
 	if deleteNode, ok := changes["deleteNode"].(bool); ok && deleteNode && !initialization {
 		logging.LogDebug(moduleName, "Processing deleteNode change")
@@ -69,7 +75,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process registries change
 		if registries, ok := changes["registries"].(bool); ok && (registries || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if skipReload(registries) {
 				logging.LogDebug(moduleName, "skipping init registries reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing registries change")
@@ -102,7 +108,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process volumeMounts change
 		if volumeMounts, ok := changes["volumeMounts"].(bool); ok && (volumeMounts || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if skipReload(volumeMounts) {
 				logging.LogDebug(moduleName, "skipping init volume mounts reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing volumeMounts change")
@@ -115,7 +121,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process models change
 		if modelsFlag, ok := changes["models"].(bool); ok && (modelsFlag || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if skipReload(modelsFlag) {
 				logging.LogDebug(moduleName, "skipping init models reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing models change")
@@ -128,7 +134,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process knowledge change
 		if knowledgeFlag, ok := changes["knowledge"].(bool); ok && (knowledgeFlag || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if skipReload(knowledgeFlag) {
 				logging.LogDebug(moduleName, "skipping init knowledge reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing knowledge change")
@@ -141,7 +147,7 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 
 		// Process runtimeClasses change
 		if runtimeClassesFlag, ok := changes["runtimeClasses"].(bool); ok && (runtimeClassesFlag || initialization) {
-			if initialization && fa.shouldSkipInitReload() {
+			if skipReload(runtimeClassesFlag) {
 				logging.LogDebug(moduleName, "skipping init runtime classes reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, "Processing runtimeClasses change")
@@ -174,8 +180,9 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 			execSessions = false
 		}
 
-		if microserviceConfig || microserviceList || microserviceModels || microserviceKnowledge || initialization {
-			if initialization && fa.shouldSkipInitReload() {
+		microservicesChanged := microserviceConfig || microserviceList || microserviceModels || microserviceKnowledge
+		if microservicesChanged || initialization {
+			if skipReload(microservicesChanged) {
 				logging.LogDebug(moduleName, "skipping init microservices reload; reconnect reconcile already completed")
 			} else {
 				logging.LogDebug(moduleName, fmt.Sprintf("Processing microservice related changes - microserviceConfig: %v, microserviceList: %v, microserviceModels: %v, microserviceKnowledge: %v",

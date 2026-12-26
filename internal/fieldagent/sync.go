@@ -699,7 +699,8 @@ func (fa *FieldAgent) processMicroserviceConfig(microservices []*models.Microser
 	return nil
 }
 
-// loadVolumeMounts loads volume mounts from controller
+// loadVolumeMounts loads volume mounts from controller. After an error, the volume mounts
+// stay as they are.
 func (fa *FieldAgent) loadVolumeMounts() error {
 	logging.LogDebug(moduleName, "Start loading volume mounts")
 
@@ -719,10 +720,11 @@ func (fa *FieldAgent) loadVolumeMounts() error {
 	}
 	result, err := client.Request(ctx, "volumeMounts", GET, nil, nil)
 	if err != nil {
-		// Log error but don't fail startup
-		logging.LogError(moduleName, "Unable to process volume mount changes", err)
-		logging.LogDebug(moduleName, "Finished loading volume mounts (with error)")
-		return nil // Return nil to continue execution
+		if IsControllerEndpointMissing(err) {
+			logging.LogDebug(moduleName, "controller has no volumeMounts endpoint; keeping the volume mounts")
+			return nil
+		}
+		return fmt.Errorf("unable to get volume mounts: %w", err)
 	}
 
 	if volumeMounts, ok := result["volumeMounts"].([]any); ok {
