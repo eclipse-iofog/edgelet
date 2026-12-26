@@ -2652,7 +2652,7 @@
       "properties": [
         {
           "name": "edgelet:closures",
-          "value": "linux-fat"
+          "value": "darwin,linux-fat,windows"
         }
       ],
       "purl": "pkg:golang/golang.org/x/mod@v0.42.0",
@@ -3403,7 +3403,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:2ed1b4d5-b4cb-5d70-a3e6-0e2d655df549",
+  "serialNumber": "urn:uuid:b8fba575-f19f-534b-b29a-670fb41e502b",
   "specVersion": "1.6",
   "version": 1
 }

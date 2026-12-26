@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -189,10 +191,26 @@ func (rm *ReleaseManager) GetInstalledVersion() string {
 
 // GetCandidateVersion resolves the controller target from action data or GitHub latest.
 func (rm *ReleaseManager) GetCandidateVersion(actionData map[string]any) (string, error) {
-	if target := targetVersionFromAction(actionData); target != "" {
-		return normalizeVersion(target), nil
+	if namesVersion(actionData) {
+		return normalizeVersion(targetVersionFromAction(actionData)), nil
 	}
 	return rm.fetchLatestReleaseTag()
+}
+
+// namesVersion reports whether the controller asked for one version, not for the latest.
+func namesVersion(actionData map[string]any) bool {
+	target := targetVersionFromAction(actionData)
+	return target != "" && !strings.EqualFold(target, "latest")
+}
+
+// upgradeApplies reports whether an upgrade from installed to target does something. A
+// version that the controller names can be older. The latest release has to be newer,
+// because a release candidate on the node can be ahead of it.
+func upgradeApplies(actionData map[string]any, installed, target string) bool {
+	if installed == "" || installed == target {
+		return false
+	}
+	return namesVersion(actionData) || semver.Compare("v"+target, "v"+installed) > 0
 }
 
 // HasCachedBinary reports whether rollback cache contains the previous binary.

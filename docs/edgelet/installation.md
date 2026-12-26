@@ -484,7 +484,7 @@ A Controller-driven upgrade replaces the node's ed25519 key and keeps its `iofog
 
 A manual `install.sh` run doesn't write a pending file, so the node keeps its key.
 
-`ChangeVersion` checks readiness again before it starts the script. A command that arrives while the node isn't ready is ignored.
+Without a target version, the node is ready only when the latest release is newer than the installed version. A named target can also be an older version. `ChangeVersion` checks readiness again before it starts the script. A command that arrives while the node isn't ready is ignored.
 
 Edgelet starts the script in a new session (`Setsid`), so the upgrade continues when the daemon stops:
 
