@@ -39,9 +39,11 @@ type pruneTestEngine struct {
 	engine.ContainerEngine
 	allContainers []engine.Container
 	allErr        error
+	lists         int
 }
 
 func (e *pruneTestEngine) GetAllContainers() ([]engine.Container, error) {
+	e.lists++
 	if e.allErr != nil {
 		return nil, e.allErr
 	}
@@ -132,7 +134,7 @@ func TestPruneStaleProcessManagerStatuses_PrunesOrphanManagedStatus(t *testing.T
 	seedStatus("stale-managed", models.MicroserviceStateRunning)
 
 	pm := newPruneTestProcessManager(nil, &pruneTestEngine{})
-	pm.pruneStaleProcessManagerStatuses()
+	pm.pruneStaleProcessManagerStatuses(nil)
 
 	if _, ok := statusreporter.GetInstance().GetProcessManagerStatus().MicroservicesStatus["stale-managed"]; ok {
 		t.Fatal("expected stale-managed status to be pruned")
@@ -178,7 +180,7 @@ func TestPruneStaleProcessManagerStatuses_KeepsManagedLocalAndRuntimeOwned(t *te
 		},
 	}
 	pm := newPruneTestProcessManager(latest, eng)
-	pm.pruneStaleProcessManagerStatuses()
+	pm.pruneStaleProcessManagerStatuses(eng.allContainers)
 
 	statuses := statusreporter.GetInstance().GetProcessManagerStatus().MicroservicesStatus
 	if _, ok := statuses["managed-1"]; !ok {
@@ -199,7 +201,7 @@ func TestPruneStaleProcessManagerStatuses_FailOpenWhenLocalListFails(t *testing.
 	seedStatus("stale-managed", models.MicroserviceStateRunning)
 
 	pm := newPruneTestProcessManager(nil, &pruneTestEngine{})
-	pm.pruneStaleProcessManagerStatuses()
+	pm.pruneStaleProcessManagerStatuses(nil)
 
 	if _, ok := statusreporter.GetInstance().GetProcessManagerStatus().MicroservicesStatus["stale-managed"]; !ok {
 		t.Fatal("expected stale-managed status to remain when local list fails")
@@ -213,7 +215,7 @@ func TestPruneStaleProcessManagerStatuses_KeepsDeletedOrphanForControllerReport(
 	seedStatus("removed-ms", models.MicroserviceStateDeleted)
 
 	pm := newPruneTestProcessManager(nil, &pruneTestEngine{})
-	pm.pruneStaleProcessManagerStatuses()
+	pm.pruneStaleProcessManagerStatuses(nil)
 
 	st, ok := statusreporter.GetInstance().GetProcessManagerStatus().MicroservicesStatus["removed-ms"]
 	if !ok {
@@ -237,7 +239,7 @@ func TestPruneStaleProcessManagerStatuses_KeepsTerminalOrphans(t *testing.T) {
 	})
 
 	pm := newPruneTestProcessManager(nil, &pruneTestEngine{})
-	pm.pruneStaleProcessManagerStatuses()
+	pm.pruneStaleProcessManagerStatuses(nil)
 
 	statuses := sr.GetProcessManagerStatus().MicroservicesStatus
 	for _, uuid := range []string{"ms-unknown", "ms-deleting", "ms-marked"} {
@@ -254,9 +256,80 @@ func TestPruneStaleProcessManagerStatuses_FailOpenWhenRuntimeListFails(t *testin
 	seedStatus("stale-managed", models.MicroserviceStateRunning)
 
 	pm := newPruneTestProcessManager(nil, &pruneTestEngine{allErr: errors.New("runtime unavailable")})
-	pm.pruneStaleProcessManagerStatuses()
+	pm.cleanupAfterReconcile()
 
 	if _, ok := statusreporter.GetInstance().GetProcessManagerStatus().MicroservicesStatus["stale-managed"]; !ok {
 		t.Fatal("expected stale-managed status to remain when runtime list fails")
+	}
+}
+
+func managedTestContainer(uuid, state string) engine.Container {
+	return engine.Container{
+		ID:    "container-" + uuid,
+		State: state,
+		Labels: map[string]string{
+			workloadmeta.LabelAppManagedBy:    workloadmeta.ManagedByValue,
+			workloadmeta.LabelMicroserviceUID: uuid,
+		},
+	}
+}
+
+func TestCleanupAfterReconcile_ListsContainersOnce(t *testing.T) {
+	openLocalReconcileTestDB(t)
+	t.Cleanup(func() { statusreporter.GetInstance().ResetProcessManagerStatus() })
+	seedStatus("stale", models.MicroserviceStateRunning)
+
+	eng := &pruneTestEngine{allContainers: []engine.Container{
+		managedTestContainer("ms-1", engine.ContainerStateRunning),
+		managedTestContainer("ms-2", "stopped"),
+	}}
+	pm := newPruneTestProcessManager([]*models.Microservice{{MicroserviceUUID: "ms-1"}, {MicroserviceUUID: "ms-2"}}, eng)
+	pm.cleanupAfterReconcile()
+
+	if eng.lists != 1 {
+		t.Errorf("containers were listed %d times, want 1", eng.lists)
+	}
+	status := statusreporter.GetInstance().GetProcessManagerStatus()
+	if status.RunningMicroservicesCount != 1 {
+		t.Errorf("running count %d, want 1", status.RunningMicroservicesCount)
+	}
+	if _, ok := status.MicroservicesStatus["stale"]; ok {
+		t.Error("the status of a microservice that is gone was kept")
+	}
+}
+
+// listingRemoveEngine lists the containers that removeLocalTestEngine still has.
+type listingRemoveEngine struct {
+	removeLocalTestEngine
+	lists int
+}
+
+func (e *listingRemoveEngine) GetAllContainers() ([]engine.Container, error) {
+	e.lists++
+	var all []engine.Container
+	for id := range e.containers {
+		c := e.container(id)
+		c.State = engine.ContainerStateRunning
+		all = append(all, *c)
+	}
+	return all, nil
+}
+
+func TestCleanupAfterReconcile_ListsAgainAfterRemoval(t *testing.T) {
+	openLocalReconcileTestDB(t)
+	t.Cleanup(func() { statusreporter.GetInstance().ResetProcessManagerStatus() })
+	seedStatus("ms-1", models.MicroserviceStateRunning)
+
+	eng := &listingRemoveEngine{removeLocalTestEngine: removeLocalTestEngine{containers: map[string]string{"c1": "ms-1", "old": "ms-old"}}}
+	pm := newPruneTestProcessManager([]*models.Microservice{{MicroserviceUUID: "ms-1"}}, eng)
+	pm.ctx = t.Context()
+	pm.containerManager = NewContainerManager(eng, pm.microserviceManager, "test")
+	pm.cleanupAfterReconcile()
+
+	if eng.lists != 2 || len(eng.containers) != 1 {
+		t.Errorf("%d lists and containers %v, want 2 lists and c1", eng.lists, eng.containers)
+	}
+	if got := statusreporter.GetInstance().GetProcessManagerStatus().RunningMicroservicesCount; got != 1 {
+		t.Errorf("running count %d, want 1", got)
 	}
 }

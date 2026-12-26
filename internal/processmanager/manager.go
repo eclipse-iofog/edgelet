@@ -692,9 +692,7 @@ func (pm *ProcessManager) containersMonitor() {
 
 		idle := pm.reconcileScheduled(reconcileStats)
 		if !idle {
-			pm.deleteRemainingMicroservices()
-			pm.pruneStaleProcessManagerStatuses()
-			pm.updateRunningMicroservicesCount()
+			pm.cleanupAfterReconcile()
 		}
 		pm.cleanupLocalModelsForWatchdog()
 		pm.cleanupLocalKnowledgeForWatchdog()
@@ -717,6 +715,19 @@ func (pm *ProcessManager) containersMonitor() {
 	}
 }
 
+// cleanupAfterReconcile removes what is not configured any more and updates the
+// running count. One list of containers serves all steps, because a list asks the
+// runtime about every container.
+func (pm *ProcessManager) cleanupAfterReconcile() {
+	containers, err := pm.deleteRemainingMicroservices()
+	if err != nil {
+		pm.logger.Errorf("Error getting all containers: %v", err)
+		return
+	}
+	pm.pruneStaleProcessManagerStatuses(containers)
+	pm.updateRunningMicroservicesCount(containers)
+}
+
 func (pm *ProcessManager) reconcileLocalDeployments() {
 	if LocalWorkloadsOutOfScope(config.GetInstance().WatchdogEnabled) {
 		return
@@ -734,7 +745,9 @@ func (pm *ProcessManager) reconcileLocalDeployments() {
 	}
 }
 
-func (pm *ProcessManager) pruneStaleProcessManagerStatuses() {
+// pruneStaleProcessManagerStatuses drops the statuses of microservices that are
+// neither configured nor in runtimeContainers, a list of all containers.
+func (pm *ProcessManager) pruneStaleProcessManagerStatuses(runtimeContainers []engine.Container) {
 	if pm.microserviceManager == nil || pm.engine == nil {
 		pm.logger.Debug("process-manager status prune skipped: dependencies not initialized")
 		return
@@ -767,11 +780,6 @@ func (pm *ProcessManager) pruneStaleProcessManagerStatuses() {
 		}
 	}
 
-	runtimeContainers, err := pm.engine.GetAllContainers()
-	if err != nil {
-		pm.logger.Warnf("process-manager status prune skipped: runtime container list unavailable err=%v", err)
-		return
-	}
 	runtimeUUIDs := make(map[string]struct{}, len(runtimeContainers))
 	for _, container := range runtimeContainers {
 		uuid := strings.TrimSpace(workloadmeta.MicroserviceUIDFromLabels(container.Labels))
@@ -2060,8 +2068,9 @@ func parseCRIReasonAndExitCode(message string) (string, int32) {
 	return reason, exitCode
 }
 
-// deleteRemainingMicroservices deletes containers that are no longer in the latest microservices list
-func (pm *ProcessManager) deleteRemainingMicroservices() {
+// deleteRemainingMicroservices deletes containers that are no longer in the latest
+// microservices list. It returns the containers that are there afterwards.
+func (pm *ProcessManager) deleteRemainingMicroservices() ([]engine.Container, error) {
 	pm.logger.Debug("Start delete Remaining Microservices")
 
 	// Get latest and current microservice UUIDs
@@ -2080,8 +2089,7 @@ func (pm *ProcessManager) deleteRemainingMicroservices() {
 
 	allContainers, err := pm.engine.GetAllContainers()
 	if err != nil {
-		pm.logger.Errorf("Error getting all containers: %v", err)
-		return
+		return nil, err
 	}
 
 	oldAgentUUIDs := make([]string, 0)
@@ -2139,6 +2147,10 @@ func (pm *ProcessManager) deleteRemainingMicroservices() {
 	}
 
 	pm.logger.Debug("Finished delete Remaining Microservices")
+	if len(oldAgentUUIDs) == 0 && len(unknownContainerIDs) == 0 {
+		return allContainers, nil
+	}
+	return pm.engine.GetAllContainers()
 }
 
 func isProcessManagerStatusReportTombstone(status *models.MicroserviceStatus) bool {
@@ -2156,18 +2168,12 @@ func isProcessManagerStatusReportTombstone(status *models.MicroserviceStatus) bo
 	}
 }
 
-// updateRunningMicroservicesCount updates the count of running managed microservices.
-func (pm *ProcessManager) updateRunningMicroservicesCount() {
+// updateRunningMicroservicesCount updates the count of running managed microservices
+// from a list of all containers.
+func (pm *ProcessManager) updateRunningMicroservicesCount(containers []engine.Container) {
 	pm.logger.Debug("Update running microservice count")
 
-	containers, err := pm.engine.GetRunningContainers()
-	if err != nil {
-		pm.logger.Errorf("Error getting running containers: %v", err)
-		return
-	}
-
-	count := 0
-	count = countManagedRunningContainers(containers)
+	count := countManagedRunningContainers(containers)
 
 	statusreporter.GetInstance().UpdateProcessManagerStatus(func(status *models.ProcessManagerStatus) {
 		status.SetRunningMicroservicesCount(count)
@@ -2178,7 +2184,7 @@ func (pm *ProcessManager) updateRunningMicroservicesCount() {
 func countManagedRunningContainers(containers []engine.Container) int {
 	count := 0
 	for _, c := range containers {
-		if workloadmeta.IsManagedByIofog(c.Labels) {
+		if c.State == engine.ContainerStateRunning && workloadmeta.IsManagedByIofog(c.Labels) {
 			count++
 		}
 	}

@@ -133,6 +133,16 @@ To add a drop-in file:
    sudo systemctl restart edgelet
    ```
 
+Containerd can collect the CPU and disk use of every container in the background, for tools that read CRI statistics, such as `crictl stats`. Edgelet does not use these figures and sets the period to 24 hours, because the collection costs CPU time on every node. If you need current figures from such a tool, set shorter periods in a drop-in file. The first value is a duration, the second a number of seconds:
+
+```toml
+[plugins."io.containerd.cri.v1.runtime"]
+  stats_collect_period = "10s"
+
+[plugins."io.containerd.cri.v1.images"]
+  stats_collect_period = 120
+```
+
    On OpenRC, run `rc-service edgelet restart`.
 
 Drop-in files survive regeneration because the generated file always contains:

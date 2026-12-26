@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/cgroups"
 	"github.com/eclipse-iofog/edgelet/internal/constants"
@@ -20,6 +21,14 @@ import (
 
 const (
 	defaultContainerdBaseTemplate = `{{ .BaseConfig }}`
+
+	// criStatsCollectPeriod is how often the CRI plugins collect usage figures in
+	// the background: CPU of every container (default: each second, through every
+	// shim) and disk use of every container (a walk through its files). Only the
+	// CRI calls for container stats and image file system usage read them. Edgelet
+	// makes neither: it reads container metrics when it needs them. Containerd has
+	// no switch for the collection and accepts no zero.
+	criStatsCollectPeriod = 24 * time.Hour
 )
 
 var (
@@ -291,7 +300,8 @@ func generateConfig() map[string]any {
 				"image_pull_progress_timeout":  "2m0s",
 				// Makes a pull through CRI use the diff service above.
 				"image_pull_with_sync_fs": true,
-				"stats_collect_period":    120,
+				// In seconds. See criStatsCollectPeriod.
+				"stats_collect_period": int(criStatsCollectPeriod / time.Second),
 				"pinned_images": map[string]any{
 					"sandbox": constants.EdgeletSandboxImage,
 				},
@@ -321,6 +331,7 @@ func generateConfig() map[string]any {
 				"enable_unprivileged_icmp":               true,
 				"enable_cdi":                             true,
 				"drain_exec_sync_io_timeout":             "0s",
+				"stats_collect_period":                   criStatsCollectPeriod.String(),
 				"ignore_deprecation_warnings":            []string{},
 				"containerd": map[string]any{
 					"default_runtime_name":              "crun",
