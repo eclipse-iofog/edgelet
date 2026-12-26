@@ -10,6 +10,7 @@ import (
 
 	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
 	"github.com/eclipse-iofog/edgelet/pkg/untar"
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestPackListsMembers(t *testing.T) {
@@ -52,7 +53,7 @@ bin/portmap -> cni
 	}
 
 	dir := t.TempDir()
-	if err := untar.Untar(bytes.NewReader(packed), dir); err != nil {
+	if err := untar.Untar(bytes.NewReader(zstdBytes(t, packed)), dir); err != nil {
 		t.Fatal(err)
 	}
 	assertLink(t, filepath.Join(dir, "bin", "aux", "iptables"), "xtables-nft-multi")
@@ -172,6 +173,22 @@ func TestPackRejectsExtraCNIPlugin(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not a runtime binary") {
 		t.Fatalf("got %v", err)
 	}
+}
+
+func zstdBytes(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 func packStage(t *testing.T, dir string) []byte {

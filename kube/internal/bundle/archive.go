@@ -13,18 +13,16 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/klauspost/compress/zstd"
 )
 
-// Member is one path stored in the zstd bundle.
+// Member is one path stored in the runtime bundle.
 type Member struct {
 	Name string
 	Link string
 	Dir  bool
 }
 
-// Pack writes the stage directory as a zstd tar.
+// Pack writes the stage directory as a tar. The caller compresses it.
 // The stage holds bin/edgelet-kube, the containerd shim, crun, the CNI
 // multicall and its four symlinks, and the selective aux set.
 // An OCI image is rejected.
@@ -39,14 +37,9 @@ func Pack(stageDir string) ([]byte, error) {
 	return archive(entries)
 }
 
-// Contents lists the members of a bundle written by Pack.
+// Contents lists the members of a tar written by Pack.
 func Contents(packed []byte) ([]Member, error) {
-	zr, err := zstd.NewReader(bytes.NewReader(packed))
-	if err != nil {
-		return nil, fmt.Errorf("zstd reader: %w", err)
-	}
-	defer zr.Close()
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(bytes.NewReader(packed))
 	var members []Member
 	for {
 		hdr, err := tr.Next()
@@ -175,14 +168,7 @@ func validate(entries []entry) error {
 
 func archive(entries []entry) ([]byte, error) {
 	var buf bytes.Buffer
-	zw, err := zstd.NewWriter(&buf,
-		zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(16)),
-		zstd.WithWindowSize(1<<25),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("zstd writer: %w", err)
-	}
-	tw := tar.NewWriter(zw)
+	tw := tar.NewWriter(&buf)
 	modTime := time.Unix(0, 0)
 	for _, e := range entries {
 		hdr := &tar.Header{
@@ -228,9 +214,6 @@ func archive(entries []entry) ([]byte, error) {
 	}
 	if err := tw.Close(); err != nil {
 		return nil, fmt.Errorf("tar close: %w", err)
-	}
-	if err := zw.Close(); err != nil {
-		return nil, fmt.Errorf("zstd close: %w", err)
 	}
 	return buf.Bytes(), nil
 }
