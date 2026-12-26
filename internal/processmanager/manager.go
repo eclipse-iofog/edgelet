@@ -1418,7 +1418,12 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 		}
 	case TaskActionUpdate:
 		if ms != nil {
-			err = pm.containerManager.UpdateContainer(opCtx, ms, false)
+			update := pm.containerManager.UpdateContainer
+			if pm.restartsSameContainer(task, ms) {
+				update = pm.containerManager.RestartContainerFromLocalImage
+				GetRestartStuckChecker().PullNextRestart(ms.MicroserviceUUID)
+			}
+			err = update(opCtx, ms, false)
 			err = normalizeCatalogTaskError(task.MicroserviceUUID, err)
 		}
 	case TaskActionRemove:
@@ -1524,6 +1529,10 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		// flight is found by UUID, and the microservice is reconciled again after it.
 		// A delete does not wait for the task.
 		if pm.taskQueue.SkipInFlight(ms.MicroserviceUUID) && !ms.Delete {
+			if ms.Rebuild {
+				// The next list can come without the request before the task runs.
+				GetRestartStuckChecker().PullNextRestart(ms.MicroserviceUUID)
+			}
 			continue
 		}
 		if holdReconcile() {
@@ -1679,7 +1688,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 			statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 				s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 			})
-			pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+			pm.addTask(newUpdateTask(ms, status))
 			continue
 		}
 		if status.Status == models.MicroserviceStateCreated {
@@ -1726,7 +1735,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 					statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 						s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 					})
-					pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+					pm.addTask(newUpdateTask(ms, status))
 					continue
 				}
 				pm.recordFailedStart(ms.MicroserviceUUID)
@@ -1890,10 +1899,36 @@ func (pm *ProcessManager) updateMicroservice(container *engine.Container, ms *mo
 			status.ClearImagePullStatus(ms.MicroserviceUUID)
 			status.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 		})
-		pm.addTask(NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID))
+		pm.addTask(newUpdateTask(ms, status))
 	}
 
 	pm.logger.Debug("Finished update microservice")
+}
+
+// newUpdateTask returns the task that replaces the container of ms. It is a restart when the
+// container has stopped and the Controller asked for nothing.
+func newUpdateTask(ms *models.Microservice, status *models.MicroserviceStatus) *ContainerTask {
+	task := NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID)
+	task.restart = !ms.Rebuild && status != nil && status.Status != models.MicroserviceStateRunning
+	return task
+}
+
+// restartsSameContainer reports whether task only starts the stopped container of ms again.
+// A change that arrived since the task was queued counts. After a failure the answer is no,
+// because the local image can be the reason, and the registry can have a repaired one.
+func (pm *ProcessManager) restartsSameContainer(task *ContainerTask, ms *models.Microservice) bool {
+	if !task.restart || task.Retries > 0 || ms.Rebuild || GetRestartStuckChecker().RestartNeedsPull(ms.MicroserviceUUID) {
+		return false
+	}
+	container, err := pm.containerManager.GetContainerForMicroservice(ms.MicroserviceUUID)
+	if err != nil || container == nil {
+		return false
+	}
+	registry, err := resolveRegistryForMicroservice(pm.microserviceManager, ms)
+	if err != nil || registry == nil {
+		return false
+	}
+	return pm.engine.AreMicroserviceAndContainerEqual(container.ID, ms, registry)
 }
 
 // shouldContainerBeUpdated determines if a running container needs to be rebuilt.
