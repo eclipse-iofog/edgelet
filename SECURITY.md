@@ -64,6 +64,6 @@ New exceptions require:
 
 1. Entry in this table (GO ID, CVE if any, component, rationale, fix timeline).
 2. Matching ID in `scripts/vulncheck.sh` (edgelet) or `kube/scripts/vulncheck.sh` (edgelet-kube) `ALLOWED_VULNS`.
-3. Brief note under **Known limitations** in `CHANGELOG.md` at next release (15-4).
+3. Brief note under **Known limitations** in `CHANGELOG.md` (edgelet) or `kube/CHANGELOG.md` (edgelet-kube) at next release (15-4).
 
 Undocumented findings **fail** `make vulncheck` and CI.
