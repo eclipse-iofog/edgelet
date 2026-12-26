@@ -1,6 +1,7 @@
 package processmanager
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -43,6 +44,50 @@ func (pm *ProcessManager) lockControlPlane(controllerUUID string) (unlock func()
 	return func() {
 		pm.controlPlaneMu.Unlock()
 		pm.markReconcile(controllerUUID)
+	}
+}
+
+// requestControlPlaneRemoval ends an image pull for the controller and lets no new one
+// start until the returned function is called.
+func (pm *ProcessManager) requestControlPlaneRemoval() (end func()) {
+	pm.controlPlaneRemovalMu.Lock()
+	defer pm.controlPlaneRemovalMu.Unlock()
+	pm.controlPlaneRemovals++
+	if pm.controlPlanePullCancel != nil {
+		pm.controlPlanePullCancel()
+	}
+	return func() {
+		pm.controlPlaneRemovalMu.Lock()
+		defer pm.controlPlaneRemovalMu.Unlock()
+		pm.controlPlaneRemovals--
+	}
+}
+
+func (pm *ProcessManager) controlPlaneRemovalRequested() bool {
+	pm.controlPlaneRemovalMu.Lock()
+	defer pm.controlPlaneRemovalMu.Unlock()
+	return pm.controlPlaneRemovals > 0
+}
+
+// controlPlanePullContext returns the context for an image pull of the controller. The
+// caller holds controlPlaneMu and calls done after the pull.
+func (pm *ProcessManager) controlPlanePullContext() (ctx context.Context, done func()) {
+	base := pm.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
+	pm.controlPlaneRemovalMu.Lock()
+	defer pm.controlPlaneRemovalMu.Unlock()
+	pm.controlPlanePullCancel = cancel
+	if pm.controlPlaneRemovals > 0 {
+		cancel()
+	}
+	return ctx, func() {
+		cancel()
+		pm.controlPlaneRemovalMu.Lock()
+		defer pm.controlPlaneRemovalMu.Unlock()
+		pm.controlPlanePullCancel = nil
 	}
 }
 

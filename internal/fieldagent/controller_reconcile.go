@@ -119,9 +119,13 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 
 	cp.Generation++
 	cp.LastTransitionAt = cp.LastReconcileAt
-	if err := db.UpsertSystemControlPlane(cp); err != nil {
+	saved, err := db.UpdateSystemControlPlane(cp)
+	if err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("controller reconcile persist failed uuid=%s err=%v", cpUUID, err))
 		return
+	}
+	if !saved {
+		return // deleted in the meantime
 	}
 	if pullOnRecreate {
 		clearStoredControllerRebuild(cpUUID)

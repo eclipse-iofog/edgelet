@@ -362,6 +362,8 @@ edgelet controlplane delete
 
 This is the only supported way to remove the Controller deployment and its private database and log volumes. It is rejected while the node is provisioned, so deprovision first. On an unprovisioned node, `edgelet ms rm` on the Controller's UUID is rejected too, and Edgelet recreates the container as long as the ControlPlane row exists. `edgelet deprovision --purge-volumes` doesn't remove these volumes.
 
+The command removes every Controller container on the node, also ones that no deployment names any more. A deploy or restart of the Controller that is still running ends with an error.
+
 ## Ports
 
 | Host | Container | Service |

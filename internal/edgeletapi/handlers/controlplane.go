@@ -127,6 +127,10 @@ func (h *EdgeletAPIHandler) HandleSystemControlPlaneRestart(w http.ResponseWrite
 }
 
 func (h *EdgeletAPIHandler) handleSystemControlPlaneDelete(w http.ResponseWriter) {
+	// The delete can take longer than the server's write timeout.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(controlPlaneDeleteResponseTimeout)); err != nil {
+		logging.LogDebug(apiHandlerModuleName, fmt.Sprintf("control plane delete: write deadline not extended: %v", err))
+	}
 	if err := h.facade.DeleteControlPlane(); err != nil {
 		if runtimeapi.IsControlPlaneDeleteBlocked(err) {
 			writeAPIError(w, http.StatusForbidden, ErrCodeForbidden, err.Error(), nil)
