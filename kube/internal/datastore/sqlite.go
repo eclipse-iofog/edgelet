@@ -70,6 +70,19 @@ func StateDB(dataDir string) string {
 	return filepath.Join(dataDir, dbDirName, dbFileName)
 }
 
+// SQLiteFile is the SQLite file that Open uses. It is empty for a datastore
+// outside of this node.
+func SQLiteFile(dataDir, endpoint string) string {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return StateDB(dataDir)
+	}
+	if scheme, _, _ := strings.Cut(endpoint, "://"); scheme == "sqlite" {
+		return sqliteFile(endpoint)
+	}
+	return ""
+}
+
 // Open starts kine. An empty endpoint opens SQLite at StateDB with kine's WAL
 // settings and leaves leader election off. Any other endpoint is handed to
 // kine after NATS credentials and CA rules are applied. An empty endpoint

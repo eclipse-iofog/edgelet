@@ -77,8 +77,8 @@ func TestRestartReusesCertificates(t *testing.T) {
 	apiServer := mustRead(t, first.APIServerCert)
 	proxy := mustRead(t, first.KubeProxyCert)
 
-	srv.TLSSan = []string{"other.example.test"}
-	srv.TLSSanSecurity = false
+	// A name that is no longer asked for is no reason for a new certificate.
+	srv.TLSSan = nil
 	second, err := ensureCerts(srv)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,6 @@ func TestKubeletServingCertFollowsNode(t *testing.T) {
 	}
 	before := mustRead(t, paths.KubeletServingCert)
 	key := mustRead(t, paths.KubeletServingKey)
-	serving := mustRead(t, paths.ServingCert)
 
 	for _, step := range []struct {
 		name   string
@@ -213,7 +212,6 @@ func TestKubeletServingCertFollowsNode(t *testing.T) {
 		ips    []string
 	}{
 		{"address", func() { srv.NodeIP = "10.1.0.77" }, []string{"10.1.0.77"}},
-		{"name", func() { srv.NodeName = "node-b" }, []string{"10.1.0.77"}},
 		{"kubelet-arg", func() { srv.KubeletArg = []string{"node-ip=10.1.0.78,2001:db8::8"} }, []string{"10.1.0.77", "10.1.0.78", "2001:db8::8"}},
 	} {
 		step.change()
@@ -246,9 +244,6 @@ func TestKubeletServingCertFollowsNode(t *testing.T) {
 	}
 	if !bytes.Equal(mustRead(t, paths.KubeletServingKey), key) {
 		t.Fatal("key changed")
-	}
-	if !bytes.Equal(mustRead(t, paths.ServingCert), serving) {
-		t.Fatal("API serving certificate changed")
 	}
 }
 

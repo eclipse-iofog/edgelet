@@ -96,7 +96,7 @@ fi
 for name in $CLIENTS; do
 	if our_link "$name"; then rm -f "$ROOT${BIN_DIR:?}/$name"; fi
 done
-rm -f "$ROOT${PROGRAM:?}" "$ROOT${BACKUP:?}"
+rm -f "$ROOT${PROGRAM:?}"
 if [ "$REMOVE_DATA" -eq 1 ]; then
 	remove_data
 else

@@ -190,7 +190,7 @@ func Defaults() Server {
 // the same key from the environment. lookupEnv may be nil. A missing file and
 // an empty file use Defaults. Load does not create a config file.
 func Load(args []string, lookupEnv func(string) (string, bool)) (Server, error) {
-	path, err := configPath(args, lookupEnv)
+	path, err := Path(args, lookupEnv)
 	if err != nil {
 		return Server{}, err
 	}
@@ -219,7 +219,8 @@ func Load(args []string, lookupEnv func(string) (string, bool)) (Server, error) 
 	return srv, nil
 }
 
-func configPath(args []string, lookupEnv func(string) (string, bool)) (string, error) {
+// Path is the config file that args and lookupEnv select. The last --config wins.
+func Path(args []string, lookupEnv func(string) (string, bool)) (string, error) {
 	path := DefaultConfigFile
 	if lookupEnv != nil {
 		if value, ok := lookupEnv(EnvConfigFile); ok && value != "" {

@@ -220,7 +220,7 @@ func TestConfigFlagRequiresPath(t *testing.T) {
 }
 
 func TestConfigPathFlagOverridesEnv(t *testing.T) {
-	path, err := configPath([]string{"--config", "/from-flag", "--config=/from-equals"}, func(string) (string, bool) {
+	path, err := Path([]string{"--config", "/from-flag", "--config=/from-equals"}, func(string) (string, bool) {
 		return "/from-env", true
 	})
 	if err != nil {
