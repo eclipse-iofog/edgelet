@@ -8,12 +8,17 @@ Microservice lifecycle and observability on this agent.
 
 Subcommands: ls, inspect, logs, exec, start, stop, restart, kill, rm.
 
+The id is the UUID, the name, application.name, or the start of the container ID.
+A name that more than one microservice has is refused: use application.name or the
+UUID from "edgelet ms ls".
+
 ### Examples
 
 ```
 edgelet ms ls -o json
   edgelet ms ls --source local
   edgelet ms inspect <uuid>
+  edgelet ms inspect <application>.<name>
   edgelet ms logs <uuid> --follow
   edgelet ms exec <uuid> -- /bin/sh
 ```

@@ -2216,40 +2216,6 @@ func (pm *ProcessManager) GetContainerForMicroservice(microserviceUUID string) (
 	return pm.containerManager.GetContainerForMicroservice(microserviceUUID)
 }
 
-// GetContainerByIDPrefix resolves a container by ID prefix.
-// Returns the matched container and a list of matching IDs for ambiguity reporting.
-func (pm *ProcessManager) GetContainerByIDPrefix(prefix string) (*engine.Container, []string, error) {
-	if pm.engine == nil {
-		return nil, nil, errors.New("process manager engine is not initialized")
-	}
-	trimmed := strings.TrimSpace(prefix)
-	if trimmed == "" {
-		return nil, nil, errors.New("container id prefix is required")
-	}
-	all, err := pm.engine.GetAllContainers()
-	if err != nil {
-		return nil, nil, err
-	}
-	matches := make([]engine.Container, 0)
-	ids := make([]string, 0)
-	for _, cont := range all {
-		if strings.HasPrefix(cont.ID, trimmed) {
-			matches = append(matches, cont)
-			ids = append(ids, cont.ID)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return nil, nil, nil
-	case 1:
-		c := matches[0]
-		return &c, ids, nil
-	default:
-		slices.Sort(ids)
-		return nil, ids, nil
-	}
-}
-
 // GetContainerByID resolves one container by concrete container id.
 func (pm *ProcessManager) GetContainerByID(containerID string) (*engine.Container, error) {
 	if pm.engine == nil {

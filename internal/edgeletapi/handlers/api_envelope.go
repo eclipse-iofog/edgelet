@@ -50,6 +50,10 @@ func writeMicroserviceLifecycleError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusForbidden, ErrCodeForbidden, err.Error(), nil)
 		return
 	}
+	if runtimeapi.IsMicroserviceNotFound(err) {
+		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, err.Error(), nil)
+		return
+	}
 	writeAPIError(w, http.StatusBadRequest, ErrCodeInvalidArgument, err.Error(), nil)
 }
 

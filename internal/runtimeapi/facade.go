@@ -29,6 +29,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/pruning"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/store"
+	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
 	"github.com/eclipse-iofog/edgelet/pkg/engine"
@@ -233,6 +234,13 @@ func (e *ErrAmbiguousMicroserviceSelector) Error() string {
 		return "ambiguous microservice selector"
 	}
 	return fmt.Sprintf("ambiguous selector; matches: %s", strings.Join(e.Matches, ", "))
+}
+
+var errMicroserviceNotFound = errors.New("microservice not found")
+
+// IsMicroserviceNotFound reports that no microservice matches a selector.
+func IsMicroserviceNotFound(err error) bool {
+	return errors.Is(err, errMicroserviceNotFound)
 }
 
 // NewFacade returns a singleton-backed runtime facade.
@@ -921,9 +929,19 @@ func humanBytes(size int64) string {
 	}
 }
 
-// ResolveMicroserviceID resolves selectors in this order:
-// exact UUID -> container ID prefix -> exact ApplicationName.MicroserviceName.
+// ResolveMicroserviceID finds the one microservice that the selector stands for.
+// A UUID wins. Otherwise the selector is Application.Microservice, the name of the
+// microservice alone, or the start of a container ID. When these lead to more than
+// one microservice, the result is an error and never a guess.
 func (f *Facade) ResolveMicroserviceID(selector string) (string, error) {
+	return f.resolveMicroserviceID(selector, 1)
+}
+
+// minContainerIDToRemove keeps a short name that is wrong or already removed, such as
+// "db", from removing the microservice whose container ID starts with it.
+const minContainerIDToRemove = 12
+
+func (f *Facade) resolveMicroserviceID(selector string, minContainerID int) (string, error) {
 	trimmed := strings.TrimSpace(selector)
 	if trimmed == "" {
 		return "", errors.New("microservice id is required")
@@ -939,86 +957,117 @@ func (f *Facade) ResolveMicroserviceID(selector string) (string, error) {
 		return trimmed, nil
 	}
 
-	if strings.Contains(trimmed, ".") {
-		parts := strings.SplitN(trimmed, ".", 2)
-		app := strings.TrimSpace(parts[0])
-		name := strings.TrimSpace(parts[1])
-		if app == "" || name == "" {
-			return "", fmt.Errorf("invalid selector %q", selector)
-		}
-		matchSet := make(map[string]struct{})
-		matches := make([]string, 0)
-		for _, ms := range f.fa.GetLatestMicroservices() {
-			if strings.EqualFold(ms.ApplicationName, app) && strings.EqualFold(ms.MicroserviceName, name) {
-				if _, exists := matchSet[ms.MicroserviceUUID]; exists {
-					continue
-				}
-				matchSet[ms.MicroserviceUUID] = struct{}{}
-				matches = append(matches, ms.MicroserviceUUID)
-			}
-		}
-		if locals, err := f.db.ListLocalWorkloads(); err == nil {
-			for _, item := range locals {
-				if item == nil || item.IsGone() {
-					continue
-				}
-				if !strings.EqualFold(strings.TrimSpace(item.ApplicationName), app) ||
-					!strings.EqualFold(strings.TrimSpace(item.MicroserviceName), name) {
-					continue
-				}
-				uuid := strings.TrimSpace(item.LocalUUID)
-				if uuid == "" {
-					continue
-				}
-				if _, exists := matchSet[uuid]; exists {
-					continue
-				}
-				matchSet[uuid] = struct{}{}
-				matches = append(matches, uuid)
-			}
-		}
-		if item, ok := f.controlPlaneDeploymentRow(); ok {
-			if strings.EqualFold(strings.TrimSpace(item.Namespace), app) &&
-				strings.EqualFold(strings.TrimSpace(item.Name), name) {
-				uuid := strings.TrimSpace(item.ControllerUUID)
-				if uuid != "" {
-					if _, exists := matchSet[uuid]; !exists {
-						matches = append(matches, uuid)
-					}
-				}
-			}
-		}
-		switch len(matches) {
-		case 0:
-			return "", errors.New("microservice not found")
-		case 1:
-			return matches[0], nil
-		default:
-			slices.Sort(matches)
-			return "", &ErrAmbiguousMicroserviceSelector{Matches: matches}
-		}
-	}
-
-	pm := processmanager.GetInstance()
-	if cont, matches, err := pm.GetContainerByIDPrefix(trimmed); err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "not initialized") {
-			return "", errors.New("microservice not found")
-		}
+	matches, err := f.microservicesByName(trimmed)
+	if err != nil {
 		return "", err
-	} else if len(matches) > 1 {
-		return "", &ErrAmbiguousMicroserviceSelector{Matches: matches}
-	} else if cont != nil {
-		if uuid := workloadmeta.MicroserviceUIDFromLabels(cont.Labels); uuid != "" {
-			return uuid, nil
-		}
-		derived := processmanager.GetInstance().GetMicroserviceUUIDForContainer(*cont)
-		if strings.TrimSpace(derived) != "" && derived != cont.ID {
-			return strings.TrimSpace(derived), nil
-		}
-		return "", fmt.Errorf("container %s is not mapped to an iofog microservice", cont.ID)
 	}
+	// Only a selector that can be the start of a container ID needs the engine
+	// once a name matches.
+	if len(matches) == 0 || isHex(trimmed) {
+		byContainer, err := microservicesByContainer(trimmed, minContainerID, len(matches) > 0)
+		if err != nil {
+			return "", err
+		}
+		matches = append(matches, byContainer...)
+	}
+	slices.Sort(matches)
+	matches = slices.Compact(matches)
+	switch len(matches) {
+	case 0:
+		return "", errMicroserviceNotFound
+	case 1:
+		return matches[0], nil
+	default:
+		return "", &ErrAmbiguousMicroserviceSelector{Matches: matches}
+	}
+}
 
-	return "", errors.New("microservice not found")
+// microservicesByName returns the UUIDs of the microservices with this name, given
+// with or without the application.
+func (f *Facade) microservicesByName(selector string) ([]string, error) {
+	var matches []string
+	add := func(uuid, application, name string) {
+		uuid, application, name = strings.TrimSpace(uuid), strings.TrimSpace(application), strings.TrimSpace(name)
+		if uuid == "" || name == "" {
+			return
+		}
+		if strings.EqualFold(selector, name) || (application != "" && strings.EqualFold(selector, application+"."+name)) {
+			matches = append(matches, uuid)
+		}
+	}
+	for _, ms := range f.fa.GetLatestMicroservices() {
+		add(ms.MicroserviceUUID, ms.ApplicationName, ms.MicroserviceName)
+	}
+	locals, err := f.db.ListLocalWorkloads()
+	if err != nil {
+		// Without the list, a second microservice with this name would go unnoticed.
+		return nil, fmt.Errorf("list local microservices: %w", err)
+	}
+	for _, item := range locals {
+		if item != nil && !item.IsGone() {
+			add(item.LocalUUID, item.ApplicationName, item.MicroserviceName)
+		}
+	}
+	if item, ok := f.controlPlaneDeploymentRow(); ok {
+		add(item.ControllerUUID, item.Namespace, item.Name)
+	}
+	return matches, nil
+}
+
+// microservicesByContainer returns the UUIDs of the microservices whose container ID
+// starts with the selector, if it has at least minContainerID characters. Without one,
+// it looks for a container whose microservice Edgelet has no record of any more. A
+// container that Edgelet does not manage is an error, unless a name matched already.
+func microservicesByContainer(selector string, minContainerID int, nameMatched bool) ([]string, error) {
+	containers, err := processmanager.GetInstance().ListAllContainers()
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not initialized") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var ids, matches []string
+	leftOver := false
+	for i := range containers {
+		uuid := microserviceUUIDOfContainer(&containers[i])
+		leftOver = leftOver || uuid == selector
+		if len(selector) < minContainerID || !strings.HasPrefix(containers[i].ID, selector) {
+			continue
+		}
+		ids = append(ids, containers[i].ID)
+		if uuid != "" {
+			matches = append(matches, uuid)
+		}
+	}
+	switch {
+	case nameMatched:
+		return matches, nil
+	case len(ids) > 1:
+		slices.Sort(ids)
+		return nil, &ErrAmbiguousMicroserviceSelector{Matches: ids}
+	case len(ids) == 1 && len(matches) == 0:
+		return nil, fmt.Errorf("container %s is not mapped to an iofog microservice", ids[0])
+	case len(ids) == 0 && leftOver:
+		return []string{selector}, nil
+	}
+	return matches, nil
+}
+
+// microserviceUUIDOfContainer returns "" for a container that Edgelet did not create.
+func microserviceUUIDOfContainer(cont *engine.Container) string {
+	if uuid := workloadmeta.MicroserviceUIDFromLabels(cont.Labels); uuid != "" {
+		return uuid
+	}
+	for _, name := range cont.Names {
+		if uuid, ok := strings.CutPrefix(strings.TrimPrefix(name, "/"), utils.EdgeletDockerContainerNamePrefix); ok {
+			return uuid
+		}
+	}
+	return ""
+}
+
+func isHex(s string) bool {
+	return strings.Trim(s, "0123456789abcdef") == ""
 }
 
 // refuseDeletingMicroservice keeps start, stop and restart from canceling a removal.
@@ -1142,13 +1191,6 @@ func (f *Facade) RestartRuntimeMicroservice(selector string) (string, error) {
 	return uuid, nil
 }
 
-func isMicroserviceNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "microservice not found")
-}
-
 // removeLocalMicroservice removes the container of a local microservice. Tests replace it.
 var removeLocalMicroservice = func(uuid, containerID string) error {
 	return processmanager.GetInstance().RemoveLocalMicroservice(uuid, containerID)
@@ -1212,11 +1254,8 @@ func (f *Facade) RemoveRuntimeMicroserviceWithCleanup(selector string, cleanup b
 		}
 		return f.removeLocalWorkloadRecord(local, cleanup)
 	}
-	uuid, err := f.ResolveMicroserviceID(selector)
+	uuid, err := f.resolveMicroserviceID(selector, minContainerIDToRemove)
 	if err != nil {
-		if isMicroserviceNotFound(err) {
-			return trimmed, nil
-		}
 		return "", err
 	}
 	if err := f.guardControlPlaneMicroserviceMutation(uuid, "rm"); err != nil {

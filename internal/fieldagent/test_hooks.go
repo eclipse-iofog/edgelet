@@ -52,3 +52,11 @@ func ConfigureRegisterTestRuntime(ctx context.Context, connected bool) {
 		fa.state.SetControllerVerified(false)
 	}
 }
+
+// SetLatestMicroservicesForTest replaces the microservices of the Controller and returns
+// the function that restores them.
+func (fa *FieldAgent) SetLatestMicroservicesForTest(microservices []*models.Microservice) (restore func()) {
+	previous := fa.GetLatestMicroservices()
+	fa.replaceLatestMicroservices(microservices)
+	return func() { fa.replaceLatestMicroservices(previous) }
+}
