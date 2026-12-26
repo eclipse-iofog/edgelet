@@ -23,6 +23,9 @@ type ImageInfo struct {
 	Engine           string    // engine that emitted this record (docker|podman|edgelet)
 }
 
+// ContainerStateRunning is the Container.State of a running container in every engine.
+const ContainerStateRunning = "running"
+
 // LoadedImage is a normalized result entry returned by load/import operations.
 type LoadedImage struct {
 	Name string
