@@ -339,7 +339,7 @@ The Controller still polls status, logs and exec sessions for the registered Con
 edgelet controlplane get
 edgelet controlplane get --manifest   # secrets masked
 edgelet ms ls --source controlplane
-edgelet ms inspect <uuid|namespace.name>   # engine inspect (raw.engineInspect)
+edgelet ms inspect <uuid|name|namespace.name>   # engine inspect (raw.engineInspect)
 ```
 
 `controlplane get` shows the deployment status and manifest. `ms inspect` shows the engine's inspect of the running container, as for any microservice, not the manifest in SQLite.
