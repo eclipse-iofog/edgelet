@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# embedded control restart — embedded split: restart edgelet only; CRI workloads survive.
+# embedded-restart — a restart, or a stop and a later start, of edgelet leaves microservices
+# running: same container IDs, same processes.
 #
 # Usage:
 #   ./test/workload-continuity/embedded-restart.sh [--vm-name=iofog-test]
@@ -22,45 +23,31 @@ command -v limactl >/dev/null || die "limactl required"
 
 R() { wc_remote "${VM_NAME}" "$*"; }
 
-log_step "embedded control restart embedded control restart leaves CRI workloads running"
+log_step "embedded-restart: restart, stop and start keep microservices running"
 
-wc_embedded_split_gate "${VM_NAME}" || die "embedded split gate failed — run run-all.sh or ensure install.sh split + MS"
+wc_embedded_ready "${VM_NAME}" || die "embedded engine is not active with a running microservice — use run-all.sh"
 
-assert_ok "edgelet-containerd active" \
-    R "systemctl is-active --quiet edgelet-containerd"
-
-assert_ok "edgelet active" \
-    R "systemctl is-active --quiet edgelet"
-
-BEFORE="$(wc_cri_container_ids "${VM_NAME}")"
-[[ -n "${BEFORE// /}" ]] || die "No CRI containers — deploy an MS before embedded control restart"
-log_info "CRI containers before: ${BEFORE}"
+BEFORE="$(lima_workload_processes "${VM_NAME}")"
+[[ -n "${BEFORE}" ]] || die "No running container — deploy a microservice first"
+log_info "Containers before (id pid start-time):"
+echo "${BEFORE}"
 
 R "systemctl restart edgelet"
+lima_wait_embedded "${VM_NAME}" 180 || die "edgelet not ready after restart"
+assert_ok "restart keeps the same containers and processes" \
+    lima_wait_same_processes "${VM_NAME}" "${BEFORE}" 60
 
-for i in $(seq 1 30); do
-    if R "systemctl is-active --quiet edgelet"; then
-        break
-    fi
-    sleep 2
-done
+R "systemctl stop edgelet"
+assert_ok "containerd ends with the service" \
+    R "! pgrep -f -- '[-]-edgelet-containerd-child' >/dev/null"
+assert_ok "container processes run while edgelet is stopped" \
+    R "while read -r _id pid _start; do kill -0 \"\${pid}\" || exit 1; done <<'PIDS'
+${BEFORE}
+PIDS"
 
-assert_ok "edgelet active after restart" \
-    R "systemctl is-active --quiet edgelet"
-
-wc_wait_embedded_control_ready "${VM_NAME}" 120 \
-    || die "embedded control not ready after restart (containerd/socket/API)"
-
-assert_ok "edgelet-containerd still active (data plane)" \
-    R "systemctl is-active --quiet edgelet-containerd"
-
-AFTER="$(wc_wait_cri_ids_unchanged "${VM_NAME}" "${BEFORE}" 120 || true)"
-if [[ "${BEFORE}" == "${AFTER}" && -n "${AFTER// /}" ]]; then
-    log_ok "same CRI container IDs after control restart"
-    (( TESTS_PASSED++ )) || true
-else
-    log_fail "CRI containers changed: before='${BEFORE}' after='${AFTER:-<none>}'"
-    (( TESTS_FAILED++ )) || true
-fi
+R "systemctl start edgelet"
+lima_wait_embedded "${VM_NAME}" 180 || die "edgelet not ready after start"
+assert_ok "stop and start keep the same containers and processes" \
+    lima_wait_same_processes "${VM_NAME}" "${BEFORE}" 60
 
 print_summary

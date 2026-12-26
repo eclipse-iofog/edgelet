@@ -165,7 +165,7 @@ Init detection: `scripts/lib/init-detect.sh`. It goes by the init system that ru
 
 ## Integration tests
 
-See [test/init/README.md](../../test/init/README.md): systemd install smoke, Alpine openrc init/runtime, RHEL sysv checklist, OpenWrt procd checklist.
+See [test/init/README.md](../../test/init/README.md): systemd install smoke, Alpine openrc init/runtime, OpenWrt procd checklist.
 
 ## Related docs
 

@@ -12,7 +12,7 @@ metadata:
   namespace: default
 spec:
   controller:
-    image: emirhandurmus/controller:3.8.0-beta.1
+    image: ghcr.io/eclipse-iofog/controller:3.9.6
     registry: 1
     port: 51121
     # publicUrl: https://controller.example.com
@@ -34,14 +34,14 @@ spec:
     captureIpAddress: true
   systemMicroservices:
     router:
-      amd64: ghcr.io/datasance/router:3.8.0-beta.0
-      arm64: ghcr.io/datasance/router:3.8.0-beta.0
-      riscv64: ghcr.io/datasance/router:3.8.0-beta.0
-      arm: ghcr.io/datasance/router:3.8.0-beta.0
+      amd64: ghcr.io/eclipse-iofog/router:3.9.6
+      arm64: ghcr.io/eclipse-iofog/router:3.9.6
+      riscv64: ghcr.io/eclipse-iofog/router:3.9.6
+      arm: ghcr.io/eclipse-iofog/router:3.9.6
     nats:
-      amd64: ghcr.io/datasance/nats:2.12.4
-      arm64: ghcr.io/datasance/nats:2.12.4
-      riscv64: ghcr.io/datasance/nats:2.12.4
-      arm: ghcr.io/datasance/nats:2.12.4
+      amd64: ghcr.io/eclipse-iofog/nats:2.15.4
+      arm64: ghcr.io/eclipse-iofog/nats:2.15.4
+      riscv64: ghcr.io/eclipse-iofog/nats:2.15.4
+      arm: ghcr.io/eclipse-iofog/nats:2.15.4
   nats:
     enabled: true

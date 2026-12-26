@@ -14,7 +14,7 @@ Lab gate for OpenWrt (or OpenWrt-derived) devices with **procd** as init. Requir
 
 ## Install
 
-- [ ] Copy `edgelet-linux-<arch>` and `install.sh` (+ `packaging/init/` tree or use repo install on device)
+- [ ] Copy `edgelet-linux-<arch>`, `install.sh` and `uninstall.sh`
 - [ ] `install.sh --bin-path=… --container-engine=edgelet` (or `docker`/`podman` if applicable)
 - [ ] `detect_init` reports **procd** (not openrc)
 - [ ] `/etc/init.d/edgelet` installed from `packaging/init/procd/edgelet`
@@ -40,8 +40,9 @@ Lab gate for OpenWrt (or OpenWrt-derived) devices with **procd** as init. Requir
 
 ## Stop path
 
-- [ ] `/etc/init.d/edgelet stop` invokes **edgelet-shutdown** (no orphaned containerd children after grace)
-- [ ] `/etc/init.d/edgelet start` after stop — socket and API return
+- [ ] `/etc/init.d/edgelet stop` invokes **edgelet-shutdown**; the daemon and containerd end, microservices keep running
+- [ ] `/etc/init.d/edgelet start` after stop: socket and API return, microservices keep their container IDs
+- [ ] `edgelet shutdown --drain`: microservices stop
 
 ## Sign-off
 

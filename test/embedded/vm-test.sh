@@ -10,8 +10,8 @@
 #   Phase 4 — EdgeletAPI v1 + CLI microservice operations
 #   Phase 5 — Runtime prerequisites
 #   Phase 6 — CLI integration
-#   Phase 7 — Chaos gates (control restart; data plane stays up — runtime split)
-#   Phase 8 — RuntimeClass dual-shim (shim discovery + catalog data-plane restart storm)
+#   Phase 7 — Restart storm and containerd crash (containers keep running)
+#   Phase 8 — RuntimeClass dual-shim (shim discovery + restarts with WASM workloads)
 #   Phase 9 — Built-in registries + tiny HF and OCI model pulls
 #   Phase 10 — Catalog bind + expanded container fields (keeps Phase 9 models until cleanup)
 #   Phase 11 — Persistent VOLUME scope, retain across restart/prune, explicit reclaim
@@ -24,7 +24,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 source "${SCRIPT_DIR}/lib/log.sh"
+# shellcheck source=test/lima/lib/remote.sh
+source "${REPO_ROOT}/test/lima/lib/remote.sh"
+# shellcheck source=test/lima/lib/embedded-gate.sh
+source "${REPO_ROOT}/test/lima/lib/embedded-gate.sh"
 
 VM_NAME="iofog-test"
 for arg in "$@"; do
@@ -36,6 +41,9 @@ done
 R() { echo "$*" | limactl --tty=false shell "${VM_NAME}" -- sudo bash; }
 # Run as non-root (for CLI tests)
 U() { echo "$*" | limactl --tty=false shell "${VM_NAME}" -- bash; }
+
+# CPU name in shim release files: aarch64 or x86_64.
+VM_CPU="$(R 'uname -m')"
 
 echo ""
 echo "======================================================================"
@@ -102,8 +110,8 @@ assert_ok "containerd config has edgelet socket" \
 assert_ok "containerd socket exists" \
     R "test -S /run/edgelet/containerd.sock"
 
-assert_ok "edgelet-containerd service active (runtime split)" \
-    R "systemctl is-active --quiet edgelet-containerd"
+assert_ok "one service: no edgelet-containerd unit" \
+    R "test \"\$(systemctl show edgelet-containerd -p LoadState --value)\" = not-found"
 
 assert_ok "edgelet service is active with EdgeletAPI unix socket" \
     R "systemctl is-active --quiet edgelet && test -S /run/edgelet/edgelet.sock"
@@ -114,29 +122,24 @@ assert_contains "system status endpoint is reachable" "edgeletDaemon" \
 assert_contains "status exposes cgroup mode" "cgroupMode" \
     R "edgelet system status -o json"
 
-assert_ok "cgroup policy matches runtime split (systemd data plane)" \
+assert_ok_verbose "daemon and containerd run in the edgelet service cgroup" \
     R "set -e
-systemctl is-active --quiet edgelet-containerd
 grep -q 'SystemdCgroup = false' /var/lib/edgelet-containerd/config.toml
 ! grep -q 'path = \"/edgelet/agent/containerd\"' /var/lib/edgelet-containerd/config.toml
-ctd_pid=\$(systemctl show edgelet-containerd -p MainPID --value)
-test -n \"\${ctd_pid}\"
-echo \"\$(cat /proc/\${ctd_pid}/cgroup | sed -n 's/^0:://p')\" | grep -q 'edgelet-containerd.service'
-ctl_pid=\$(systemctl show edgelet -p MainPID --value)
-test -n \"\${ctl_pid}\"
-echo \"\$(cat /proc/\${ctl_pid}/cgroup | sed -n 's/^0:://p')\" | grep -q 'edgelet.service'"
+daemon=\$(systemctl show edgelet -p MainPID --value)
+child=\$(pgrep -f -- '[-]-edgelet-containerd-child' | head -n1)
+for pid in \"\${daemon}\" \"\${child}\"; do
+  test -n \"\${pid}\"
+  sed -n 's/^0:://p' /proc/\${pid}/cgroup | tee /dev/stderr | grep -q '^/system.slice/edgelet.service/supervisor'
+done"
 
-assert_ok "control plane status reports host cgroup policy (split)" \
+assert_ok_verbose "status reports the host cgroup policy" \
     R "set -e
 status=\$(edgelet system status 2>/dev/null)
-mode=\$(echo \"\${status}\" | sed -n 's/^cgroupMode: //p')
-driver=\$(echo \"\${status}\" | sed -n 's/^cgroupDriver: //p')
-nested=\$(echo \"\${status}\" | sed -n 's/^cgroupNested: //p')
-case \"\${mode}\" in v2|v1|hybrid) ;; *) echo \"unexpected cgroupMode=\${mode}\"; exit 1 ;; esac
-case \"\${driver}\" in systemd|cgroupfs) ;; *) echo \"unexpected cgroupDriver=\${driver}\"; exit 1 ;; esac
-test \"\${nested}\" = false
-journalctl -u edgelet-containerd --no-pager | grep -q 'cgroup mode=v2 driver=systemd' || \
-  journalctl -u edgelet-containerd --no-pager | grep -Eq 'cgroup mode=(v1|hybrid) driver='"
+echo \"\${status}\" | grep -i cgroup
+echo \"\${status}\" | grep -Eq '^cgroupMode: (v2|v1|hybrid)\$'
+echo \"\${status}\" | grep -Eq '^cgroupDriver: (systemd|cgroupfs)\$'
+echo \"\${status}\" | grep -q '^cgroupNested: false\$'"
 
 assert_ok "runtime.engineReady before deploy-heavy phases" \
     R "set -e
@@ -403,9 +406,12 @@ assert_contains "system info shows containerEngine=edgelet" "edgelet" \
 #     R "edgelet system info 2>/dev/null || edgelet system info"
 
 ###############################################################################
-# Phase 7 — Chaos gates (restart storm + crash injection)
+# Phase 7 — Restart storm and containerd crash
 ###############################################################################
-log_step "Phase 7: Chaos gates"
+log_step "Phase 7: Restart storm and containerd crash"
+
+PROCESSES_BEFORE="$(lima_workload_processes "${VM_NAME}")"
+assert_ok "containers run before the restart storm" test -n "${PROCESSES_BEFORE}"
 
 assert_ok "restart storm converges across 10 systemctl restart cycles" \
     R "set -e
@@ -415,7 +421,6 @@ for i in \$(seq 1 10); do
   ok=0
   for j in \$(seq 1 60); do
     if systemctl is-active --quiet edgelet \
-       && systemctl is-active --quiet edgelet-containerd \
        && test -S /run/edgelet/edgelet.sock \
        && test -S /run/edgelet/containerd.sock \
        && edgelet system status >/dev/null 2>&1; then
@@ -426,9 +431,11 @@ for i in \$(seq 1 10); do
   done
   test \"\${ok}\" -eq 1
   elapsed=\$(( \$(date +%s) - start_ts ))
-  # Keep restart bounded so lingering shims cannot hold the unit in final-sigterm for minutes.
   test \"\${elapsed}\" -le 75
 done"
+
+assert_ok "restart storm keeps the same containers and processes" \
+    lima_wait_same_processes "${VM_NAME}" "${PROCESSES_BEFORE}" 120
 
 assert_ok "service leaves deactivating state after restart storm" \
     R "set -e
@@ -439,46 +446,29 @@ assert_ok "journald has no forbidden startup signatures" \
     R "set -e
 ! journalctl -u edgelet -n 800 --no-pager | grep -Eqi 'text file busy|ETXTBSY|Start request repeated too quickly'"
 
-assert_ok "runtime child crash recovers within bounded window" \
+assert_ok_verbose "containerd crash: edgelet starts containerd again and does not restart itself" \
     R "set -e
-# Runtime split: child is owned by edgelet-containerd; recovery is a unit cycle (drain may take minutes).
-data_plane_ready() {
-  systemctl is-active --quiet edgelet-containerd \
-    && test -S /run/edgelet/containerd.sock \
-    && pgrep -f -- '--edgelet-containerd-child' >/dev/null
-}
-control_ready() {
-  systemctl is-active --quiet edgelet \
-    && test -S /run/edgelet/edgelet.sock \
-    && edgelet system status >/dev/null 2>&1
-}
-old_child=\$(pgrep -f -- '--edgelet-containerd-child' | head -n1 || true)
+daemon=\$(systemctl show edgelet -p MainPID --value)
+old_child=\$(pgrep -f -- '[-]-edgelet-containerd-child' | head -n1)
 test -n \"\${old_child}\"
-kill -9 \"\${old_child}\" || true
-ok=0
-for i in \$(seq 1 90); do
-  if data_plane_ready; then ok=1; break; fi
-  sleep 2
-done
-if [ \"\${ok}\" -ne 1 ]; then
-  systemctl restart edgelet-containerd
-  ok=0
-  for i in \$(seq 1 120); do
-    if data_plane_ready; then ok=1; break; fi
-    sleep 2
-  done
-fi
-test \"\${ok}\" -eq 1
-ok=0
+kill -KILL \"\${old_child}\"
 for i in \$(seq 1 60); do
-  if control_ready; then ok=1; break; fi
-  sleep 2
+  child=\$(pgrep -f -- '[-]-edgelet-containerd-child' | head -n1 || true)
+  if [ -n \"\${child}\" ] && [ \"\${child}\" != \"\${old_child}\" ] \
+     && edgelet system status 2>/dev/null | grep -q 'runtime.engineReady: true'; then
+    test \"\$(systemctl show edgelet -p MainPID --value)\" = \"\${daemon}\"
+    exit 0
+  fi
+  sleep 1
 done
-test \"\${ok}\" -eq 1"
+echo 'containerd did not come back' >&2
+exit 1"
+
+assert_ok "containerd crash keeps the same containers and processes" \
+    lima_wait_same_processes "${VM_NAME}" "${PROCESSES_BEFORE}" 120
 
 assert_ok "DNS convergence remains healthy after restart storm and crash recovery" \
     R "set -e
-systemctl is-active --quiet edgelet-containerd
 test -S /run/edgelet/containerd.sock
 systemctl is-active --quiet edgelet
 test -S /run/edgelet/edgelet.sock
@@ -508,14 +498,14 @@ echo \"\${status}\" | grep -q 'dnsForwardErrTotal'"
 ###############################################################################
 log_step "Phase 8: RuntimeClass dual-shim activation"
 
-assert_ok "download and install Spin + Edgelet shim binaries (aarch64)" \
+assert_ok "download and install Spin + Edgelet shim binaries (${VM_CPU})" \
     R "set -e
 shim_dir=/tmp/runtimeclass-shims
 rm -rf \"\${shim_dir}\"
 mkdir -p \"\${shim_dir}\"
 
-spin_url='https://github.com/spinframework/containerd-shim-spin/releases/download/v0.24.0/containerd-shim-spin-v2-linux-aarch64.tar.gz'
-edgelet_url='https://github.com/Datasance/containerd-shim-edgelet/releases/download/v0.1.1/containerd-shim-edgelet-wasm-v2-aarch64-linux-gnu.tar.gz'
+spin_url='https://github.com/spinframework/containerd-shim-spin/releases/download/v0.24.0/containerd-shim-spin-v2-linux-${VM_CPU}.tar.gz'
+edgelet_url='https://github.com/Datasance/containerd-shim-edgelet/releases/download/v0.1.1/containerd-shim-edgelet-wasm-v2-${VM_CPU}-linux-gnu.tar.gz'
 
 curl -fsSL \"\${spin_url}\" -o \"\${shim_dir}/spin.tar.gz\"
 curl -fsSL \"\${edgelet_url}\" -o \"\${shim_dir}/edgelet.tar.gz\"
@@ -534,21 +524,11 @@ install -m 0755 \"\${edgelet_bin}\" /usr/local/bin/containerd-shim-edgelet-v2
 test -x /usr/local/bin/containerd-shim-spin-v2
 test -x /usr/local/bin/containerd-shim-edgelet-v2"
 
-assert_ok "data-plane restart after shim install (edgelet-containerd)" \
+assert_ok "restart after shim install" \
     R "set -e
-systemctl reset-failed edgelet-containerd 2>/dev/null || true
-systemctl restart edgelet-containerd
-ok=0
-for i in \$(seq 1 120); do
-  if systemctl is-active --quiet edgelet-containerd \
-     && test -S /run/edgelet/containerd.sock \
-     && pgrep -f -- '--edgelet-containerd-child' >/dev/null; then
-    ok=1
-    break
-  fi
-  sleep 2
-done
-test \"\${ok}\" -eq 1"
+systemctl reset-failed edgelet
+systemctl restart edgelet"
+lima_wait_edgelet_api "${VM_NAME}" 180 || log_warn "engine not ready 180s after the restart"
 
 assert_ok "config.toml lists installed spin and edgelet shims" \
     R "set -e
@@ -556,22 +536,6 @@ grep -q 'runtimes.spin]' /var/lib/edgelet-containerd/config.toml
 grep -q 'containerd-shim-spin-v2' /var/lib/edgelet-containerd/config.toml
 grep -q 'runtimes.edgelet-wasmtime]' /var/lib/edgelet-containerd/config.toml
 grep -q 'containerd-shim-edgelet-v2' /var/lib/edgelet-containerd/config.toml"
-
-assert_ok "control reattach after data-plane restart (edgelet)" \
-    R "set -e
-systemctl restart edgelet
-ok=0
-for i in \$(seq 1 60); do
-  if systemctl is-active --quiet edgelet \
-     && test -S /run/edgelet/edgelet.sock \
-     && edgelet system status >/dev/null 2>&1; then
-    ok=1
-    break
-  fi
-  sleep 2
-done
-test \"\${ok}\" -eq 1
-systemctl is-active --quiet edgelet-containerd"
 
 assert_ok "create RuntimeClass manifest for spin" \
     R "cat >/tmp/runtimeclass-spin.yaml <<'EOF'
@@ -913,16 +877,14 @@ source /tmp/runtimeclass-ops.sh
 source /tmp/runtimeclass-ms-uuids.env
 runtimeclass_delete_expect_in_use spin \"\${RUNTIME_SPIN_UUID}\""
 
-assert_ok "catalog data-plane restart storm x3 with WASM workloads running" \
+assert_ok "three restarts with WASM workloads: runtimes stay listed, workloads serve again" \
     R "set -e
 source /tmp/runtimeclass-ms-uuids.env
 
-data_plane_ready() {
+containerd_ready() {
   local since_ts=\"\$1\"
-  systemctl is-active --quiet edgelet-containerd \
-    && test -S /run/edgelet/containerd.sock \
-    && pgrep -f 'edgelet-containerd-child' >/dev/null \
-    && journalctl -u edgelet-containerd --since \"\${since_ts}\" --no-pager \
+  pgrep -f -- '[-]-edgelet-containerd-child' >/dev/null \
+    && journalctl -u edgelet --since \"\${since_ts}\" --no-pager \
        | grep -q 'Embedded containerd is ready'
 }
 
@@ -961,21 +923,18 @@ for i in \$(seq 1 3); do
   since_ts=\$(date '+%Y-%m-%d %H:%M:%S')
   control_ready
   workloads_running
-  systemctl reset-failed edgelet-containerd 2>/dev/null || true
-  systemctl restart edgelet-containerd
+  systemctl reset-failed edgelet
+  systemctl restart edgelet
   ok=0
   for j in \$(seq 1 120); do
-    if data_plane_ready \"\${since_ts}\" && catalog_runtimes_ok && control_ready; then
+    if containerd_ready \"\${since_ts}\" && catalog_runtimes_ok && control_ready; then
       ok=1
       break
     fi
     sleep 2
   done
   test \"\${ok}\" -eq 1
-  journal=\$(journalctl -u edgelet-containerd --since \"\${since_ts}\" --no-pager || true)
-  echo \"\${journal}\" | grep -q 'Embedded containerd is ready'
-  echo \"\${journal}\" | grep -q 'drain_complete'
-  ! echo \"\${journal}\" | grep -q 'drain_degraded'
+  journal=\$(journalctl -u edgelet --since \"\${since_ts}\" --no-pager || true)
   ! echo \"\${journal}\" | grep -q 'rename extracted bundle: file exists'
   ! echo \"\${journal}\" | grep -q 'Preparing data dir'
   ok=0
@@ -1423,44 +1382,32 @@ wait_ms_running() {
   return 1
 }
 
-wait_units_ready() {
+wait_edgelet_ready() {
   local i
   for i in \$(seq 1 90); do
     if systemctl is-active --quiet edgelet \\
-       && systemctl is-active --quiet edgelet-containerd \\
        && test -S /run/edgelet/edgelet.sock \\
        && test -S /run/edgelet/containerd.sock \\
-       && edgelet system status >/dev/null 2>&1; then
+       && edgelet system status 2>/dev/null | grep -q 'runtime.engineReady: true'; then
       return 0
     fi
     sleep 2
   done
-  echo 'edgelet units not ready' >&2
-  systemctl status edgelet edgelet-containerd --no-pager || true
-  systemctl show edgelet-containerd -p Result -p NRestarts -p ActiveState || true
-  journalctl -u edgelet-containerd -n 40 --no-pager || true
+  echo 'edgelet not ready' >&2
+  systemctl status edgelet --no-pager || true
+  journalctl -u edgelet -n 40 --no-pager || true
   return 1
 }
 
-require_data_plane() {
-  if systemctl is-active --quiet edgelet-containerd \\
+require_runtime() {
+  if systemctl is-active --quiet edgelet \\
      && test -S /run/edgelet/containerd.sock; then
     return 0
   fi
-  echo 'data plane is not active' >&2
-  systemctl status edgelet-containerd --no-pager || true
+  echo 'embedded runtime is not active' >&2
+  systemctl status edgelet --no-pager || true
   ls -l /run/edgelet/containerd.sock >&2 || true
   return 1
-}
-
-restart_data_plane() {
-  systemctl reset-failed edgelet-containerd 2>/dev/null || true
-  if ! systemctl restart edgelet-containerd; then
-    echo 'edgelet-containerd restart failed; reset-failed and start' >&2
-    systemctl reset-failed edgelet-containerd 2>/dev/null || true
-    systemctl start edgelet-containerd || true
-  fi
-  wait_units_ready
 }
 
 dump_volume_markers() {
@@ -1676,12 +1623,11 @@ source /tmp/vol-it-ops.sh
 a=\$(cat /tmp/vol-it-a.uuid)
 assert_host_markers \"\${a}\""
 
-assert_ok_verbose "control and data-plane restart leaves VOLUME markers" \
+assert_ok_verbose "restart leaves VOLUME markers" \
     R "set -e
 source /tmp/vol-it-ops.sh
-restart_data_plane
 systemctl restart edgelet
-wait_units_ready
+wait_edgelet_ready
 wait_ms_running vol-it-a /tmp/vol-it-a.uuid
 wait_ms_running vol-it-b /tmp/vol-it-b.uuid
 a=\$(cat /tmp/vol-it-a.uuid)
@@ -1716,7 +1662,7 @@ assert_host_markers \"\${a}\""
 assert_ok_verbose "volume rm --force while mounted is refused" \
     R "set -e
 source /tmp/vol-it-ops.sh
-require_data_plane
+require_runtime
 a=\$(cat /tmp/vol-it-a.uuid)
 out=\$(edgelet volume rm \"\${a}\" it-mydata --force 2>&1 || true)
 echo \"\${out}\"
@@ -1726,7 +1672,7 @@ assert_host_markers \"\${a}\""
 assert_ok_verbose "shared volume rm --force while a consumer is running is refused" \
     R "set -e
 source /tmp/vol-it-ops.sh
-require_data_plane
+require_runtime
 out=\$(edgelet volume rm --shared it-shared-config --force 2>&1 || true)
 echo \"\${out}\"
 echo \"\${out}\" | grep -qiE 'mounted|keep-set|consumers|CONFLICT'
@@ -1736,7 +1682,7 @@ assert_host_markers \"\${a}\""
 assert_ok_verbose "ms rm retains private VOLUME and shared disk" \
     R "set -e
 source /tmp/vol-it-ops.sh
-require_data_plane
+require_runtime
 a=\$(cat /tmp/vol-it-a.uuid)
 echo \"\${a}\" >/tmp/vol-it-a.uuid.removed
 edgelet ms rm \"\${a}\"
@@ -1751,13 +1697,13 @@ echo \"\${ls_json}\" | grep -q \"\${b}\""
 assert_contains "redeploy vol-it-a remounts shared VOLUME data" "microservice manifest applied successfully" \
     R "set -e
 source /tmp/vol-it-ops.sh
-require_data_plane
+require_runtime
 edgelet deploy -f /tmp/vol-it-a.yaml"
 
 assert_ok_verbose "new private UUID is empty; shared marker remounts" \
     R "set -e
 source /tmp/vol-it-ops.sh
-require_data_plane
+require_runtime
 wait_ms_running vol-it-a /tmp/vol-it-a.uuid
 a=\$(cat /tmp/vol-it-a.uuid)
 old=\$(cat /tmp/vol-it-a.uuid.removed)

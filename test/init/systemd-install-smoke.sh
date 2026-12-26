@@ -61,8 +61,6 @@ else
     stage_install_bundle_ssh "${SSH_CONFIG}" "${SSH_HOST}" "${STAGE}" "${REPO_ROOT}" "${BIN}"
     run_remote "
         set -e
-        systemctl stop edgelet 2>/dev/null || true
-        systemctl reset-failed edgelet 2>/dev/null || true
         chmod +x ${STAGE}/install.sh ${STAGE}/edgelet
         ${STAGE}/install.sh --bin-path=${STAGE}/edgelet --version=dev-t10a --arch=${TARGET_ARCH} --container-engine=edgelet
     "
@@ -96,6 +94,12 @@ assert_ok() {
 assert_ok "edgelet.service is active" \
     run_remote "systemctl is-active --quiet edgelet"
 
+assert_ok "no edgelet-containerd unit" \
+    run_remote 'test "$(systemctl show edgelet-containerd -p LoadState --value)" = not-found'
+
+assert_ok "KillMode leaves containers running" \
+    run_remote 'test "$(systemctl show edgelet -p KillMode --value)" = process'
+
 assert_ok "DelegateSubgroup configured" \
     run_remote "systemctl show edgelet -p DelegateSubgroup --value | grep -q supervisor"
 
@@ -107,17 +111,17 @@ assert_ok "edgelet-shutdown installed" \
 
 log_info "Waiting for edgelet API (up to 180s)..."
 if [[ "${NATIVE}" == true ]]; then
-    wait_edgelet_api_ready 'sudo bash -c "test -S /run/edgelet/edgelet.sock && edgelet system status -o json | jq -e .cgroupMode >/dev/null"' 180
+    wait_edgelet_api_ready 'sudo bash -c "test -S /run/edgelet/edgelet.sock && edgelet system status | grep -q ^cgroupMode:"' 180
 else
-    wait_edgelet_api_ready "limactl --tty=false shell ${VM_NAME} -- sudo bash -c 'test -S /run/edgelet/edgelet.sock && edgelet system status -o json | jq -e .cgroupMode >/dev/null'" 180
+    wait_edgelet_api_ready "limactl --tty=false shell ${VM_NAME} -- sudo bash -c 'test -S /run/edgelet/edgelet.sock && edgelet system status | grep -q ^cgroupMode:'" 180
 fi
 
 assert_ok "cgroup status reachable" \
-    run_remote "edgelet system status -o json | jq -e '.cgroupMode' >/dev/null"
+    run_remote "edgelet system status | grep -q '^cgroupMode:'"
 
 assert_ok "cgroup driver policy (systemd or cgroupfs)" \
     run_remote 'set -e
-driver=$(edgelet system status -o json | jq -r .cgroupDriver)
+driver=$(edgelet system status | sed -n "s/^cgroupDriver: //p")
 case "${driver}" in systemd|cgroupfs) ;; *) echo "unexpected driver=${driver}"; exit 1 ;; esac'
 
 log_success "systemd install smoke systemd install smoke passed"

@@ -112,6 +112,7 @@ If the microservices do not stop, the script ends with an error and the installe
 ./test/workload-continuity/run-all.sh
 ./test/workload-continuity/run-all.sh --case=docker-restart
 ./test/workload-continuity/run-all.sh --case=embedded-restart
+./test/workload-continuity/run-all.sh --case=embedded-crash
 ```
 
 ### Related regression suites

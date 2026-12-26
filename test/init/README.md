@@ -6,10 +6,9 @@ Operator guide: [docs/edgelet/init-systems.md](../../docs/edgelet/init-systems.m
 
 | Case | Script / artifact | Environment | Pass criteria |
 |------|-------------------|-------------|---------------|
-| **systemd** | `systemd-install-smoke.sh` | Lima `iofog-test` or linux `--native` | install + `edgelet.service` active; DelegateSubgroup; cgroup status OK |
-| **alpine-openrc** | `vm-start-alpine.sh` + `alpine-openrc-smoke.sh` | Lima `edgelet-openrc` | openrc install + start/stop (**init**) |
-| **alpine-openrc-runtime** | `alpine-openrc-runtime-smoke.sh` | Same VM, static embed | static fat; API + socket; one MS deploy; restart stable |
-| **rhel-sysv** | `rhel-sysv-checklist.md` | RHEL sysv manual | Checklist sign-off |
+| **systemd** | `systemd-install-smoke.sh` | Lima `iofog-test` or linux `--native` | install + `edgelet.service` active, no second service; `KillMode=process`; DelegateSubgroup; cgroup status OK |
+| **alpine-openrc** | `vm-start-alpine.sh` + `alpine-openrc-smoke.sh` | Lima `edgelet-openrc` | openrc install + restart (**init**) |
+| **alpine-openrc-runtime** | `alpine-openrc-runtime-smoke.sh` | Same VM, static embed | static fat; API + socket; one MS keeps its containers through a restart and a containerd crash |
 | **openwrt-procd** | `openwrt-procd-checklist.md` | OpenWrt + procd manual | Install, procd start/stop, preflight |
 | **tier-2 (optional)** | sysv template | Debian sysv | Best effort — sysv template + install.sh |
 
@@ -29,7 +28,7 @@ go test ./internal/cgroups/...   # regression (also run from run-all.sh)
 
 **macOS + Lima (default):**
 
-Smoke tests stage a minimal install tree into the VM (`install.sh`, `scripts/lib/`, `scripts/edgelet-shutdown`, `packaging/init/`) so `install.sh` resolves `SCRIPT_DIR` correctly.
+Smoke tests stage a minimal install tree into the VM (`install.sh`, `uninstall.sh`, the binary and the sample files).
 
 ```bash
 ./test/embedded/build.sh
@@ -60,7 +59,7 @@ Or one shot (starts VM + openrc init + runtime smoke):
 ./test/init/run-all.sh --case=openrc
 ```
 
-Runtime smoke uses `--after-t10-b` from `run-all.sh` (no second `install.sh`; avoids orphaned `containerd-child`). Standalone runtime on a fresh VM:
+Runtime smoke uses `--after-t10-b` from `run-all.sh` (no second `install.sh`). Standalone runtime on a fresh VM:
 
 ```bash
 ./test/init/alpine-openrc-runtime-smoke.sh --fresh-install
@@ -78,10 +77,6 @@ Do **not** use `limactl create template:alpine` for Alpine openrc — that image
 ## Lima JSON / VM detection
 
 `limactl list --json` on Lima 2.x is **JSONL** (one object per line). Init scripts use `test/init/lib/lima.sh` (`select(.name == $n)`), matching `test/embedded/vm-start.sh`. Do not use `.[] | select(.name == …)` — that fails with jq errors and false “VM not found” warnings.
-
-## RHEL sysv manual gate
-
-Complete [rhel-sysv-checklist.md](rhel-sysv-checklist.md) on a lab RHEL/sysv node.
 
 ## Prerequisites
 
