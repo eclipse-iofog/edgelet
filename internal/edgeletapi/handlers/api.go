@@ -40,6 +40,9 @@ const (
 	// provisionResponseTimeout covers the wait for a deprovision cleanup plus the
 	// controller requests of the provisioning itself.
 	provisionResponseTimeout = 2 * time.Minute
+	// controlPlaneDeleteResponseTimeout covers the wait for a controller that is just
+	// starting plus the stop of its container.
+	controlPlaneDeleteResponseTimeout = 2 * time.Minute
 )
 
 // EdgeletAPIHandler handles Edgelet API v1 endpoint groups.

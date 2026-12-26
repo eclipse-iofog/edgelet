@@ -59,6 +59,13 @@ func (e *lifecycleTestEngine) GetContainerByID(id string) (*engine.Container, er
 	return nil, nil
 }
 
+func (e *lifecycleTestEngine) GetAllContainers() ([]engine.Container, error) {
+	if e.workload == nil {
+		return nil, nil
+	}
+	return []engine.Container{*e.workload}, nil
+}
+
 func (e *lifecycleTestEngine) GetContainerSandboxID(string) (string, error) { return "sandbox-1", nil }
 
 func (e *lifecycleTestEngine) note(op string) {

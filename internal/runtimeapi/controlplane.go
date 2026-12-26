@@ -119,13 +119,20 @@ func (f *Facade) RestartControlPlane(pull bool) (*models.ControlPlaneDeployment,
 	item.RuntimeState = "restarting"
 	item.LastTransitionAt = nowSec
 	item.LastStartAttemptAt = nowSec
-	if err := f.db.UpsertSystemControlPlane(item); err != nil {
+	saved, err := f.db.UpdateSystemControlPlane(item)
+	if err != nil {
 		return nil, err
+	}
+	if !saved {
+		return nil, ErrControlPlaneNotFound
 	}
 
 	f.stopControlPlaneExecSessions(item.ControllerUUID)
 
 	if err := processmanager.GetInstance().RestartControlPlaneDeployment(item, pull); err != nil {
+		if errors.Is(err, processmanager.ErrControlPlaneRemoved) {
+			return nil, ErrControlPlaneNotFound
+		}
 		return nil, err
 	}
 	return f.GetControlPlaneDeployment()
@@ -263,8 +270,14 @@ func (f *Facade) ApplyControlPlaneManifest(manifest, sourceName string, dryRun b
 	}
 
 	emitDeployProgress(progress, DeployStagePersisting, "saving control plane deployment")
-	if err := f.db.UpsertSystemControlPlane(item); err != nil {
+	if existing == nil {
+		if err := f.db.UpsertSystemControlPlane(item); err != nil {
+			return nil, err
+		}
+	} else if saved, err := f.db.UpdateSystemControlPlane(item); err != nil {
 		return nil, err
+	} else if !saved {
+		return nil, processmanager.ErrControlPlaneRemoved
 	}
 
 	launchProgress := func(stage, message string) {

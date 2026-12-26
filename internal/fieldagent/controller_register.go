@@ -99,7 +99,7 @@ func (fa *FieldAgent) clearPersistedControllerRegisterState() {
 	}
 	cp.ControllerRegistered = false
 	cp.InitialRebuildSkipped = false
-	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
+	if _, err := store.GetInstance().UpdateSystemControlPlane(cp); err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("clear persisted controller register state err=%v", err))
 	}
 }
@@ -137,7 +137,7 @@ func (fa *FieldAgent) persistControllerRegistered(uuid string) {
 		return
 	}
 	cp.ControllerRegistered = true
-	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
+	if _, err := store.GetInstance().UpdateSystemControlPlane(cp); err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("persist controller registered uuid=%s err=%v", uuid, err))
 	}
 }
@@ -156,11 +156,12 @@ func (fa *FieldAgent) persistControllerInitialRebuildSkipped(uuid string) bool {
 		return false
 	}
 	cp.InitialRebuildSkipped = true
-	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
+	saved, err := store.GetInstance().UpdateSystemControlPlane(cp)
+	if err != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("persist controller initial rebuild skipped uuid=%s err=%v", uuid, err))
 		return false
 	}
-	return true
+	return saved
 }
 
 func (fa *FieldAgent) controllerRegisterWorker() {

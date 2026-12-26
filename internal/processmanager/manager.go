@@ -68,7 +68,12 @@ type ProcessManager struct {
 	controlPlanePullOnRecreateMu sync.Mutex
 	// controlPlaneMu is held while a command or a reconcile replaces the
 	// controller container, so that only one of them starts it.
-	controlPlaneMu           sync.Mutex
+	controlPlaneMu sync.Mutex
+	// controlPlaneRemovalMu guards the two fields below. A delete uses them to
+	// end an image pull of the holder of controlPlaneMu.
+	controlPlaneRemovalMu    sync.Mutex
+	controlPlaneRemovals     int
+	controlPlanePullCancel   context.CancelFunc
 	execRegistry             *ExecSessionRegistry
 	watchdogLocalModelsMu    sync.Mutex
 	watchdogLocalModelsFn    func()
@@ -2763,7 +2768,13 @@ func (pm *ProcessManager) launchLocalMicroserviceWithProgressLocked(ms *models.M
 		var pullErr error
 		opts := &engine.PullImageOptions{Platform: msPlatform(ms)}
 		if !fromCache {
-			if err := pullImageUntilStop(pm.ctx, pm.engine, pullRef, registry, opts); err != nil {
+			pullCtx, pullDone := pm.ctx, func() {}
+			if ms.IsController {
+				pullCtx, pullDone = pm.controlPlanePullContext()
+			}
+			err := pullImageUntilStop(pullCtx, pm.engine, pullRef, registry, opts)
+			pullDone()
+			if err != nil {
 				if errors.Is(err, engine.ErrReconcilePaused) {
 					return "", err
 				}

@@ -249,7 +249,10 @@ func (pm *ProcessManager) ensureControllerImage(ms *models.Microservice, registr
 	var pullErr error
 	pullSucceeded := false
 	if !fromCache {
-		if err := pullImageUntilStop(pm.ctx, pm.engine, pullRef, registry, &engine.PullImageOptions{Platform: msPlatform(ms)}); err != nil {
+		pullCtx, pullDone := pm.controlPlanePullContext()
+		err := pullImageUntilStop(pullCtx, pm.engine, pullRef, registry, &engine.PullImageOptions{Platform: msPlatform(ms)})
+		pullDone()
+		if err != nil {
 			if errors.Is(err, engine.ErrReconcilePaused) {
 				return err
 			}

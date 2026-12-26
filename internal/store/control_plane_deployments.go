@@ -15,20 +15,32 @@ const controlPlaneSingletonID = 1
 
 // UpsertSystemControlPlane stores the singleton system control plane row.
 func (d *DB) UpsertSystemControlPlane(dep *models.ControlPlaneDeployment) error {
+	_, err := d.writeSystemControlPlane(dep, false)
+	return err
+}
+
+// UpdateSystemControlPlane stores the row only when the same control plane is still
+// there, so that a change that was read before a delete does not bring it back.
+// It returns found=false when the row is gone.
+func (d *DB) UpdateSystemControlPlane(dep *models.ControlPlaneDeployment) (found bool, err error) {
+	return d.writeSystemControlPlane(dep, true)
+}
+
+func (d *DB) writeSystemControlPlane(dep *models.ControlPlaneDeployment, onlyExisting bool) (bool, error) {
 	if dep == nil {
-		return errors.New("control plane deployment is nil")
+		return false, errors.New("control plane deployment is nil")
 	}
 	if strings.TrimSpace(dep.ControllerUUID) == "" {
-		return errors.New("controller_uuid is required")
+		return false, errors.New("controller_uuid is required")
 	}
 	if strings.TrimSpace(dep.ManifestYAML) == "" {
-		return errors.New("manifest_yaml is required")
+		return false, errors.New("manifest_yaml is required")
 	}
 	if strings.TrimSpace(dep.Name) == "" {
-		return errors.New("name is required")
+		return false, errors.New("name is required")
 	}
 	if d.Conn() == nil {
-		return errors.New("database is closed")
+		return false, errors.New("database is closed")
 	}
 
 	dep.NormalizeDefaults()
@@ -36,15 +48,15 @@ func (d *DB) UpsertSystemControlPlane(dep *models.ControlPlaneDeployment) error 
 	controllerRegistered := boolToSQLiteInt(dep.ControllerRegistered)
 	initialRebuildSkipped := boolToSQLiteInt(dep.InitialRebuildSkipped)
 
-	_, err := d.Conn().Exec(`INSERT INTO system_control_plane (
+	res, err := d.Conn().Exec(`INSERT INTO system_control_plane (
 		id, controller_uuid, namespace, name, manifest_yaml, image, container_id,
 		state, desired_state, runtime_state, last_error, restart_count,
 		last_transition_at, last_reconcile_at, last_start_attempt_at, failure_count,
 		deleted_at, generation, observed_generation, controller_registered,
 		initial_rebuild_skipped, created_at, updated_at
-	) VALUES (
+	) SELECT
 		?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,strftime('%s','now'),?
-	)
+	WHERE ? = 0 OR EXISTS (SELECT 1 FROM system_control_plane WHERE id = ? AND controller_uuid = ?)
 	ON CONFLICT(id) DO UPDATE SET
 		controller_uuid=excluded.controller_uuid,
 		namespace=excluded.namespace,
@@ -73,11 +85,19 @@ func (d *DB) UpsertSystemControlPlane(dep *models.ControlPlaneDeployment) error 
 		dep.LastTransitionAt, dep.LastReconcileAt, dep.LastStartAttemptAt, dep.FailureCount,
 		dep.DeletedAt, dep.Generation, dep.ObservedGeneration, controllerRegistered,
 		initialRebuildSkipped, time.Now().Unix(),
+		boolToSQLiteInt(onlyExisting), controlPlaneSingletonID, dep.ControllerUUID,
 	)
 	if err != nil {
-		return fmt.Errorf("failed to upsert system control plane: %w", err)
+		return false, fmt.Errorf("failed to upsert system control plane: %w", err)
 	}
-	return d.upsertControlPlanePersistentVolumes(dep.ControllerUUID)
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to upsert system control plane: %w", err)
+	}
+	if rows == 0 {
+		return false, nil
+	}
+	return true, d.upsertControlPlanePersistentVolumes(dep.ControllerUUID)
 }
 
 func (d *DB) upsertControlPlanePersistentVolumes(uuid string) error {
