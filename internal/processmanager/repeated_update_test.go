@@ -75,12 +75,6 @@ func (e *slowPullEngine) PullImage(ref string, _ *models.Registry, opts *engine.
 	return nil
 }
 
-func (e *slowPullEngine) running() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.image != ""
-}
-
 func (e *slowPullEngine) RemoveContainer(string, bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -102,6 +96,13 @@ func (e *slowPullEngine) AreMicroserviceAndContainerEqual(_ string, ms *models.M
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.image == ms.ImageName
+}
+
+// updateInFlight reports whether an ADD or UPDATE task is queued or running.
+func updateInFlight(q *TaskQueue) bool {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return len(q.inFlight) > 0
 }
 
 func TestOneChangeUpdatesOnce(t *testing.T) {
@@ -153,34 +154,48 @@ func TestOneChangeUpdatesOnce(t *testing.T) {
 				step(msm)
 				pass()
 			}
+			// The worker reports each finished task, so that the test does not depend on
+			// how long one takes.
+			finished := make(chan struct{})
 			pm.wg.Add(1)
-			go pm.checkTasks()
+			go func() {
+				defer pm.wg.Done()
+				for {
+					task, ok := pm.taskQueue.Get(pm.ctx)
+					if !ok {
+						return
+					}
+					pm.runTask(task)
+					select {
+					case finished <- struct{}{}:
+					case <-pm.ctx.Done():
+						return
+					}
+				}
+			}()
 			defer pm.wg.Wait()
 			defer pm.cancel()
 
 			steps := tt.duringPull
-			idle := 0
-			for deadline := time.Now().Add(60 * time.Second); idle < 20; {
-				if time.Now().After(deadline) {
-					t.Fatal("the updates do not end")
-				}
+			timeout := time.After(60 * time.Second)
+			for ended := false; !ended; {
 				select {
 				case <-eng.pulling:
-					idle = 0
 					for _, step := range steps {
 						step(msm)
 						pass()
 					}
 					steps = nil
 					eng.release <- struct{}{}
-				case <-time.After(10 * time.Millisecond):
-					if idle++; !eng.running() {
-						idle = 0
-					}
+				case <-finished:
 					// Only a marked microservice is reconciled, as between two full passes.
 					if marked := pm.takeReconcileDirty(); len(marked) > 0 {
 						pm.reconcileControllerMicroservices(marked, &reconcileCycleStats{})
 					}
+					// A next update waits in its pull, so it is still in flight here.
+					ended = !updateInFlight(pm.taskQueue)
+				case <-timeout:
+					t.Fatal("the updates do not end")
 				}
 			}
 
