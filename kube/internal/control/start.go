@@ -135,7 +135,7 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err := requireServer(cfg.Server); err != nil {
 		return nil, err
 	}
-	thisNode, err := nodeName(cfg.Server)
+	thisNode, err := NodeName(cfg.Server)
 	if err != nil {
 		return nil, err
 	}

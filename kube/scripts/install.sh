@@ -4,10 +4,12 @@
 #   sudo sh install.sh                          newest release
 #   sudo sh install.sh --version=TAG            one release
 #   sudo sh install.sh --bin-path=FILE          a binary on this host
+#   sudo sh install.sh --rollback               undo the last upgrade
 #
 # Runs with systemd, OpenRC, SysV init, BusyBox init, runit, and s6.
 # A second run is an upgrade. Pods keep running, and the data in
-# /var/lib/edgelet-kube and the settings in /etc/edgelet-kube are kept.
+# /var/lib/edgelet-kube and the settings in /etc/edgelet-kube are kept. The
+# old binary and a backup of the cluster are kept for --rollback.
 set -eu
 
 # BEGIN FILES
@@ -37,11 +39,15 @@ Installs edgelet-kube and starts it. A second run is an upgrade.
   --init=NAME       systemd, openrc, sysv, busybox, runit, or s6.
                     Default: the init system that runs.
   --no-start        Install only. A running server is not restarted.
+  --no-backup       Upgrade without a backup. --rollback is then not possible.
+  --rollback        Go back to the version before the last upgrade, with the
+                    cluster as it was then. Later changes are lost, and all
+                    pods restart. Volumes stay as they are.
   --help, -h        Show this help.
 EOF
 }
 
-VERSION='' BIN_PATH='' IMAGES='' INIT='' START=1
+VERSION='' BIN_PATH='' IMAGES='' INIT='' START=1 SAVE=1 ROLLBACK=0
 value() {
 	case $1 in
 	*=?*) echo "${1#*=}" ;;
@@ -55,6 +61,8 @@ for option in "$@"; do
 	--images | --images=*) IMAGES=$(value "$option") || exit 1 ;;
 	--init | --init=*) INIT=$(value "$option") || exit 1 ;;
 	--no-start) START=0 ;;
+	--no-backup) SAVE=0 ;;
+	--rollback) ROLLBACK=1 ;;
 	--help | -h)
 		usage
 		exit 0
@@ -63,6 +71,9 @@ for option in "$@"; do
 	esac
 done
 if [ -n "$VERSION" ] && [ -n "$BIN_PATH" ]; then die "use --version or --bin-path, not both"; fi
+if [ "$ROLLBACK" -eq 1 ] && [ "$VERSION$BIN_PATH$IMAGES$START$SAVE" != 11 ]; then
+	die "--rollback works with --init only"
+fi
 
 # setting TEXT: a config file has a line with TEXT that is not a comment.
 setting() {
@@ -222,14 +233,46 @@ verify() {
 	if [ -z "$want" ] || [ "$want" != "$got" ]; then die "$1 does not match SHA256SUMS. Nothing was installed"; fi
 }
 
+# save_old keeps the old binary and a backup of the cluster, made by that
+# binary, as a pair. Without a pair, the pair of an earlier upgrade is removed:
+# it would take the cluster back too far.
+save_old() {
+	if [ ! -f "$ROOT$PROGRAM" ] || cmp -s "$ROOT$PROGRAM" "$BIN_PATH"; then return 0; fi
+	data=$(config_value data-dir)
+	if [ "$SAVE" -eq 0 ]; then
+		rm -rf "$ROOT${BACKUP_DIR:?}"
+		return 0
+	fi
+	if [ ! -e "$ROOT${data:-$DATA_DIR}/server/tls/ca.key" ]; then
+		if [ -n "$(server_pids)" ]; then
+			die "the server runs, but there is no cluster in ${data:-$DATA_DIR} to save, so nothing was changed. To upgrade without a backup, use --no-backup"
+		fi
+		say "WARNING: there is no cluster in ${data:-$DATA_DIR}, so nothing was saved. --rollback is not possible after this upgrade"
+		rm -rf "$ROOT${BACKUP_DIR:?}"
+		return 0
+	fi
+	say "Saving the cluster before the upgrade"
+	next=$ROOT$BACKUP_DIR.new
+	rm -rf "${next:?}"
+	mkdir -p "$next"
+	chmod 0700 "$next"
+	if ! "$ROOT$PROGRAM" backup "$next/${STATE##*/}" >"$WORK/backup" 2>&1; then
+		cat "$WORK/backup" >&2
+		rm -rf "${next:?}"
+		die "the backup failed, so nothing was changed. To upgrade without one, use --no-backup"
+	fi
+	cat "$WORK/backup"
+	cp -p "$ROOT$PROGRAM" "$next/${BACKUP##*/}"
+	sync
+	rm -rf "$ROOT${BACKUP_DIR:?}"
+	mv "$next" "$ROOT$BACKUP_DIR"
+	say "Kept the old version in $BACKUP_DIR. To go back to it, use --rollback"
+}
+
 install_binary() {
-	mkdir -p "$ROOT$BIN_DIR" "$ROOT${BACKUP%/*}"
+	mkdir -p "$ROOT$BIN_DIR"
 	cp "$BIN_PATH" "$ROOT$PROGRAM.new"
 	chmod 0755 "$ROOT$PROGRAM.new"
-	if [ -f "$ROOT$PROGRAM" ] && ! cmp -s "$ROOT$PROGRAM" "$ROOT$PROGRAM.new"; then
-		cp -p "$ROOT$PROGRAM" "$ROOT$BACKUP"
-		say "Kept the old binary as $BACKUP"
-	fi
 	# The running server keeps the old file open, so the file is replaced, not written.
 	mv -f "$ROOT$PROGRAM.new" "$ROOT$PROGRAM"
 	# In an upgrade the policy is there already. The server does not start
@@ -296,15 +339,48 @@ wait_ready() {
 	echo "Last lines of the log:" >&2
 	service_log "$INIT" >&2
 	if [ -f "$ROOT$BACKUP" ]; then
-		echo "To go back to the old binary, run this script with --bin-path=$BACKUP" >&2
+		echo "To go back to the version before the last upgrade, run this script with --rollback" >&2
 	fi
 	die "$problem"
+}
+
+# rollback restores the cluster first. If it stops after that, the newer
+# version can still read the older data, and a second run ends the work.
+rollback() {
+	if [ ! -f "$ROOT$BACKUP" ] || [ ! -f "$ROOT$STATE" ]; then
+		die "there is no version to go back to in $BACKUP_DIR"
+	fi
+	# A second rollback would drop what changed in the cluster since the first.
+	if cmp -s "$ROOT$PROGRAM" "$ROOT$BACKUP"; then
+		die "this host already has the version from before the last upgrade. To restore the cluster of that time again, stop the service and run: $PROGRAM restore $STATE"
+	fi
+	if [ "$INIT" = unknown ]; then die "the init system of this host is not known. Use --init"; fi
+	say "Going back to the version and the cluster from before the last upgrade"
+	say "Changes to the cluster since then are lost, and all pods restart. Volumes stay as they are"
+	case $(config_value datastore-endpoint) in
+	'' | sqlite:*) ;;
+	*) say "WARNING: the external datastore is not restored. The old version may not read what the new one wrote" ;;
+	esac
+	service_stop "$INIT" || die "the server does not stop. Its process id is $(server_pids)"
+	if ! "$ROOT$BACKUP" restore "$ROOT$STATE"; then
+		service_start "$INIT"
+		die "the cluster was not restored. The lines above say why. The service runs again with the new version"
+	fi
+	BIN_PATH=$ROOT$BACKUP
+	install_binary
+	service_start "$INIT"
+	wait_ready
 }
 
 require_root
 if [ "$(uname -s)" != Linux ]; then die "edgelet-kube runs on Linux only"; fi
 choose_init
 if [ -n "$BIN_PATH" ] && [ ! -f "$BIN_PATH" ]; then die "no such file: $BIN_PATH"; fi
+# The upgrade replaces this directory, and the binary belongs to its cluster.
+if [ -n "$BIN_PATH" ] && [ -d "$ROOT$BACKUP_DIR" ] &&
+	[ "$(cd -P -- "$(dirname -- "$BIN_PATH")" && pwd -P)" = "$(cd -P -- "$ROOT$BACKUP_DIR" && pwd -P)" ]; then
+	die "to go back to the version in $BACKUP_DIR, use --rollback"
+fi
 if [ -n "$IMAGES" ] && [ ! -f "$IMAGES" ]; then die "no such file: $IMAGES"; fi
 if [ -z "$(server_pids)" ]; then
 	check_cgroups
@@ -313,11 +389,16 @@ fi
 
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK:?}"' EXIT
+if [ "$ROLLBACK" -eq 1 ]; then
+	rollback
+	exit 0
+fi
 if [ -z "$BIN_PATH" ]; then fetch_release; fi
 prepare_selinux
 check_apparmor
 check_network_policy
 
+save_old
 install_binary
 link_clients
 uninstall_script >"$ROOT$UNINSTALLER"

@@ -103,7 +103,7 @@ func TestParseUsage(t *testing.T) {
 }
 
 func TestParseRuntimeCommands(t *testing.T) {
-	for _, name := range []string{bundle.StopPodsCommand, bundle.CleanupCommand} {
+	for _, name := range []string{bundle.StopPodsCommand, bundle.CleanupCommand, bundle.BackupCommand, bundle.RestoreCommand} {
 		args := []string{"edgelet-kube", "--data-dir=/data", name}
 		got, err := Parse(args, "")
 		if err != nil || got.DataDir != "/data" || len(got.Args) != 3 || got.Args[2] != name {

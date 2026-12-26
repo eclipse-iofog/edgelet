@@ -129,7 +129,7 @@ func kubeletArgs(srv config.Server, driver cgroup.Driver, nodeIP string, certs c
 	if err != nil {
 		return nil, err
 	}
-	name, err := nodeName(srv)
+	name, err := NodeName(srv)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +232,7 @@ func kubeletExtra(extra []string, driver cgroup.Driver) ([]string, error) {
 }
 
 func kubeProxyArgs(srv config.Server, nodeIP string, certs certPaths) ([]string, error) {
-	name, err := nodeName(srv)
+	name, err := NodeName(srv)
 	if err != nil {
 		return nil, err
 	}

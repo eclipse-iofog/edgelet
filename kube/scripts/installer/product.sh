@@ -8,7 +8,11 @@ PACKAGE=package_file
 LOG_FILE=/var/log/edgelet-kube.log
 DATA_DIR=/var/lib/edgelet-kube
 CONFIG_DIR=/etc/edgelet-kube
-BACKUP=$DATA_DIR/backup/edgelet-kube
+# The binary and the state of the cluster from before the last upgrade. They
+# belong together: an older version may not read newer data.
+BACKUP_DIR=$DATA_DIR/backup
+BACKUP=$BACKUP_DIR/edgelet-kube
+STATE=$BACKUP_DIR/cluster.backup
 UNINSTALLER=$BIN_DIR/edgelet-kube-uninstall.sh
 CLIENTS="kubectl ctr crictl"
 
