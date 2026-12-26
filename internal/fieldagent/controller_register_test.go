@@ -7,7 +7,6 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/config"
 	"github.com/eclipse-iofog/edgelet/internal/controlplane"
 	"github.com/eclipse-iofog/edgelet/internal/models"
-	"github.com/eclipse-iofog/edgelet/internal/store"
 )
 
 func TestBuildControllerRegisterBody(t *testing.T) {
@@ -120,21 +119,6 @@ spec:
 	}
 }
 
-func TestControllerRegisterState(t *testing.T) {
-	state := newControllerRegisterState()
-	if state.isSucceeded("uuid-1") {
-		t.Fatal("expected not succeeded initially")
-	}
-	state.markSucceeded("uuid-1")
-	if !state.isSucceeded("uuid-1") {
-		t.Fatal("expected succeeded after mark")
-	}
-	state.reset()
-	if state.isSucceeded("uuid-1") {
-		t.Fatal("expected reset to clear succeeded state")
-	}
-}
-
 func TestParseMicroservice_IsController(t *testing.T) {
 	ms, err := parseMicroservice(map[string]any{
 		"uuid":         "ms-1",
@@ -147,93 +131,5 @@ func TestParseMicroservice_IsController(t *testing.T) {
 	}
 	if !ms.IsController || !ms.IsSystem {
 		t.Fatalf("flags: controller=%v system=%v", ms.IsController, ms.IsSystem)
-	}
-}
-
-func TestControllerRegisterState_InitialRebuildSkipped(t *testing.T) {
-	state := newControllerRegisterState()
-	const uuid = "cp-state-1"
-
-	state.markSucceeded(uuid)
-	if !state.isSucceeded(uuid) {
-		t.Fatal("expected register succeeded marker")
-	}
-	if state.isInitialRebuildSkipped(uuid) {
-		t.Fatal("expected initial rebuild not skipped yet")
-	}
-
-	state.markInitialRebuildSkipped(uuid)
-	if !state.isInitialRebuildSkipped(uuid) {
-		t.Fatal("expected initial rebuild skipped marker")
-	}
-
-	state.reset()
-	if state.isSucceeded(uuid) {
-		t.Fatal("expected succeeded cleared on reset")
-	}
-	if state.isInitialRebuildSkipped(uuid) {
-		t.Fatal("expected initial rebuild skip cleared on reset")
-	}
-}
-
-func TestResetControllerRegisterState_ClearsSQLite(t *testing.T) {
-	openFieldAgentTestDB(t)
-
-	const uuid = "cp-deprov-reset"
-	if err := store.GetInstance().UpsertSystemControlPlane(&models.ControlPlaneDeployment{
-		ControllerUUID:        uuid,
-		Name:                  "pot",
-		ManifestYAML:          minimalReconcileManifestYAML(),
-		ControllerRegistered:  true,
-		InitialRebuildSkipped: true,
-	}); err != nil {
-		t.Fatalf("upsert control plane: %v", err)
-	}
-
-	fa := &FieldAgent{controllerRegister: newControllerRegisterState()}
-	fa.controllerRegister.markSucceeded(uuid)
-	fa.controllerRegister.markInitialRebuildSkipped(uuid)
-
-	fa.resetControllerRegisterState()
-
-	if fa.controllerRegister.isSucceeded(uuid) {
-		t.Fatal("expected in-memory succeeded cleared")
-	}
-	if fa.controllerRegister.isInitialRebuildSkipped(uuid) {
-		t.Fatal("expected in-memory initial rebuild skip cleared")
-	}
-
-	got, found, err := store.GetInstance().GetSystemControlPlane()
-	if err != nil || !found {
-		t.Fatalf("get control plane: found=%v err=%v", found, err)
-	}
-	if got.ControllerRegistered || got.InitialRebuildSkipped {
-		t.Fatalf("expected sqlite register flags cleared, got registered=%v rebuildSkipped=%v",
-			got.ControllerRegistered, got.InitialRebuildSkipped)
-	}
-}
-
-func TestHydrateControllerRegisterStateFromDB(t *testing.T) {
-	openFieldAgentTestDB(t)
-
-	const uuid = "cp-hydrate"
-	if err := store.GetInstance().UpsertSystemControlPlane(&models.ControlPlaneDeployment{
-		ControllerUUID:        uuid,
-		Name:                  "pot",
-		ManifestYAML:          minimalReconcileManifestYAML(),
-		ControllerRegistered:  true,
-		InitialRebuildSkipped: true,
-	}); err != nil {
-		t.Fatalf("upsert control plane: %v", err)
-	}
-
-	fa := &FieldAgent{controllerRegister: newControllerRegisterState()}
-	fa.hydrateControllerRegisterState()
-
-	if !fa.controllerRegister.isSucceeded(uuid) {
-		t.Fatal("expected register state hydrated from sqlite")
-	}
-	if !fa.controllerRegister.isInitialRebuildSkipped(uuid) {
-		t.Fatal("expected initial rebuild skip hydrated from sqlite")
 	}
 }

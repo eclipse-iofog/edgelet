@@ -302,7 +302,9 @@ Edgelet sends `POST /api/v3/agent/controller/register` with the node's credentia
 
 After a `200`, Edgelet sets `controllerRegistered` on the deployment row and the 30-second worker stops calling. Deprovisioning clears the flag.
 
-When you apply a changed manifest while the node is provisioned and the apply ends with `runtimeState: running`, Edgelet registers again with `force`, so the Controller updates the environment, image and ports. `edgelet controlplane restart` doesn't register again; it keeps the UUID, volumes and registration state.
+When you apply a manifest again, Edgelet clears `controllerRegistered` and registers again, so the Controller updates the environment, image and ports. The new Controller is often not ready when the apply ends, so the worker repeats the request until it succeeds. Until then, Edgelet keeps the image and registry of the applied manifest and ignores those from the Controller. This also holds when the apply failed, or when the Controller refuses the request, for example because it does not have the registry. The Edgelet log then has the reason as `controller register request failed`.
+
+When the Controller already has this microservice and answers `Port '…' is not available`, Edgelet logs a warning and registers without `ports`. The Controller then keeps the ports it has stored. Controller v3.9.6 and earlier always give this answer to a second registration. `edgelet controlplane restart` doesn't register again; it keeps the UUID, volumes and registration state.
 
 The deployment has three names:
 
@@ -321,8 +323,8 @@ When `getChanges` includes `microserviceList`, the Controller client loads the m
 | Signal from the Controller | What Edgelet does |
 | --- | --- |
 | `delete: true` | Ignored while the ControlPlane exists. Edgelet logs a warning and clears the flag in memory. |
-| `rebuild: true` | The first rebuild after registration is skipped once (`initialRebuildSkipped`), to avoid recreating the container right after it registered. Later rebuilds increment `generation`, mark the reconcile as needed and can pull on recreate. |
-| Image or `registryId` differs from the local manifest | Edgelet updates `spec.controller.image` or `spec.controller.registry` in the stored manifest, increments `generation` and recreates the container. |
+| `rebuild: true` | A rebuild that the Controller requests because of the registration itself is skipped once (`initialRebuildSkipped`), to avoid recreating the container right after it registered. Later rebuilds increment `generation`, mark the reconcile as needed and can pull on recreate. |
+| Image or `registryId` differs from the local manifest, and `controllerRegistered` is set | Edgelet updates `spec.controller.image` or `spec.controller.registry` in the stored manifest, increments `generation` and recreates the container. |
 | Any other field (environment, ports, configuration) | Not merged. Change the local YAML and run `edgelet deploy -f`. |
 
 After the merge, the process manager reconciles the Controller from the manifest in SQLite.

@@ -19,6 +19,9 @@ const (
 	ContainerCertMountPath  = "/etc/iofog/controller-cert/"
 )
 
+// DefaultRegistryID is the registry of a manifest that names none: images from the cache.
+const DefaultRegistryID = 2
+
 // BuildMicroserviceFromControlPlane converts a validated ControlPlane manifest into
 // a runtime microservice model for container launch.
 func BuildMicroserviceFromControlPlane(doc *models.ControlPlaneManifest, controllerUUID, image string) (*models.Microservice, error) {
@@ -45,7 +48,7 @@ func BuildMicroserviceFromControlPlane(doc *models.ControlPlaneManifest, control
 	ms.IsController = true
 	ms.HostNetworkMode = false
 	ms.IsPrivileged = false
-	ms.RegistryID = 2
+	ms.RegistryID = DefaultRegistryID
 
 	apiPort := DefaultContainerAPIPort
 	if doc.Spec.Controller.Port != nil {

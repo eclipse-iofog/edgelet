@@ -104,6 +104,10 @@ func (fa *FieldAgent) loadMicroservices(fromFile bool) ([]*models.Microservice, 
 	logging.LogDebug(moduleName, fmt.Sprintf("Start Loading microservices... (fromFile=%v)", fromFile))
 
 	microserviceList := make([]*models.Microservice, 0)
+	accepted := fa.controllerRegistration.accepted.Load()
+	if fromFile {
+		accepted = storedMicroserviceList
+	}
 
 	if fa.NotProvisioned() || !fa.IsControllerConnected(fromFile) {
 		return microserviceList, nil
@@ -172,7 +176,7 @@ func (fa *FieldAgent) loadMicroservices(fromFile bool) ([]*models.Microservice, 
 
 	fa.setLatestMicroservices(microserviceList)
 	fa.SetCurrentMicroservices(microserviceList)
-	fa.reconcileControllerMicroservice(microserviceList)
+	fa.reconcileControllerMicroservice(microserviceList, accepted)
 
 	// Reconcile service-account token projections for controller-managed microservices.
 	if err := serviceaccount.GetInstance().ReconcileManagedMicroservices(microserviceList); err != nil {

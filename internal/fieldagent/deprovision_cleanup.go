@@ -168,7 +168,7 @@ func (fa *FieldAgent) runDeprovisionCleanup(pending pendingDeprovision) bool {
 	// Clear service-account token projections and metadata.
 	serviceaccount.GetInstance().Clear()
 
-	fa.resetControllerRegisterState()
+	fa.resetControllerRegistration()
 
 	// Run again after runtime cleanup for best-effort convergence.
 	fa.clearSQLiteCacheTablesOnDeprovision(preserveLocal)

@@ -9,18 +9,9 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 )
 
-// ResetControllerRegisterStateForTest clears in-memory register markers.
+// ResetControllerRegisterStateForTest forgets the registration of the controller.
 func ResetControllerRegisterStateForTest() {
-	GetInstance().resetControllerRegisterState()
-}
-
-// MarkControllerRegisterSucceededForTest marks a controller UUID as registered in memory.
-func MarkControllerRegisterSucceededForTest(uuid string) {
-	fa := GetInstance()
-	if fa.controllerRegister == nil {
-		fa.controllerRegister = newControllerRegisterState()
-	}
-	fa.controllerRegister.markSucceeded(uuid)
+	GetInstance().resetControllerRegistration()
 }
 
 // HoldProvisioningForTest keeps the provisioning lock, as a running deprovision cleanup
