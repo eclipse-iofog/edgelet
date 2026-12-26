@@ -58,7 +58,7 @@ else
     rm -f ../filelist.txt
   )
 fi
-zstd --no-progress -T0 -16 -f --long=25 --rm "${OUT_TAR}" -o "${OUT_TAR}.zst"
+zstd --no-progress -T0 -19 -f --long=25 --rm "${OUT_TAR}" -o "${OUT_TAR}.zst"
 
 HASH=$(sha256sum "${OUT_TAR}.zst" | awk '{print $1}')
 find pkg/data/embed -mindepth 1 ! -name '.empty' -delete 2>/dev/null || true

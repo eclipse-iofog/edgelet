@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Download size:** the Linux binary is about 2 MB smaller than in v1.1.5, because the embedded runtime is compressed more. The unpacked files are the same.
 - **CPU use of embedded containerd:** a node with running microservices needs much less CPU. Embedded containerd no longer reads the CPU use of every container each second and the disk use of every container every two minutes; nothing in Edgelet used these figures. The usage of microservices that Edgelet reports is not affected. Tools that read CRI statistics from the containerd socket of Edgelet, such as `crictl stats`, can show old disk use and no CPU rate on the first read. `docs/edgelet/container-engine.md` shows how to turn the background collection on again.
 - **CPU use of microservice checks:** Edgelet sends embedded containerd fewer requests when it checks its microservices and reads their usage.
 - **System call filter:** with `containerEngine: edgelet`, microservices that are not privileged now run with the default seccomp filter of containerd, as with Docker. Before, they ran without a filter. This also applies to existing nodes after an upgrade: a microservice that keeps running gets the filter when it is created again. A microservice that needs a blocked system call then fails with `Operation not permitted`. To turn the filter off for the whole node, set `seccompDefault: "off"` in `config.yaml`, restart `edgelet`, and create the microservice again.
