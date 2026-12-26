@@ -336,7 +336,7 @@ With `docker` or `podman`, the script restarts Edgelet only, and the containers 
 
 If the installed version cannot hand over, the drain runs while Edgelet is still up:
 
-1. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`.
+1. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`. SIGKILL also ends a backup or another host process with an open volume file, so stop it before the upgrade.
 2. If some are still running, try once more. If that fails too, `install.sh` exits with `Microservices did not stop; nothing was changed`.
 3. Stop Edgelet, and the `edgelet-containerd` service if the node has it. Then replace the binary.
 
