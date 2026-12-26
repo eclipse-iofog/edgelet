@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **Download size:** the binary is about 7 MB smaller, because the embedded runtime is compressed more. The unpacked files are the same.
 - **Base images:** the digest pin of `golang:1.27.5-trixie` in `build/Dockerfile.embedded`, which builds the ARM and RISC-V binaries, is refreshed.
 - `make vulncheck-kube` and `make security-code` now install the pinned govulncheck (v1.11.0) and gosec (v2.30.0) on every run, so both are always built with the Go in use. A copy left over from an older Go could not load Go 1.27 packages. `make lint-kube` reinstalls golangci-lint when the binary is not v2.16.0. gosec was unpinned (`@latest`) in `ci-kube.yml`.
 - **Startup:** images are imported while the datastore and API server start, and kubelet starts when the import is done. An archive that has not changed since its last import is not read again.
