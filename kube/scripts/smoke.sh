@@ -117,6 +117,10 @@ for name in ctr crictl; do
 	printf '%s\n' "$sub" | grep -q "edgelet-kube runtime $name"
 done
 
+crictl_version=$(go list -m -f '{{.Version}}' sigs.k8s.io/cri-tools)
+got=$(timeout 15s "$data/crictl" --data-dir "$data/work" --version)
+[ "$got" = "crictl version $crictl_version" ]
+
 empty="$data/empty"
 mkdir -p "$empty"
 if "$thin" --data-dir "$empty" >"$empty/out" 2>"$empty/err"; then

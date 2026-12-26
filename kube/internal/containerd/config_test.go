@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,11 +37,14 @@ func TestWantsClient(t *testing.T) {
 	if !WantsClient("crictl", []string{"crictl", "--runtime-endpoint", "/tmp/c.sock", "version"}) {
 		t.Fatal("crictl version should run the client")
 	}
+	if !WantsClient("crictl", []string{"crictl"}) {
+		t.Fatal("crictl without arguments should print its help")
+	}
 }
 
 func TestClientsUseSocket(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "containerd.sock")
-	got, rest, err := clientSocket([]string{"--data-dir", "/data", "--address", sock, "version"})
+	got, _, rest, err := clientSockets("ctr", []string{"--data-dir", "/data", "--address", sock, "version"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +54,7 @@ func TestClientsUseSocket(t *testing.T) {
 	if len(rest) != 1 || rest[0] != "version" {
 		t.Fatalf("args %#v", rest)
 	}
-	got, _, err = clientSocket([]string{"--runtime-endpoint", "unix://" + sock, "info"})
+	got, _, _, err = clientSockets("crictl", []string{"--runtime-endpoint", "unix://" + sock, "info"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +66,46 @@ func TestClientsUseSocket(t *testing.T) {
 		"/var/run/containerd/containerd.sock",
 		"unix:///run/containerd/containerd.sock",
 	} {
-		if _, _, err := clientSocket([]string{"--address", blocked, "version"}); err == nil {
+		if _, _, _, err := clientSockets("ctr", []string{"--address", blocked, "version"}); err == nil {
 			t.Fatalf("accepted %s", blocked)
+		}
+	}
+}
+
+func TestClientArgsOfContainerAreKept(t *testing.T) {
+	want := []string{"-D", "exec", "id", "server", "--address", "0.0.0.0", "--data-dir=/data"}
+	got, _, rest, err := clientSockets("crictl", append([]string{"--data-dir", "/work"}, want...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != paths.ContainerdSocket {
+		t.Fatalf("socket %q", got)
+	}
+	if !slices.Equal(rest, want) {
+		t.Fatalf("args %#v", rest)
+	}
+}
+
+func TestClientFlagsBeforeCommand(t *testing.T) {
+	t.Setenv(SocketEnv, "")
+	own := paths.ContainerdSocket
+	tests := []struct{ client, args, runtime, image, rest string }{
+		{"crictl", "--timeout 10s --runtime-endpoint /a.sock --data-dir /work ps", "/a.sock", "/a.sock", "--timeout 10s ps"},
+		{"crictl", "-r unix:///a.sock images", "/a.sock", "/a.sock", "images"},
+		{"crictl", "-runtime-endpoint /a.sock --i=/b.sock images", "/a.sock", "/b.sock", "images"},
+		{"crictl", "--image-endpoint /b.sock ps", own, "/b.sock", "ps"},
+		{"crictl", "exec -i id sh", own, own, "exec -i id sh"},
+		{"ctr", "-n k8s.io -a /a.sock --data-dir=/work images ls", "/a.sock", "/a.sock", "-n k8s.io images ls"},
+	}
+	for _, tt := range tests {
+		runtime, image, rest, err := clientSockets(tt.client, strings.Fields(tt.args))
+		if err != nil || runtime != tt.runtime || image != tt.image || strings.Join(rest, " ") != tt.rest {
+			t.Errorf("%s %s: sockets %q and %q, args %q, %v", tt.client, tt.args, runtime, image, rest, err)
+		}
+	}
+	for _, args := range []string{"-n k8s.io --address /run/containerd/containerd.sock version", "--address", "--data-dir= version"} {
+		if _, _, _, err := clientSockets("ctr", strings.Fields(args)); err == nil {
+			t.Errorf("accepted %s", args)
 		}
 	}
 }
@@ -102,7 +144,7 @@ func TestDefaultRuntimePaths(t *testing.T) {
 	if settings.CNIBinDir == "/opt/cni/bin" || settings.Socket == "/run/containerd/containerd.sock" {
 		t.Fatalf("host path in %+v", settings)
 	}
-	got, rest, err := clientSocket([]string{"version"})
+	got, _, rest, err := clientSockets("ctr", []string{"version"})
 	if err != nil {
 		t.Fatal(err)
 	}

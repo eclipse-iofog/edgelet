@@ -60,6 +60,7 @@ func hasKubeconfigFlag(args []string) bool {
 func withoutRuntimeFlags(args []string) []string {
 	flag := "--" + bundle.DataDirFlag
 	out := make([]string, 0, len(args))
+	args, command := bundle.GlobalArgs("kubectl", args)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -70,5 +71,5 @@ func withoutRuntimeFlags(args []string) []string {
 			out = append(out, arg)
 		}
 	}
-	return out
+	return append(out, command...)
 }
