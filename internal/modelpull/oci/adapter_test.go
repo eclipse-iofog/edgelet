@@ -1,6 +1,7 @@
 package oci
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/modelpull/format"
 	"github.com/eclipse-iofog/edgelet/internal/modelpull/ocistore"
 	"github.com/eclipse-iofog/edgelet/internal/models"
+	"github.com/eclipse-iofog/edgelet/internal/utils/fsutil"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -460,10 +462,10 @@ func TestAdapterPull_IgnoresSpecFiles(t *testing.T) {
 	}
 }
 
-func pullFixture(t *testing.T, reg *models.Registry, root, name string) {
+func pullFixture(t *testing.T, reg *models.Registry, root, name string, disk modelpull.DiskGuard) {
 	t.Helper()
 	if _, err := (&Adapter{}).Pull(context.Background(), modelpull.Request{
-		Name: name, Repo: "ai/m", Revision: "4b-q8_0", Registry: reg, ModelsRoot: root,
+		Name: name, Repo: "ai/m", Revision: "4b-q8_0", Registry: reg, ModelsRoot: root, Disk: disk,
 	}); err != nil {
 		t.Fatalf("pull %s: %v", name, err)
 	}
@@ -476,6 +478,54 @@ func readModel(t *testing.T, root, name string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+type recordingDisk struct{ needed []int64 }
+
+func (d *recordingDisk) Ensure(needed int64) error {
+	d.needed = append(d.needed, needed)
+	return nil
+}
+
+// A microservice with a writable mount changes one model. The other model and the next
+// pull must not see that change.
+func TestAdapterPull_WrittenModelDoesNotReachOthers(t *testing.T) {
+	const weights = "original-weights"
+	fixture := dockerModelFixture(t, []byte(weights))
+	_, reg := startFixtureRegistry(t, fixture)
+	root := t.TempDir()
+	disk := &recordingDisk{}
+	layer := string(digest.FromString(weights))
+
+	pullFixture(t, reg, root, "one", disk)
+	pullFixture(t, reg, root, "two", disk)
+	if n := fixture.blobGets[layer]; n != 1 {
+		t.Fatalf("the layer was downloaded %d times", n)
+	}
+	if len(disk.needed) != 2 || disk.needed[1] != int64(len(weights)) {
+		t.Fatalf("the second model needs a copy of the layer: %v", disk.needed)
+	}
+
+	f, err := os.OpenFile(filepath.Join(modelpull.ContentDir(root, "one"), "model.gguf"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("CHANGED"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readModel(t, root, "two"); got != weights {
+		t.Fatalf("the other model changed: %q", got)
+	}
+	pullFixture(t, reg, root, "three", disk)
+	if n := fixture.blobGets[layer]; n != 2 {
+		t.Fatalf("the changed layer was downloaded %d times, want 2", n)
+	}
+	if got := readModel(t, root, "three"); got != weights {
+		t.Fatalf("a changed blob was used again: %q", got)
+	}
 }
 
 func TestAdapterPull_SameBlobAtTheSameTime(t *testing.T) {
@@ -501,6 +551,123 @@ func TestAdapterPull_SameBlobAtTheSameTime(t *testing.T) {
 	}
 }
 
+func layerFixture(t *testing.T, layers ...ocispec.Descriptor) *registryFixture {
+	t.Helper()
+	fixture := dockerModelFixture(t, []byte("unused"))
+	var manifest ocispec.Manifest
+	if err := json.Unmarshal(fixture.manifest, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Layers = nil
+	for _, layer := range layers {
+		layer.Digest = digest.FromBytes(layer.Data)
+		layer.Size = int64(len(layer.Data))
+		fixture.blobs[string(layer.Digest)] = layer.Data
+		layer.Data = nil
+		manifest.Layers = append(manifest.Layers, layer)
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.manifest = raw
+	fixture.manifestDesc.Digest = digest.FromBytes(raw)
+	fixture.manifestDesc.Size = int64(len(raw))
+	return fixture
+}
+
+func tarOf(t *testing.T, name, content string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Size: int64(len(content)), Mode: 0o644}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// Layers can name the same path. Writing the second one must not damage a stored blob.
+func TestAdapterPull_LayersWithTheSamePath(t *testing.T) {
+	license := func(text string) ocispec.Descriptor {
+		return ocispec.Descriptor{MediaType: format.MediaDockerLicense, Data: []byte(text)}
+	}
+	for name, tc := range map[string]struct {
+		layers []ocispec.Descriptor
+		want   string
+	}{
+		"same layer twice": {[]ocispec.Descriptor{license("text"), license("text")}, "text"},
+		"two layers":       {[]ocispec.Descriptor{license("first"), license("second")}, "second"},
+		"tar over a layer": {[]ocispec.Descriptor{license("first"), {MediaType: ocispec.MediaTypeImageLayer, Data: tarOf(t, "LICENSE", "from tar")}}, "from tar"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := layerFixture(t, tc.layers...)
+			_, reg := startFixtureRegistry(t, fixture)
+			root := t.TempDir()
+			pullFixture(t, reg, root, "m", nil)
+			got, err := os.ReadFile(filepath.Join(modelpull.ContentDir(root, "m"), "LICENSE"))
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("got %q, %v, want %q", got, err, tc.want)
+			}
+			store, err := ocistore.Open(modelpull.OCIStoreDir(root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, layer := range tc.layers {
+				raw, err := store.ReadBlob(string(digest.FromBytes(layer.Data)))
+				if err != nil || !bytes.Equal(raw, layer.Data) {
+					t.Fatalf("stored blob was damaged: %q, %v", raw, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAdapterPull_NewVersionSharesTheUnchangedLayer(t *testing.T) {
+	weights := ocispec.Descriptor{MediaType: format.MediaDockerGGUF, Data: []byte("weights")}
+	license := func(text string) ocispec.Descriptor {
+		return ocispec.Descriptor{MediaType: format.MediaDockerLicense, Data: []byte(text)}
+	}
+	root := t.TempDir()
+	disk := &recordingDisk{}
+	for _, text := range []string{"v1", "v2 text"} {
+		_, reg := startFixtureRegistry(t, layerFixture(t, weights, license(text)))
+		pullFixture(t, reg, root, "m", disk)
+		blob, err := os.Stat(filepath.Join(modelpull.OCIStoreDir(root), "blobs", "sha256", digest.FromBytes(weights.Data).Encoded()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := os.Stat(filepath.Join(modelpull.ContentDir(root, "m"), "model.gguf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, links, ok := fsutil.Links(blob); ok && links == 1 {
+			t.Skip("the file system clones files")
+		}
+		if !os.SameFile(blob, content) {
+			t.Fatalf("%s: the model must share the file of the blob", text)
+		}
+	}
+	if got := disk.needed[1]; got != int64(len("v2 text")) {
+		t.Fatalf("the new version needs only its new layer, the check asked for %d bytes", got)
+	}
+}
+
+func TestAdapterPull_DiskCheckCountsUnpackedTar(t *testing.T) {
+	data := tarOf(t, "docs.txt", "text")
+	_, reg := startFixtureRegistry(t, layerFixture(t, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Data: data}))
+	disk := &recordingDisk{}
+	pullFixture(t, reg, t.TempDir(), "m", disk)
+	if got := disk.needed[0]; got < int64(2*len(data)) {
+		t.Fatalf("the check asked for %d bytes, want at least %d", got, 2*len(data))
+	}
+}
+
 func TestAdapterPull_FinishesCompletePartialFile(t *testing.T) {
 	layer := []byte("complete-weights")
 	for name, partial := range map[string]string{"good": string(layer), "damaged": "complete-WEIGHTS"} {
@@ -515,7 +682,7 @@ func TestAdapterPull_FinishesCompletePartialFile(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, digest.FromBytes(layer).Encoded()+".incomplete"), []byte(partial), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			pullFixture(t, reg, root, "m")
+			pullFixture(t, reg, root, "m", nil)
 			if got := readModel(t, root, "m"); got != string(layer) {
 				t.Fatalf("got %q", got)
 			}

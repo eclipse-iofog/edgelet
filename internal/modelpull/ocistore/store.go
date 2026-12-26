@@ -62,6 +62,9 @@ type Store struct {
 	root string
 	// mu is shared by every Store opened on root. Each pull and prune opens its own.
 	mu *sync.Mutex
+	// checked holds the blobs this Store has verified, as they were then.
+	checkedMu sync.Mutex
+	checked   map[string]os.FileInfo
 }
 
 var (
@@ -113,7 +116,7 @@ func (s *Store) LockBlob(ctx context.Context, digest string) (func(), error) {
 
 // Open initializes (or opens) a store at root.
 func Open(root string) (*Store, error) {
-	s := &Store{root: root, mu: rootLock(filepath.Clean(root))}
+	s := &Store{root: root, mu: rootLock(filepath.Clean(root)), checked: map[string]os.FileInfo{}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(root, 0o755); err != nil { // #nosec G301 -- oci-store root must be traversable for inspect
@@ -517,6 +520,43 @@ func (s *Store) HasBlob(digest string) (bool, error) {
 	return false, fmt.Errorf("stat blob: %w", err)
 }
 
+// CheckBlob reports whether a complete blob is present with the right content. The
+// file can be the same one that a microservice has mounted, so it is read before it
+// is used again. A blob with other content is removed.
+func (s *Store) CheckBlob(digest string) (bool, error) {
+	has, err := s.HasBlob(digest)
+	if err != nil || !has {
+		return false, err
+	}
+	algo, hexPart, err := parseDigest(digest)
+	if err != nil {
+		return false, err
+	}
+	if algo != "sha256" {
+		return false, fmt.Errorf("cannot verify digest algorithm %q", algo)
+	}
+	path, err := s.blobPath(digest)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, fmt.Errorf("stat blob: %w", err)
+	}
+	summer := sha256.New()
+	if err := hashExisting(path, summer); err != nil {
+		return false, err
+	}
+	if hex.EncodeToString(summer.Sum(nil)) == hexPart {
+		s.noteChecked(digest, info)
+		return true, nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("remove changed blob: %w", err)
+	}
+	return false, nil
+}
+
 // IncompleteSize returns the size of a partial blob download, or 0.
 func (s *Store) IncompleteSize(digest string) (int64, error) {
 	path, err := s.blobPath(digest)
@@ -637,6 +677,7 @@ func (s *Store) writeBlob(digest string, r io.Reader, appendIncomplete bool, exp
 	if err := os.Rename(incomplete, path); err != nil {
 		return fmt.Errorf("commit blob %s: %w", digest, err)
 	}
+	s.noteChecked(digest, st)
 	return nil
 }
 

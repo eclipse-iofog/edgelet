@@ -371,3 +371,53 @@ func TestLockBlob_StopsWaitingWithContext(t *testing.T) {
 	}
 	unlock()
 }
+
+func TestCheckBlob_RemovesChangedBlob(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("weights")
+	digest := sha256Digest(data)
+	if err := s.WriteBlob(digest, bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.CheckBlob(digest); err != nil || !ok {
+		t.Fatalf("good blob: %v, %v", ok, err)
+	}
+	path, err := s.blobPath(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("WEIGHTS"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.CheckBlob(digest); err != nil || ok {
+		t.Fatalf("changed blob: %v, %v", ok, err)
+	}
+	if has, err := s.HasBlob(digest); err != nil || has {
+		t.Fatalf("a changed blob must be gone: %v, %v", has, err)
+	}
+}
+
+func TestLink_RefusesBlobChangedAfterTheCheck(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("weights")
+	digest := sha256Digest(data)
+	if err := s.WriteBlob(digest, bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	path, err := s.blobPath(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("changed!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if linked, err := s.ForModel("m").Link(digest, filepath.Join(t.TempDir(), "f")); err == nil || linked {
+		t.Fatalf("linked=%v, err=%v", linked, err)
+	}
+}
