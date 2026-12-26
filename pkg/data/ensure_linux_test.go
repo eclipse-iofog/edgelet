@@ -543,3 +543,160 @@ func TestPrepareRuntimeFilesAtTheSameTime(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseShimLink(t *testing.T) {
+	t.Parallel()
+
+	const (
+		link = "usr/local/bin/containerd-shim-runc-v2"
+		host = "usr/bin/containerd-shim-runc-v2"
+		user = "opt/containerd/bin/containerd-shim-runc-v2"
+	)
+	own := strings.TrimPrefix(filepath.Join(constants.EdgeletContainerdBinDir, "containerd-shim-runc-v2"), "/")
+
+	tests := []struct {
+		name  string
+		files []string
+		link  string // target of the link at the start
+		want  string // target at the end; empty: nothing is there
+	}{
+		{name: "no link", files: []string{own}},
+		{name: "own link, no other shim", files: []string{own}, link: own},
+		{name: "own link, shim is gone", link: own},
+		{name: "own link, host has a shim", files: []string{own, host}, link: own, want: host},
+		{name: "own link, containerd by hand without a shim", files: []string{own, "usr/local/bin/containerd"}, link: own, want: own},
+		{name: "own link, containerd of the host without a shim", files: []string{own, "usr/bin/containerd"}, link: own, want: own},
+		{name: "link of the user", files: []string{own, user, host}, link: user, want: user},
+		{name: "link of the user to a missing file", files: []string{own, host}, link: user, want: user},
+		{name: "already pointed to the host", files: []string{own, host}, link: host, want: host},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			for _, f := range append([]string{"usr/local/bin/other"}, tt.files...) {
+				writeHostFile(t, root, f)
+			}
+			if tt.link != "" {
+				if err := os.Symlink(filepath.Join(root, tt.link), filepath.Join(root, link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for range 2 { // each start does it again
+				releaseShimLink(root)
+				got, err := os.Readlink(filepath.Join(root, link))
+				if tt.want == "" {
+					if !os.IsNotExist(err) {
+						t.Fatalf("link is still there: %q, %v", got, err)
+					}
+				} else if err != nil || got != filepath.Join(root, tt.want) {
+					t.Fatalf("link points to %q, %v; want %s", got, err, tt.want)
+				}
+			}
+			for _, f := range tt.files {
+				if got, err := os.ReadFile(filepath.Join(root, f)); err != nil || string(got) != f {
+					t.Fatalf("%s changed: %q, %v", f, got, err)
+				}
+			}
+		})
+	}
+}
+
+// The search for a shim of the host must not end at the link itself.
+func TestReleaseShimLinkFindsItself(t *testing.T) {
+	t.Parallel()
+
+	const name = "containerd-shim-runc-v2"
+	own := filepath.Join(constants.EdgeletContainerdBinDir, name)
+
+	t.Run("one directory for both", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeHostFile(t, root, own)
+		writeHostFile(t, root, "usr/bin/other")
+		mustSymlink(t, filepath.Join(root, "usr/bin"), filepath.Join(root, "usr/local/bin"))
+		mustSymlink(t, filepath.Join(root, own), filepath.Join(root, "usr/bin", name))
+
+		releaseShimLink(root)
+		if _, err := os.Lstat(filepath.Join(root, "usr/bin", name)); !os.IsNotExist(err) {
+			t.Fatalf("link is still there: %v", err)
+		}
+	})
+	t.Run("link in /usr/bin to the link", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeHostFile(t, root, own)
+		writeHostFile(t, root, "usr/bin/other")
+		link := filepath.Join(root, "usr/local/bin", name)
+		mustSymlink(t, filepath.Join(root, own), link)
+		mustSymlink(t, link, filepath.Join(root, "usr/bin", name))
+
+		releaseShimLink(root)
+		if _, err := os.Lstat(link); !os.IsNotExist(err) {
+			t.Fatalf("link is still there: %v", err)
+		}
+	})
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Files that the user put in /usr/local/bin stay, also with the names of the
+// embedded runtime.
+func TestInstallFromBundleKeepsHostFiles(t *testing.T) {
+	t.Parallel()
+
+	bundle := filepath.Join(t.TempDir(), "abc123")
+	writeReadyBundleDir(t, bundle)
+	writeHostFile(t, bundle, "bin/crun")
+	names := []string{"containerd-shim-runc-v2", "crun"}
+
+	root := t.TempDir()
+	for _, name := range names {
+		writeHostFile(t, root, filepath.Join("usr/local/bin", name))
+	}
+	if err := installFromBundle(bundle, root); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		file := filepath.Join("usr/local/bin", name)
+		st, err := os.Lstat(filepath.Join(root, file))
+		if err != nil || !st.Mode().IsRegular() {
+			t.Fatalf("%s was replaced: %v, %v", file, st, err)
+		}
+	}
+
+	empty := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(empty, "usr/local/bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFromBundle(bundle, empty); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(empty, "usr/local/bin/containerd-shim-runc-v2")); !os.IsNotExist(err) {
+		t.Fatalf("a new install links the shim: %v", err)
+	}
+	if got, err := os.Readlink(filepath.Join(empty, "usr/local/bin/crun")); err != nil || got != filepath.Join(empty, constants.EdgeletContainerdBinDir, "crun") {
+		t.Fatalf("crun link points to %q, %v", got, err)
+	}
+}
+
+// writeHostFile writes an executable that contains its own path.
+func writeHostFile(t *testing.T, root, name string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(name), 0755); err != nil {
+		t.Fatal(err)
+	}
+}

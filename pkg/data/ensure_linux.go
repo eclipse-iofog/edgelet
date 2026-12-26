@@ -322,8 +322,8 @@ func bundleReadyReason(dir string) string {
 	if err := dataverify.VerifyFatRuntime(filepath.Join(binDir, dataverify.FatRuntimeName)); err != nil {
 		return fmt.Sprintf("fat runtime: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(binDir, "containerd-shim-runc-v2")); err != nil {
-		return "missing containerd-shim-runc-v2"
+	if _, err := os.Stat(filepath.Join(binDir, shimBinaryName)); err != nil {
+		return "missing " + shimBinaryName
 	}
 	if err := dataverify.VerifyNetAux(binDir); err != nil {
 		return fmt.Sprintf("net aux: %v", err)
@@ -334,6 +334,14 @@ func bundleReadyReason(dir string) string {
 func isBundleReady(dir string) bool {
 	return bundleReadyReason(dir) == ""
 }
+
+const (
+	shimBinaryName = "containerd-shim-runc-v2"
+	hostLinkDir    = "/usr/local/bin"
+)
+
+// hostBinDirs is where packages of the host install their programs.
+var hostBinDirs = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
 
 const legacyIptablesTarget = "xtables-legacy-multi"
 
@@ -410,23 +418,13 @@ func installFromBundle(dir, hostRoot string) error {
 		return fmt.Errorf("create bin dir: %w", err)
 	}
 
-	binaries := []struct {
-		name    string
-		symlink bool
-	}{
-		{"containerd-shim-runc-v2", true},
-		{"crun", true},
-	}
-	for _, b := range binaries {
-		src := filepath.Join(binDir, b.name)
-		dest := filepath.Join(installDir, b.name)
-		if err := installBinary(src, dest); err != nil {
-			return fmt.Errorf("install %s: %w", b.name, err)
-		}
-		if b.symlink {
-			symlinkShimToPath(dest, filepath.Join(hostRoot, "/usr/local/bin", b.name))
+	for _, name := range []string{shimBinaryName, "crun"} {
+		if err := installBinary(filepath.Join(binDir, name), filepath.Join(installDir, name)); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
 		}
 	}
+	releaseShimLink(hostRoot)
+	linkToPath(filepath.Join(installDir, "crun"), filepath.Join(hostRoot, hostLinkDir, "crun"))
 
 	if err := installCNIPlugins(binDir, filepath.Join(hostRoot, constants.EdgeletCNIPluginsDir)); err != nil {
 		return err
@@ -518,13 +516,80 @@ func installBinary(src, dest string) error {
 	return extractBinary(data, dest)
 }
 
-func symlinkShimToPath(src, link string) {
-	_ = os.Remove(link)
-	if err := os.Symlink(src, link); err != nil {
-		dataLogger.Warnf("Could not symlink %s to %s (non-fatal): %v", link, src, err)
-	} else {
-		dataLogger.Debugf("Linked %s -> %s", link, src)
+// releaseShimLink undoes the link that earlier versions put in /usr/local/bin.
+// Another containerd on the host, such as the one of Docker, finds that link
+// before its own shim, and the two do not always work together. The embedded
+// containerd runs its shim by absolute path and needs no link.
+//
+// Where the host has a shim of its own, the link is pointed at it instead of
+// removed: a running containerd keeps the path of the link in memory, and also
+// in the state of its containers. Where a containerd has no other shim, the link
+// stays: an earlier version may have put it in the place of that shim.
+func releaseShimLink(hostRoot string) {
+	link := filepath.Join(hostRoot, hostLinkDir, shimBinaryName)
+	own := filepath.Join(hostRoot, constants.EdgeletContainerdBinDir, shimBinaryName)
+	if target, err := os.Readlink(link); err != nil || target != own {
+		return
 	}
+	ownInfo, _ := os.Stat(own)
+	for _, dir := range hostBinDirs {
+		hostShim := filepath.Join(hostRoot, dir, shimBinaryName)
+		if st := statExecutable(hostShim); st == nil || os.SameFile(st, ownInfo) {
+			continue
+		}
+		if err := replaceLink(hostShim, link); err != nil {
+			dataLogger.Warnf("Could not point %s to %s (non-fatal): %v", link, hostShim, err)
+			return
+		}
+		dataLogger.Infof("Pointed %s to the shim of the host, %s", link, hostShim)
+		return
+	}
+	for _, dir := range append([]string{hostLinkDir}, hostBinDirs...) {
+		if hostContainerd := filepath.Join(hostRoot, dir, "containerd"); statExecutable(hostContainerd) != nil {
+			dataLogger.Warnf("%s has no shim of its own and may use the one of Edgelet. If its containers do not start, delete %s and install its containerd-shim-runc-v2 again", hostContainerd, link)
+			return
+		}
+	}
+	if err := os.Remove(link); err != nil {
+		dataLogger.Warnf("Could not remove %s (non-fatal): %v", link, err)
+		return
+	}
+	dataLogger.Infof("Removed the link %s", link)
+}
+
+// statExecutable returns nil when path is not an executable file.
+func statExecutable(path string) os.FileInfo {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Mode()&0111 == 0 {
+		return nil
+	}
+	return st
+}
+
+// replaceLink swaps the link in one step, so that it is never missing.
+func replaceLink(target, link string) error {
+	tmp := link + ".edgelet-tmp"
+	_ = os.Remove(tmp)
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// linkToPath links src into the PATH of the host. It keeps a file or link that
+// is already there.
+func linkToPath(src, link string) {
+	if err := os.Symlink(src, link); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			dataLogger.Warnf("Could not symlink %s to %s (non-fatal): %v", link, src, err)
+		}
+		return
+	}
+	dataLogger.Debugf("Linked %s -> %s", link, src)
 }
 
 func loadKernelModules(bundleDir string) error {

@@ -70,6 +70,9 @@ echo \"\${exe}\" | grep -Eq '/var/lib/edgelet/data/[^/]+/bin/edgelet\$'"
 assert_ok "containerd-shim-runc-v2 extracted" \
     R "test -x /var/lib/edgelet-containerd/bin/containerd-shim-runc-v2"
 
+assert_ok "containerd-shim-runc-v2 not linked into the PATH of the host" \
+    R "test \"\$(readlink /usr/local/bin/containerd-shim-runc-v2)\" != /var/lib/edgelet-containerd/bin/containerd-shim-runc-v2"
+
 assert_ok "crun extracted" \
     R "test -x /var/lib/edgelet-containerd/bin/crun"
 
