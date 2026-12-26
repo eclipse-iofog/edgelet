@@ -119,6 +119,20 @@ func TestChildServesCRI(t *testing.T) {
 		logText, _ := os.ReadFile(logFile.Name())
 		t.Fatalf("ctr: %v\n%s", err, logText)
 	}
+	// RunCrictl hands its arguments to crictl in os.Args.
+	testArgs := os.Args
+	t.Cleanup(func() { os.Args = testArgs })
+	// Our socket wins over a config file and an environment for another runtime.
+	config := filepath.Join(t.TempDir(), "crictl.yaml")
+	if err := os.WriteFile(config, []byte("runtime-endpoint: unix:///other.sock\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CRI_CONFIG_FILE", config)
+	t.Setenv("CONTAINER_RUNTIME_ENDPOINT", "unix:///other.sock")
+	t.Setenv("IMAGE_SERVICE_ENDPOINT", "unix:///other.sock")
+	if err := RunCrictl([]string{"images"}); err != nil {
+		t.Fatalf("crictl: %v", err)
+	}
 	if err := RunCrictl([]string{"version"}); err != nil {
 		t.Fatalf("crictl: %v", err)
 	}
