@@ -40,25 +40,67 @@ make test-linux-race-amd64  # explicit arch
 
 Embedded integration tests (Lima VM): [test/embedded/README.md](test/embedded/README.md).
 
-## macOS and the embed pipeline
-
-Linux thin binaries embed a zstd fat runtime. On **macOS**, `make build-all-archs` fails without native Linux cross-toolchains. Use the Docker-based release path instead:
+For changes in `kube/` (edgelet-kube), run its own targets. `make quality-linux-kube` runs vet and lint in Docker on macOS:
 
 ```bash
-./test/release/build-all.sh
-# or: make build-release-matrix
+make vet-kube
+make lint-kube
+make vulncheck-kube
+make test-linux-kube   # tests in Linux Docker
 ```
 
-After changing `scripts/install-embed-build-deps`, rebuild CI images:
+Its tests in a Lima VM: `./test/edgelet-kube/run-all.sh`.
+
+## Build tools
+
+| Tool | Version | Notes |
+| --- | --- | --- |
+| Go | The version in `go.mod` | `kube/` has its own `go.mod` |
+| Make | any | GNU Make |
+| Docker | 26.1+ | For the release builds on macOS and the Linux checks in Docker |
+| golangci-lint | The version in the `Makefile` | `make lint` installs it |
+
+On Linux, `scripts/install-embed-build-deps` installs the C toolchain for one architecture with `apt`:
+
+```bash
+sudo TARGETARCH=amd64 ./scripts/install-embed-build-deps
+```
+
+## Build Edgelet
+
+Linux binaries are thin wrappers that embed a zstd runtime bundle. The macOS and Windows binaries have no embedded runtime.
+
+```bash
+make build                    # for this host
+make build-linux-amd64        # runtime bundle and thin binary; also arm64, arm, riscv64
+make build-desktop-darwin     # macOS, amd64 and arm64
+make build-desktop-windows    # Windows, amd64
+```
+
+To build all seven release binaries, run the release script. On macOS it uses Docker:
+
+```bash
+./test/release/build-all.sh   # or: make build-release-matrix
+```
+
+On macOS, don't use `make build-all-archs`. It needs native Linux cross-toolchains. After changing `scripts/install-embed-build-deps`, rebuild the CI images:
 
 ```bash
 RELEASE_FRESH_CI_IMAGE=1 ./test/release/build-all.sh
 ```
 
-Desktop development on macOS uses a monolithic build with Docker Desktop, Podman Machine, or OrbStack:
+To build edgelet-kube, see [Build from source](kube/README.md#build-from-source).
+
+## Develop on macOS
+
+The macOS build uses an external engine: Docker Desktop, Podman Machine, or OrbStack.
 
 ```bash
 make install-dev start-dev
+export SNAP_COMMON=$(pwd)/dev
+edgelet system status
+tail -f dev/var/log/edgelet/daemon-startup.log
+make stop-dev
 ```
 
 ## Code style
