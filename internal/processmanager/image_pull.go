@@ -9,7 +9,6 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/runtimeops"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
-	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/pkg/engine"
 	"github.com/eclipse-iofog/edgelet/pkg/imageref"
 )
@@ -208,7 +207,7 @@ func (pm *ProcessManager) noteControlPlaneImagePullMiss(item *models.ControlPlan
 	} else {
 		GetRestartStuckChecker().ArmPullMiss(item.ControllerUUID, image)
 	}
-	_ = store.GetInstance().UpsertSystemControlPlane(item)
+	_ = saveControlPlaneStatus(item)
 }
 
 func localDesiredImage(item *models.LocalDeployedMicroservice) string {

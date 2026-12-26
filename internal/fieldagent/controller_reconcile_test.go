@@ -1,6 +1,7 @@
 package fieldagent
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/eclipse-iofog/edgelet/internal/models"
@@ -369,5 +370,57 @@ func TestReconcileControllerMicroservice_RestartDoesNotRepeatRebuild(t *testing.
 				t.Fatalf("generation %d, want %d", got.Generation, tt.wantGeneration)
 			}
 		})
+	}
+}
+
+// Other changes and status updates of the control plane run at the same time. None of the
+// rebuild requests may get lost.
+func TestReconcileControllerMicroservice_ParallelWriters(t *testing.T) {
+	openFieldAgentTestDB(t)
+	const uuid, requests = "cp-reconcile-parallel", 50
+	db := store.GetInstance()
+	cp := minimalControlPlaneForReconcileTest(uuid)
+	cp.InitialRebuildSkipped = true
+	if err := db.UpsertSystemControlPlane(cp); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for done := 0; done < requests; {
+			before, _, err := db.GetSystemControlPlane()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			changed, err := db.ChangeSystemControlPlaneManifest(before, before.ManifestYAML, before.Image)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if changed {
+				done++
+			}
+			if _, err := db.UpdateSystemControlPlaneStatus(before); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	fa := &FieldAgent{}
+	for range requests {
+		ms := &models.Microservice{MicroserviceUUID: uuid, IsController: true, Rebuild: true, ImageName: cp.Image}
+		for ms.Rebuild {
+			fa.reconcileControllerMicroservice([]*models.Microservice{ms}, 0)
+		}
+	}
+	wg.Wait()
+
+	got, found, err := db.GetSystemControlPlane()
+	if err != nil || !found {
+		t.Fatalf("get control plane: found=%v err=%v", found, err)
+	}
+	if want := int64(1 + 2*requests); got.Generation != want {
+		t.Fatalf("generation %d, want %d", got.Generation, want)
 	}
 }

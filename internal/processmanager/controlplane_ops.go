@@ -24,8 +24,9 @@ var (
 )
 
 // runControlPlaneCommand runs a command that starts the controller container and
-// keeps reconcile away. A delete that came first, or that is waiting, wins.
-func (pm *ProcessManager) runControlPlaneCommand(controllerUUID string, run func() error) error {
+// keeps reconcile away. run gets the record as it is once reconcile is done. A delete
+// that came first, or that is waiting, wins.
+func (pm *ProcessManager) runControlPlaneCommand(controllerUUID string, run func(stored *models.ControlPlaneDeployment) error) error {
 	unlock := pm.lockControlPlane(controllerUUID)
 	defer unlock()
 
@@ -36,7 +37,7 @@ func (pm *ProcessManager) runControlPlaneCommand(controllerUUID string, run func
 	if !found || stored.ControllerUUID != controllerUUID {
 		return ErrControlPlaneRemoved
 	}
-	err = run()
+	err = run(stored)
 	if pm.controlPlaneRemovalRequested() {
 		return ErrControlPlaneRemoved
 	}
@@ -51,7 +52,7 @@ func (pm *ProcessManager) SyncApplyControlPlaneDeployment(item *models.ControlPl
 	if pm.containerManager == nil {
 		return errors.New("process manager is not initialized")
 	}
-	return pm.runControlPlaneCommand(item.ControllerUUID, func() error {
+	return pm.runControlPlaneCommand(item.ControllerUUID, func(*models.ControlPlaneDeployment) error {
 		return pm.applyControlPlaneLocked(item, progress)
 	})
 }
@@ -102,8 +103,8 @@ func (pm *ProcessManager) RestartControlPlaneDeployment(item *models.ControlPlan
 	if pm.containerManager == nil {
 		return errors.New("process manager is not initialized")
 	}
-	return pm.runControlPlaneCommand(item.ControllerUUID, func() error {
-		return pm.restartControlPlaneLocked(item, pullImage)
+	return pm.runControlPlaneCommand(item.ControllerUUID, func(stored *models.ControlPlaneDeployment) error {
+		return pm.restartControlPlaneLocked(stored, pullImage)
 	})
 }
 
@@ -142,7 +143,7 @@ func (pm *ProcessManager) restartControlPlaneLocked(item *models.ControlPlaneDep
 		item.RuntimeState = "failed"
 		item.State = item.RuntimeState
 		item.LastTransitionAt = nowSec
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		return err
 	}
 	if err := pm.startLocalMicroservice(item.ControllerUUID); err != nil {
@@ -150,7 +151,7 @@ func (pm *ProcessManager) restartControlPlaneLocked(item *models.ControlPlaneDep
 		item.RuntimeState = "failed"
 		item.State = item.RuntimeState
 		item.LastTransitionAt = nowSec
-		_ = store.GetInstance().UpsertSystemControlPlane(item)
+		_ = saveControlPlaneStatus(item)
 		return err
 	}
 
@@ -165,7 +166,7 @@ func (pm *ProcessManager) restartControlPlaneLocked(item *models.ControlPlaneDep
 	item.RuntimeState = "running"
 	item.State = item.RuntimeState
 	item.LastTransitionAt = nowSec
-	if err := store.GetInstance().UpsertSystemControlPlane(item); err != nil {
+	if err := saveControlPlaneStatus(item); err != nil {
 		return err
 	}
 	pm.syncControlPlaneDNS(item, true)
