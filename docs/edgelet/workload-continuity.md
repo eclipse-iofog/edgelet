@@ -120,6 +120,7 @@ If the microservices do not stop, the script ends with an error and the installe
 | Suite | Runner | VM |
 |-------|--------|-----|
 | workload-continuity | `test/workload-continuity/run-all.sh` | `edgelet-engine-lifecycle`, `iofog-test` |
+| lifecycle: upgrade, crash, drain, reboot, uninstall | `test/lifecycle/run-all.sh` | `iofog-test`, `edgelet-openrc` |
 | embedded (v2) | `test/embedded/run-all.sh` | `iofog-test` |
 | embedded-cgroup-v1 | `test/embedded/run-all-cgroup-v1.sh` | `iofog-test-v1` (hybrid v1) |
 
