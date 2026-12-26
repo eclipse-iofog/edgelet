@@ -12,7 +12,7 @@ This repository has two products for hosts outside the data center. Each is one 
 
 | | **Edgelet** | **[edgelet-kube](kube/README.md)** |
 | --- | --- | --- |
-| What it is | Node agent and container runtime for [Eclipse ioFog](https://github.com/eclipse-iofog) and Datasance PoT | Single-node Kubernetes distribution |
+| What it is | Node agent and container runtime for [Eclipse ioFog](https://github.com/eclipse-iofog) and [Datasance PoT](https://github.com/Datasance) | Single-node Kubernetes distribution |
 | Choose it for | Devices and gateways, alone or as a fleet under one Controller | One server at a branch or site that should run Kubernetes workloads |
 | You deploy with | Edgelet manifests, or the Controller | `kubectl`, Helm charts, Kubernetes manifests |
 | Runs on | Linux. macOS and Windows for development, with Docker or Podman | Linux |
