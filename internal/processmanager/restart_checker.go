@@ -37,6 +37,7 @@ type uuidRestartState struct {
 	pullNextAt      time.Time
 	pullImage       string
 	rebuildSkipUsed bool
+	pullNextRestart bool
 }
 
 // RestartStuckChecker tracks real crash/recreate events and consecutive-failure backoff.
@@ -200,6 +201,7 @@ func (r *RestartStuckChecker) ResetBackoff(microserviceUUID string) {
 	if st == nil {
 		return
 	}
+	st.pullNextRestart = false
 	st.n = 0
 	st.nextAttemptAt = time.Time{}
 	st.pending = false
@@ -239,6 +241,22 @@ func (r *RestartStuckChecker) NoteRebuildCleared(microserviceUUID string) {
 	if st := r.state[microserviceUUID]; st != nil {
 		st.rebuildSkipUsed = false
 	}
+}
+
+// PullNextRestart makes the next restart ask the registry for the image. That stays until the
+// container has run long enough.
+func (r *RestartStuckChecker) PullNextRestart(microserviceUUID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.currentState(microserviceUUID).pullNextRestart = true
+}
+
+// RestartNeedsPull reports whether PullNextRestart was called for the current run of failures.
+func (r *RestartStuckChecker) RestartNeedsPull(microserviceUUID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.state[microserviceUUID]
+	return st != nil && st.pullNextRestart
 }
 
 // ArmPullMiss schedules the next image download. It does not record a crash.

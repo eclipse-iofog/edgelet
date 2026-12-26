@@ -100,8 +100,19 @@ func (cm *ContainerManager) AddContainer(ctx context.Context, ms *models.Microse
 	return nil
 }
 
-// UpdateContainer updates a container for a microservice
+// UpdateContainer pulls the image and replaces the container of a microservice.
 func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Microservice, withCleanup bool) error {
+	return cm.updateContainer(ctx, ms, withCleanup, true)
+}
+
+// RestartContainerFromLocalImage replaces the container like UpdateContainer, but asks the
+// registry only when the image is not on this machine. An unreachable registry can take a
+// minute to fail, and the tasks of all microservices wait for each other.
+func (cm *ContainerManager) RestartContainerFromLocalImage(ctx context.Context, ms *models.Microservice, withCleanup bool) error {
+	return cm.updateContainer(ctx, ms, withCleanup, false)
+}
+
+func (cm *ContainerManager) updateContainer(ctx context.Context, ms *models.Microservice, withCleanup, alwaysPull bool) error {
 	ms.SetIsUpdating(true)
 	defer ms.SetIsUpdating(false)
 
@@ -115,7 +126,22 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 	pullSucceeded := false
 	var pullErr error
 
-	if !fromCache {
+	pull := !fromCache
+	if pull && !alwaysPull {
+		// An image of the same name from another registry must not take the place of this
+		// one. Docker lists images from Docker Hub under short names.
+		refs := []string{pullRef}
+		if imageref.InRegistry(pullRef, "docker.io") {
+			refs = lookupRefs
+		}
+		_, local, err := cm.findFirstLocalImageRef(refs, registry)
+		if err != nil {
+			return err
+		}
+		pull = !local
+	}
+
+	if pull {
 		clearImagePullStatus(ms.MicroserviceUUID)
 		cm.emitFromCM(ctx, runtimeops.RuntimeEvent{
 			Event:   runtimeops.EventContainerUpdatePhase,
