@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/config"
@@ -17,151 +19,49 @@ import (
 
 const controllerRegisterInterval = 30 * time.Second
 
-type controllerRegisterState struct {
-	mu                    sync.Mutex
-	succeeded             map[string]struct{}
-	initialRebuildSkipped map[string]struct{}
+// controllerRegistration guards the registration of the controller microservice. Its state
+// is in the control plane record, next to the manifest that it refers to.
+type controllerRegistration struct {
+	// requestMu allows one request at a time, so that an older manifest never arrives after
+	// a newer one.
+	requestMu sync.Mutex
+	// accepted counts the requests that the Controller accepted.
+	accepted atomic.Int64
+
+	resetMu sync.Mutex
+	resets  int
 }
 
-func newControllerRegisterState() *controllerRegisterState {
-	return &controllerRegisterState{
-		succeeded:             make(map[string]struct{}),
-		initialRebuildSkipped: make(map[string]struct{}),
-	}
-}
-
-func (s *controllerRegisterState) markSucceeded(uuid string) {
-	uuid = strings.TrimSpace(uuid)
-	if uuid == "" {
+// resetControllerRegistration forgets the registration. A request that is running does not
+// count any more.
+func (fa *FieldAgent) resetControllerRegistration() {
+	r := &fa.controllerRegistration
+	r.resetMu.Lock()
+	defer r.resetMu.Unlock()
+	r.resets++
+	if store.GetInstance().Conn() == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.succeeded[uuid] = struct{}{}
-}
-
-func (s *controllerRegisterState) isSucceeded(uuid string) bool {
-	uuid = strings.TrimSpace(uuid)
-	if uuid == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.succeeded[uuid]
-	return ok
-}
-
-func (s *controllerRegisterState) markInitialRebuildSkipped(uuid string) {
-	uuid = strings.TrimSpace(uuid)
-	if uuid == "" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.initialRebuildSkipped == nil {
-		s.initialRebuildSkipped = make(map[string]struct{})
-	}
-	s.initialRebuildSkipped[uuid] = struct{}{}
-}
-
-func (s *controllerRegisterState) isInitialRebuildSkipped(uuid string) bool {
-	uuid = strings.TrimSpace(uuid)
-	if uuid == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.initialRebuildSkipped[uuid]
-	return ok
-}
-
-func (s *controllerRegisterState) reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.succeeded = make(map[string]struct{})
-	s.initialRebuildSkipped = make(map[string]struct{})
-}
-
-func (fa *FieldAgent) resetControllerRegisterState() {
-	if fa.controllerRegister != nil {
-		fa.controllerRegister.reset()
-	}
-	fa.clearPersistedControllerRegisterState()
-}
-
-func (fa *FieldAgent) clearPersistedControllerRegisterState() {
-	cp, found, err := store.GetInstance().GetSystemControlPlane()
-	if err != nil || !found || cp == nil {
-		return
-	}
-	if !cp.ControllerRegistered && !cp.InitialRebuildSkipped {
-		return
-	}
-	cp.ControllerRegistered = false
-	cp.InitialRebuildSkipped = false
-	if _, err := store.GetInstance().UpdateSystemControlPlane(cp); err != nil {
-		logging.LogWarn(moduleName, fmt.Sprintf("clear persisted controller register state err=%v", err))
+	if err := store.GetInstance().ClearSystemControlPlaneRegistration(); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("clear controller registration err=%v", err))
 	}
 }
 
-func (fa *FieldAgent) hydrateControllerRegisterState() {
-	if fa.controllerRegister == nil {
-		return
-	}
-	cp, found, err := store.GetInstance().GetSystemControlPlane()
-	if err != nil || !found || cp == nil {
-		return
-	}
-	uuid := strings.TrimSpace(cp.ControllerUUID)
-	if uuid == "" {
-		return
-	}
-	if cp.ControllerRegistered {
-		fa.controllerRegister.markSucceeded(uuid)
-	}
-	if cp.InitialRebuildSkipped {
-		fa.controllerRegister.markInitialRebuildSkipped(uuid)
-	}
+func (r *controllerRegistration) resetCount() int {
+	r.resetMu.Lock()
+	defer r.resetMu.Unlock()
+	return r.resets
 }
 
-func (fa *FieldAgent) persistControllerRegistered(uuid string) {
-	uuid = strings.TrimSpace(uuid)
-	if uuid == "" {
-		return
+// save records an accepted request, unless the node was deprovisioned (resets) or the
+// control plane deployed again or deleted since the request was built.
+func (r *controllerRegistration) save(cp *models.ControlPlaneDeployment, rebuildSkipped bool, resets int) (bool, error) {
+	r.resetMu.Lock()
+	defer r.resetMu.Unlock()
+	if r.resets != resets {
+		return false, nil
 	}
-	cp, found, err := store.GetInstance().GetSystemControlPlane()
-	if err != nil || !found || cp == nil {
-		return
-	}
-	if strings.TrimSpace(cp.ControllerUUID) != uuid {
-		return
-	}
-	cp.ControllerRegistered = true
-	if _, err := store.GetInstance().UpdateSystemControlPlane(cp); err != nil {
-		logging.LogWarn(moduleName, fmt.Sprintf("persist controller registered uuid=%s err=%v", uuid, err))
-	}
-}
-
-// persistControllerInitialRebuildSkipped reports whether the marker was saved.
-func (fa *FieldAgent) persistControllerInitialRebuildSkipped(uuid string) bool {
-	uuid = strings.TrimSpace(uuid)
-	if uuid == "" {
-		return false
-	}
-	cp, found, err := store.GetInstance().GetSystemControlPlane()
-	if err != nil || !found || cp == nil {
-		return false
-	}
-	if strings.TrimSpace(cp.ControllerUUID) != uuid {
-		return false
-	}
-	cp.InitialRebuildSkipped = true
-	saved, err := store.GetInstance().UpdateSystemControlPlane(cp)
-	if err != nil {
-		logging.LogWarn(moduleName, fmt.Sprintf("persist controller initial rebuild skipped uuid=%s err=%v", uuid, err))
-		return false
-	}
-	return saved
+	return store.GetInstance().MarkSystemControlPlaneRegistered(cp.ControllerUUID, cp.ManifestYAML, rebuildSkipped)
 }
 
 func (fa *FieldAgent) controllerRegisterWorker() {
@@ -175,24 +75,19 @@ func (fa *FieldAgent) controllerRegisterWorker() {
 		case <-fa.ctx.Done():
 			return
 		case <-timer.C:
-			fa.tryControllerRegister()
+			fa.SyncControllerRegister()
 			timer.Reset(controllerRegisterInterval)
 		}
 	}
 }
 
-func (fa *FieldAgent) tryControllerRegister() {
-	fa.registerControllerMicroservice(false)
-}
-
-// SyncControllerRegister upserts the controller microservice.
-// When force is false, skips if register already succeeded for this UUID.
-// When force is true, always attempts upsert when preconditions are met (e.g. after CP patch apply).
-func (fa *FieldAgent) SyncControllerRegister(force bool) bool {
-	return fa.registerControllerMicroservice(force)
-}
-
-func (fa *FieldAgent) registerControllerMicroservice(force bool) bool {
+// SyncControllerRegister tells the Controller what the controller microservice of this node
+// runs, unless it knows already. The worker repeats it until it succeeds. It returns true
+// when this call registered the current control plane.
+func (fa *FieldAgent) SyncControllerRegister() bool {
+	fa.controllerRegistration.requestMu.Lock()
+	defer fa.controllerRegistration.requestMu.Unlock()
+	resets := fa.controllerRegistration.resetCount()
 	if fa.NotProvisioned() || !fa.IsControllerConnected(false) {
 		return false
 	}
@@ -209,7 +104,7 @@ func (fa *FieldAgent) registerControllerMicroservice(force bool) bool {
 	if controllerUUID == "" {
 		return false
 	}
-	if !force && fa.controllerRegister != nil && fa.controllerRegister.isSucceeded(controllerUUID) {
+	if cp.ControllerRegistered {
 		return false
 	}
 	if !strings.EqualFold(strings.TrimSpace(cp.DesiredState), "running") {
@@ -217,6 +112,9 @@ func (fa *FieldAgent) registerControllerMicroservice(force bool) bool {
 	}
 	if !strings.EqualFold(strings.TrimSpace(cp.RuntimeState), "running") {
 		return false
+	}
+	if cp.ObservedGeneration < cp.Generation {
+		return false // the last deploy failed, the container still has the image from before
 	}
 	if fa.processManager == nil {
 		return false
@@ -244,6 +142,16 @@ func (fa *FieldAgent) registerControllerMicroservice(force bool) bool {
 		return false
 	}
 	result, reqErr := apiClient.Request(ctx, "controller/register", POST, nil, body)
+	known := fa.FindLatestMicroserviceByUUID(controllerUUID) != nil
+	withoutPorts := known && isPortNotAvailable(reqErr)
+	if withoutPorts {
+		// Controller v3.9.6 and earlier refuse the ports that the controller itself has.
+		// Without ports in the request they keep the stored ones and take the rest.
+		logging.LogWarn(moduleName, fmt.Sprintf(
+			"controller register uuid=%s without ports, the Controller keeps the ones it has: %v", controllerUUID, reqErr))
+		delete(body, "ports")
+		result, reqErr = apiClient.Request(ctx, "controller/register", POST, nil, body)
+	}
 	cancel()
 	if reqErr != nil {
 		logging.LogWarn(moduleName, fmt.Sprintf("controller register request failed uuid=%s err=%v", controllerUUID, reqErr))
@@ -263,12 +171,26 @@ func (fa *FieldAgent) registerControllerMicroservice(force bool) bool {
 		return false
 	}
 
-	if fa.controllerRegister != nil {
-		fa.controllerRegister.markSucceeded(controllerUUID)
+	fa.controllerRegistration.accepted.Add(1)
+	// A rebuild follows when the Controller creates the microservice, and in v3.9.6 and
+	// earlier also when it updates it.
+	expectRebuild := !known || withoutPorts
+	saved, err := fa.controllerRegistration.save(cp, !expectRebuild, resets)
+	if err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("persist controller registered uuid=%s err=%v", controllerUUID, err))
+		return false
 	}
-	fa.persistControllerRegistered(controllerUUID)
+	if !saved {
+		return false
+	}
 	logging.LogInfo(moduleName, fmt.Sprintf("controller microservice registered uuid=%s", controllerUUID))
 	return true
+}
+
+var portNotAvailable = regexp.MustCompile(`Port '\d+' is not available`)
+
+func isPortNotAvailable(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "status 400") && portNotAvailable.MatchString(err.Error())
 }
 
 func buildControllerRegisterBody(cfg *config.Config, cp *models.ControlPlaneDeployment) (map[string]any, error) {

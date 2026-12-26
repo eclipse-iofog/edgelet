@@ -265,7 +265,6 @@ func (f *Facade) ApplyControlPlaneManifest(manifest, sourceName string, dryRun b
 		item.ContainerID = strings.TrimSpace(existing.ContainerID)
 	}
 	if existing != nil {
-		item.ControllerRegistered = existing.ControllerRegistered
 		item.InitialRebuildSkipped = existing.InitialRebuildSkipped
 	}
 
@@ -274,7 +273,7 @@ func (f *Facade) ApplyControlPlaneManifest(manifest, sourceName string, dryRun b
 		if err := f.db.UpsertSystemControlPlane(item); err != nil {
 			return nil, err
 		}
-	} else if saved, err := f.db.UpdateSystemControlPlane(item); err != nil {
+	} else if saved, err := f.db.DeploySystemControlPlane(item); err != nil {
 		return nil, err
 	} else if !saved {
 		return nil, processmanager.ErrControlPlaneRemoved
@@ -302,7 +301,8 @@ func (f *Facade) ApplyControlPlaneManifest(manifest, sourceName string, dryRun b
 
 	if mode == "patch" && f.fa != nil && !f.fa.NotProvisioned() &&
 		strings.EqualFold(strings.TrimSpace(got.RuntimeState), "running") {
-		f.fa.SyncControllerRegister(true)
+		// The new controller is often not ready yet. The field agent then tries again.
+		f.fa.SyncControllerRegister()
 	}
 
 	emitDeployProgress(progress, DeployStageDone, "control plane apply completed")

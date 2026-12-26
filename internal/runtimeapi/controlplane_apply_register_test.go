@@ -21,7 +21,9 @@ func TestApplyControlPlaneManifest_PatchUpsertsControllerRegister(t *testing.T) 
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agent/controller/register") {
-			registerCalls.Add(1)
+			if registerCalls.Add(1) == 1 {
+				panic(http.ErrAbortHandler) // still starting: the client gets EOF
+			}
 			_, _ = w.Write([]byte(`{"uuid":"` + uuid + `"}`))
 			return
 		}
@@ -63,7 +65,6 @@ func TestApplyControlPlaneManifest_PatchUpsertsControllerRegister(t *testing.T) 
 	t.Cleanup(cancel)
 
 	fieldagent.GetInstance().SetProcessManager(processmanager.GetInstance())
-	fieldagent.MarkControllerRegisterSucceededForTest(uuid)
 	fieldagent.ConfigureRegisterTestRuntime(ctx, true)
 	fieldagent.ConfigureRegisterTestClient(srv.URL, srv.Client())
 
@@ -98,6 +99,21 @@ func TestApplyControlPlaneManifest_PatchUpsertsControllerRegister(t *testing.T) 
 		t.Fatalf("mode: got %q want patch", result.Mode)
 	}
 	if got := registerCalls.Load(); got != 1 {
-		t.Fatalf("expected one controller/register upsert on patch, got %d", got)
+		t.Fatalf("expected one controller/register request on patch, got %d", got)
 	}
+	requireRegistered := func(want bool) {
+		t.Helper()
+		item, err := f.GetControlPlaneDeployment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.ControllerRegistered != want {
+			t.Fatalf("registered = %v, want %v", item.ControllerRegistered, want)
+		}
+	}
+	requireRegistered(false)
+	if !fieldagent.GetInstance().SyncControllerRegister() {
+		t.Fatal("the next attempt did not register the controller")
+	}
+	requireRegistered(true)
 }

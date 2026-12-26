@@ -27,7 +27,7 @@ type ControlPlaneDeployment struct {
 	DeletedAt             *int64
 	Generation            int64
 	ObservedGeneration    int64
-	ControllerRegistered  bool
+	ControllerRegistered  bool // the Controller knows the manifest of the last deploy
 	InitialRebuildSkipped bool
 }
 

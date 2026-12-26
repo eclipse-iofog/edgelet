@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/eclipse-iofog/edgelet/internal/controlplane"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
@@ -11,7 +12,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Microservice) {
+// storedMicroserviceList stands for a list that was applied when it arrived.
+const storedMicroserviceList = int64(-1)
+
+// reconcileControllerMicroservice applies what the Controller changed on the controller
+// microservice of this node. accepted is the number of accepted registrations before the
+// list was requested, or storedMicroserviceList.
+func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Microservice, accepted int64) {
 	if len(microservices) == 0 {
 		return
 	}
@@ -23,6 +30,9 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 	if err != nil || !found || cp == nil {
 		return
 	}
+	// Read after the record: a registration makes the Controller announce a new list, and an
+	// older one still has the image from before.
+	useImage := cp.ControllerRegistered && accepted == fa.controllerRegistration.accepted.Load()
 	cp.NormalizeDefaults()
 	cpUUID := strings.TrimSpace(cp.ControllerUUID)
 	if cpUUID == "" {
@@ -60,11 +70,10 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 	pullOnRecreate := false
 	if controllerMS.Rebuild {
 		controllerMS.Rebuild = false
-		if fa.controllerRegister != nil &&
-			fa.controllerRegister.isSucceeded(cpUUID) &&
-			!fa.controllerRegister.isInitialRebuildSkipped(cpUUID) {
-			fa.controllerRegister.markInitialRebuildSkipped(cpUUID)
-			if fa.persistControllerInitialRebuildSkipped(cpUUID) {
+		if cp.ControllerRegistered && !cp.InitialRebuildSkipped {
+			if saved, err := db.MarkSystemControlPlaneRebuildSkipped(cpUUID); err != nil {
+				logging.LogWarn(moduleName, fmt.Sprintf("persist controller initial rebuild skipped uuid=%s err=%v", cpUUID, err))
+			} else if saved {
 				clearStoredControllerRebuild(cpUUID)
 			}
 			logging.LogDebug(moduleName, fmt.Sprintf(
@@ -79,7 +88,7 @@ func (fa *FieldAgent) reconcileControllerMicroservice(microservices []*models.Mi
 
 	potImage := strings.TrimSpace(controllerMS.ImageName)
 	cpImage := strings.TrimSpace(cp.Image)
-	if potImage != "" && cpImage != "" {
+	if useImage && potImage != "" && cpImage != "" {
 		doc, parseErr := models.ParseControlPlaneManifest(cp.ManifestYAML)
 		if parseErr != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("controller reconcile manifest parse failed: %v", parseErr))
@@ -168,7 +177,7 @@ func controllerRegistryDrift(potRegistryID int, doc *models.ControlPlaneManifest
 	}
 	manifestRegID, ok := doc.ControllerRegistryID()
 	if !ok {
-		return true
+		manifestRegID = controlplane.DefaultRegistryID // what the registration sends
 	}
 	return potRegistryID != manifestRegID
 }

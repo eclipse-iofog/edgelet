@@ -13,20 +13,30 @@ import (
 
 const controlPlaneSingletonID = 1
 
-// UpsertSystemControlPlane stores the singleton system control plane row.
+// UpsertSystemControlPlane stores the singleton system control plane row. In a row that
+// is there, it leaves ControllerRegistered and InitialRebuildSkipped as they are: the
+// caller can have read the row before a registration, a deploy or a deprovision.
 func (d *DB) UpsertSystemControlPlane(dep *models.ControlPlaneDeployment) error {
-	_, err := d.writeSystemControlPlane(dep, false)
+	_, err := d.writeSystemControlPlane(dep, false, false)
 	return err
 }
 
 // UpdateSystemControlPlane stores the row only when the same control plane is still
 // there, so that a change that was read before a delete does not bring it back.
-// It returns found=false when the row is gone.
+// It returns found=false when the row is gone. Like UpsertSystemControlPlane, it leaves
+// the state of the registration as it is.
 func (d *DB) UpdateSystemControlPlane(dep *models.ControlPlaneDeployment) (found bool, err error) {
-	return d.writeSystemControlPlane(dep, true)
+	return d.writeSystemControlPlane(dep, true, false)
 }
 
-func (d *DB) writeSystemControlPlane(dep *models.ControlPlaneDeployment, onlyExisting bool) (bool, error) {
+// DeploySystemControlPlane is UpdateSystemControlPlane for a new manifest, which the
+// Controller does not know yet.
+func (d *DB) DeploySystemControlPlane(dep *models.ControlPlaneDeployment) (found bool, err error) {
+	dep.ControllerRegistered = false
+	return d.writeSystemControlPlane(dep, true, true)
+}
+
+func (d *DB) writeSystemControlPlane(dep *models.ControlPlaneDeployment, onlyExisting, newManifest bool) (bool, error) {
 	if dep == nil {
 		return false, errors.New("control plane deployment is nil")
 	}
@@ -76,8 +86,7 @@ func (d *DB) writeSystemControlPlane(dep *models.ControlPlaneDeployment, onlyExi
 		deleted_at=excluded.deleted_at,
 		generation=excluded.generation,
 		observed_generation=excluded.observed_generation,
-		controller_registered=excluded.controller_registered,
-		initial_rebuild_skipped=excluded.initial_rebuild_skipped,
+		controller_registered=CASE WHEN ? THEN 0 ELSE system_control_plane.controller_registered END,
 		updated_at=excluded.updated_at`,
 		controlPlaneSingletonID,
 		dep.ControllerUUID, dep.Namespace, dep.Name, dep.ManifestYAML, dep.Image, dep.ContainerID,
@@ -86,6 +95,7 @@ func (d *DB) writeSystemControlPlane(dep *models.ControlPlaneDeployment, onlyExi
 		dep.DeletedAt, dep.Generation, dep.ObservedGeneration, controllerRegistered,
 		initialRebuildSkipped, time.Now().Unix(),
 		boolToSQLiteInt(onlyExisting), controlPlaneSingletonID, dep.ControllerUUID,
+		boolToSQLiteInt(newManifest),
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to upsert system control plane: %w", err)
@@ -140,6 +150,44 @@ func (d *DB) GetSystemControlPlane() (*models.ControlPlaneDeployment, bool, erro
 	item.InitialRebuildSkipped = initialRebuildSkipped != 0
 	item.NormalizeDefaults()
 	return item, true, nil
+}
+
+// MarkSystemControlPlaneRegistered records that the Controller knows this manifest, and
+// whether the rebuild that can follow a registration is not to be expected. It returns
+// false when the control plane was changed or deleted since the manifest was read.
+func (d *DB) MarkSystemControlPlaneRegistered(controllerUUID, manifestYAML string, rebuildSkipped bool) (bool, error) {
+	return d.updateControlPlaneRegistration(
+		`UPDATE system_control_plane SET controller_registered = 1, initial_rebuild_skipped = ?
+		WHERE controller_uuid = ? AND manifest_yaml = ?`,
+		boolToSQLiteInt(rebuildSkipped), controllerUUID, manifestYAML)
+}
+
+// MarkSystemControlPlaneRebuildSkipped records that the rebuild after a registration was skipped.
+func (d *DB) MarkSystemControlPlaneRebuildSkipped(controllerUUID string) (bool, error) {
+	return d.updateControlPlaneRegistration(
+		`UPDATE system_control_plane SET initial_rebuild_skipped = 1 WHERE controller_uuid = ?`, controllerUUID)
+}
+
+// ClearSystemControlPlaneRegistration forgets the registration (used on deprovision).
+func (d *DB) ClearSystemControlPlaneRegistration() error {
+	_, err := d.updateControlPlaneRegistration(
+		`UPDATE system_control_plane SET controller_registered = 0, initial_rebuild_skipped = 0`)
+	return err
+}
+
+func (d *DB) updateControlPlaneRegistration(query string, args ...any) (bool, error) {
+	if d.Conn() == nil {
+		return false, errors.New("database is closed")
+	}
+	res, err := d.Conn().Exec(query, args...)
+	if err != nil {
+		return false, fmt.Errorf("failed to update control plane registration: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to update control plane registration: %w", err)
+	}
+	return rows > 0, nil
 }
 
 func boolToSQLiteInt(v bool) int {

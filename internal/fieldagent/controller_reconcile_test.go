@@ -28,6 +28,8 @@ func minimalControlPlaneForReconcileTest(uuid string) *models.ControlPlaneDeploy
 		ObservedGeneration: 1,
 		RuntimeState:       "running",
 		Image:              "ghcr.io/datasance/controller:3.8.0-beta.0",
+
+		ControllerRegistered: true,
 	}
 }
 
@@ -57,10 +59,7 @@ func TestReconcileControllerMicroservice_SkipsInitialRebuildAfterRegister(t *tes
 		t.Fatalf("upsert control plane: %v", err)
 	}
 
-	fa := &FieldAgent{
-		controllerRegister: newControllerRegisterState(),
-	}
-	fa.controllerRegister.markSucceeded(uuid)
+	fa := &FieldAgent{}
 
 	msList := []*models.Microservice{{
 		MicroserviceUUID: uuid,
@@ -68,7 +67,7 @@ func TestReconcileControllerMicroservice_SkipsInitialRebuildAfterRegister(t *tes
 		Rebuild:          true,
 		ImageName:        cp.Image,
 	}}
-	fa.reconcileControllerMicroservice(msList)
+	fa.reconcileControllerMicroservice(msList, 0)
 
 	got, found, err := store.GetInstance().GetSystemControlPlane()
 	if err != nil || !found {
@@ -76,9 +75,6 @@ func TestReconcileControllerMicroservice_SkipsInitialRebuildAfterRegister(t *tes
 	}
 	if got.Generation != 1 {
 		t.Fatalf("expected generation unchanged at 1, got %d", got.Generation)
-	}
-	if !fa.controllerRegister.isInitialRebuildSkipped(uuid) {
-		t.Fatal("expected initial rebuild skip marker")
 	}
 
 	got, found, err = store.GetInstance().GetSystemControlPlane()
@@ -98,23 +94,19 @@ func TestReconcileControllerMicroservice_HonorsLaterRebuild(t *testing.T) {
 
 	const uuid = "cp-reconcile-pull"
 	cp := minimalControlPlaneForReconcileTest(uuid)
+	cp.InitialRebuildSkipped = true
 	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
 		t.Fatalf("upsert control plane: %v", err)
 	}
 
-	fa := &FieldAgent{
-		controllerRegister: newControllerRegisterState(),
-	}
-	fa.controllerRegister.markSucceeded(uuid)
-	fa.controllerRegister.markInitialRebuildSkipped(uuid)
-
+	fa := &FieldAgent{}
 	msList := []*models.Microservice{{
 		MicroserviceUUID: uuid,
 		IsController:     true,
 		Rebuild:          true,
 		ImageName:        cp.Image,
 	}}
-	fa.reconcileControllerMicroservice(msList)
+	fa.reconcileControllerMicroservice(msList, 0)
 
 	got, found, err := store.GetInstance().GetSystemControlPlane()
 	if err != nil || !found {
@@ -166,6 +158,8 @@ spec:
 		ObservedGeneration: 1,
 		RuntimeState:       "running",
 		Image:              runImage,
+
+		ControllerRegistered: true,
 	}
 	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
 		t.Fatalf("upsert control plane: %v", err)
@@ -178,7 +172,7 @@ spec:
 		ImageName:        "emirhandurmus/controller:3.8.0-beta.1",
 		RegistryID:       1,
 	}}
-	fa.reconcileControllerMicroservice(msList)
+	fa.reconcileControllerMicroservice(msList, 0)
 
 	got, found, err := store.GetInstance().GetSystemControlPlane()
 	if err != nil || !found {
@@ -220,6 +214,8 @@ spec:
 		ObservedGeneration: 1,
 		RuntimeState:       "running",
 		Image:              "docker.io/emirhandurmus/controller:3.8.0-beta.1",
+
+		ControllerRegistered: true,
 	}
 	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
 		t.Fatalf("upsert control plane: %v", err)
@@ -232,7 +228,7 @@ spec:
 		ImageName:        "emirhandurmus/controller:3.8.0-beta.2",
 		RegistryID:       1,
 	}}
-	fa.reconcileControllerMicroservice(msList)
+	fa.reconcileControllerMicroservice(msList, 0)
 
 	got, found, err := store.GetInstance().GetSystemControlPlane()
 	if err != nil || !found {
@@ -277,6 +273,8 @@ spec:
 		ObservedGeneration: 1,
 		RuntimeState:       "running",
 		Image:              "emirhandurmus/controller:3.8.0-beta.1",
+
+		ControllerRegistered: true,
 	}
 	if err := store.GetInstance().UpsertSystemControlPlane(cp); err != nil {
 		t.Fatalf("upsert control plane: %v", err)
@@ -289,7 +287,7 @@ spec:
 		ImageName:        "emirhandurmus/controller:3.8.0-beta.1",
 		RegistryID:       1,
 	}}
-	fa.reconcileControllerMicroservice(msList)
+	fa.reconcileControllerMicroservice(msList, 0)
 
 	got, found, err := store.GetInstance().GetSystemControlPlane()
 	if err != nil || !found {
@@ -324,6 +322,9 @@ func TestControllerRegistryDrift(t *testing.T) {
 	if !controllerRegistryDrift(1, &models.ControlPlaneManifest{}) {
 		t.Fatal("expected registry drift when manifest registry is unset")
 	}
+	if controllerRegistryDrift(2, &models.ControlPlaneManifest{}) {
+		t.Fatal("expected no registry drift for the registry that an unset one stands for")
+	}
 }
 
 // The Controller sends a rebuild request once. A restart must not repeat it.
@@ -341,6 +342,7 @@ func TestReconcileControllerMicroservice_RestartDoesNotRepeatRebuild(t *testing.
 			const uuid = "cp-reconcile-restart"
 			db := store.GetInstance()
 			cp := minimalControlPlaneForReconcileTest(uuid)
+			cp.InitialRebuildSkipped = tt.initialSkipped
 			if err := db.UpsertSystemControlPlane(cp); err != nil {
 				t.Fatal(err)
 			}
@@ -350,19 +352,13 @@ func TestReconcileControllerMicroservice_RestartDoesNotRepeatRebuild(t *testing.
 			if err := db.SaveControllerMicroservices([]*models.Microservice{ms}); err != nil {
 				t.Fatal(err)
 			}
-			initialSkipped := tt.initialSkipped
 			for range 3 { // the request, then two restarts that load the stored list
 				stored, err := db.LoadControllerMicroservices()
 				if err != nil {
 					t.Fatal(err)
 				}
-				fa := &FieldAgent{controllerRegister: newControllerRegisterState()}
-				fa.controllerRegister.markSucceeded(uuid)
-				if initialSkipped {
-					fa.controllerRegister.markInitialRebuildSkipped(uuid)
-				}
-				fa.reconcileControllerMicroservice(stored)
-				initialSkipped = true
+				fa := &FieldAgent{}
+				fa.reconcileControllerMicroservice(stored, storedMicroserviceList)
 			}
 
 			got, found, err := db.GetSystemControlPlane()

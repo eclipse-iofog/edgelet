@@ -154,7 +154,6 @@ func newReprovisionTestAgent(t *testing.T, eng engine.ContainerEngine) *FieldAge
 		orchestrator:       NewOrchestrator(client),
 		processManager:     processmanager.GetInstance(),
 		containerConfigMap: map[string]string{},
-		controllerRegister: newControllerRegisterState(),
 		ctx:                ctx,
 	}
 	fa.state.SetControllerStatus(models.ControllerStatusOK)
@@ -321,7 +320,7 @@ func TestDaemonStopDuringCleanupIsFinishedAtNextStart(t *testing.T) {
 	// Next start: the old container is still there and the engine comes up later.
 	eng.removed.Store(false)
 	upsertLocalWorkload(t, store.GetInstance(), "local-old")
-	next := &FieldAgent{config: fa.config, state: NewState(), ctx: context.Background(), controllerRegister: newControllerRegisterState()}
+	next := &FieldAgent{config: fa.config, state: NewState(), ctx: context.Background()}
 	next.state.SetControllerStatus(models.ControllerStatusNotProvisioned)
 	next.config.IOFogUUID = "agent-old" // the stop can also come before the config is cleared
 	next.resumeDeprovisionCleanup()

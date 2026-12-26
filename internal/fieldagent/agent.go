@@ -125,7 +125,7 @@ type FieldAgent struct {
 	// test hook: replaces controllerReconcile in unit tests.
 	controllerReconcileHook func() error
 
-	controllerRegister *controllerRegisterState
+	controllerRegistration controllerRegistration
 
 	upgradeScanMu               sync.Mutex
 	upgradeScanReschedule       chan struct{}
@@ -147,7 +147,6 @@ func GetInstance() *FieldAgent {
 			currentMicroservices: make([]*models.Microservice, 0),
 			registries:           make([]*models.Registry, 0),
 			containerConfigMap:   make(map[string]string),
-			controllerRegister:   newControllerRegisterState(),
 		}
 	})
 	return instance
@@ -220,7 +219,6 @@ func (fa *FieldAgent) Start() error {
 		cfg.PrivateKey = ""
 		auth.GetJWTManager().Reset()
 	}
-	fa.hydrateControllerRegisterState()
 
 	// Enforce invariant: unprovisioned agent cannot keep edge guard enabled.
 	if cfg.IOFogUUID == "" && cfg.EdgeGuardFrequency > 0 {
