@@ -1,86 +1,143 @@
 # edgelet-kube
 
-`kube/` is the module [`github.com/eclipse-iofog/edgelet-kube`](go.mod). It builds **edgelet-kube**, a single-node Kubernetes distribution for a branch or site server.
+[![CI](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci-kube.yml/badge.svg)](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci-kube.yml)
+[![License](https://img.shields.io/badge/license-EPL--2.0-blue)](../LICENSE)
 
-This tree is still in development and is not published.
+**Kubernetes for one server at a branch or site.**
 
-edgelet-kube is not the edgelet agent. It has its own binary, its own data directory, and its own service. It does not replace `edgelet`, and it does not speak the controller protocol.
+edgelet-kube is a single-node Kubernetes distribution. One binary has the control plane, containerd, crun, the network plugins and the add-ons. By default, the cluster state is in a SQLite database on the same host.
 
-## Install
+> [!NOTE]
+> edgelet-kube is in development and has no release yet. For now, [build it from source](#build-from-source).
 
-`scripts/install.sh` installs a binary you built and starts it. It works with systemd, OpenRC, SysV init, BusyBox init, runit, and s6.
+It is a separate product from [Edgelet](../README.md), the node agent for Eclipse ioFog and Datasance PoT. It has its own binary, service and data directory, and it does not connect to a Controller.
+
+## Why edgelet-kube
+
+- **Made for one node.** A small placement controller replaces the Kubernetes scheduler. Your manifests, Helm charts and `kubectl` work as usual.
+- **Pods outlive the server process.** They keep running while edgelet-kube restarts or is upgraded.
+- **Upgrades you can undo.** The installer saves the cluster and the old binary first. `--rollback` brings both back.
+- **Backup in one command.** `edgelet-kube backup` saves the cluster while it runs, and the file also restores on another host.
+- **Works without internet.** Install from a binary and an image archive.
+- **Not only systemd.** Also OpenRC, SysV init, BusyBox init, runit and s6.
+- **Confined by default.** Containers run with a seccomp filter, with AppArmor or SELinux where the host has it, and `NetworkPolicy` is enforced.
+
+## Requirements
+
+| | |
+| --- | --- |
+| System | Linux on amd64, arm64, armv7 or riscv64, with cgroup v2 |
+| Access | root |
+| Free ports | TCP 6443 and 10250. Traefik also uses 80 and 443 |
+| Swap | off |
+| Not on the same host | another Kubernetes |
+
+If cgroup v2 is not mounted on a host with OpenRC, such as Alpine, set `rc_cgroup_mode="unified"` in `/etc/rc.conf` and reboot. SELinux hosts need the package `container-selinux`, which the installer adds.
+
+## Quick start
+
+Run the commands from the directory `kube/`, with the binary that you built. The script starts the service and waits until the node is ready:
 
 ```sh
 sudo sh scripts/install.sh --bin-path=build/edgelet-kube
-sudo edgelet-kube-uninstall.sh                 # keeps the cluster data
-sudo edgelet-kube-uninstall.sh --remove-data   # deletes it, volumes included
+sudo edgelet-kube kubectl get nodes
 ```
 
-A second install is an upgrade. Pods keep running through it. The installer first saves the cluster and the old binary in `/var/lib/edgelet-kube/backup`. If that fails, nothing is changed. `--no-backup` skips it.
+Run a first workload:
 
 ```sh
-sudo sh scripts/install.sh --rollback          # goes back to before the last upgrade
+sudo edgelet-kube kubectl create deployment web --image=nginx
+sudo edgelet-kube kubectl expose deployment web --port=80 --type=NodePort
+sudo edgelet-kube kubectl get service web
 ```
 
-A rollback restores the binary and the cluster together, because an older version may not read newer data. Changes to the cluster since the upgrade are lost, and all pods restart. Volumes stay as they are. An external datastore is not restored: stop the service and put it back to the time of the upgrade with its own tools first, or the old version may not read it.
+Open `http://<host address>:<port>` with the port from the last command.
 
-`--remove-data` keeps paths that the settings move out of `/var/lib/edgelet-kube`, such as `data-dir`, and names them.
+To use `kubectl` on another computer, copy `/etc/edgelet-kube/edgelet-kube.yaml` there and replace `127.0.0.1` with the address of the host. This file gives full control of the cluster, so keep it private.
 
-| | Log | Pods at a host shutdown |
-| --- | --- | --- |
-| systemd | journal | stopped by systemd |
-| OpenRC, SysV init, BusyBox init, runit | `/var/log/edgelet-kube.log`, five files of 10 MiB | get their grace period, 60 seconds at most |
-| s6 | the same file | killed. Run `edgelet-kube stop-pods` after stopping the service to stop them cleanly |
+## What is included
 
-With another init system, let it run `edgelet-kube server` as root, signal only that process, and give it 40 seconds to stop.
+| Add-on | Purpose |
+| --- | --- |
+| `coredns` | DNS for Services and pods |
+| `local-storage` | Volumes on the disk of the host |
+| `servicelb` | Gives `LoadBalancer` Services the address of the node |
+| `traefik` | Ingress on ports 80 and 443 |
+| `cert-manager` | Certificates |
+| `metrics-server` | `kubectl top` and autoscaling |
+| `gateway-api-crd` | The Gateway API resource types |
+| `runtimes` | A RuntimeClass for each container runtime on the host |
 
-## Backup and restore
+All are on by default. Name the ones you don't need under `disable`.
+
+## Configure
+
+Settings are in `/etc/edgelet-kube/config.yaml`. The file is optional. Restart the service after a change.
+
+```yaml
+node-name: branch-014
+tls-san:
+  - k8s.branch-014.example.com
+disable:
+  - traefik
+  - cert-manager
+```
+
+Each key is also an option of `edgelet-kube server` and an environment variable, such as `EDGELET_KUBE_NODE_NAME`. Set the node name, the networks, `secrets-encryption` and `data-dir` before the first start. They can't be changed later.
+
+## Operate
+
+| Task | Command |
+| --- | --- |
+| Upgrade | `sudo sh scripts/install.sh --bin-path=<new binary>` |
+| Undo the last upgrade | `sudo sh scripts/install.sh --rollback` |
+| Back up a running cluster | `sudo edgelet-kube backup <file>` |
+| Restore, with the service stopped | `sudo edgelet-kube restore <file>` |
+| Look at containers | `sudo edgelet-kube crictl ps` |
+| Stop all pods, with the service stopped | `sudo edgelet-kube stop-pods` |
+| Uninstall, keep the data | `sudo edgelet-kube-uninstall.sh` |
+| Uninstall, delete the data and volumes | `sudo edgelet-kube-uninstall.sh --remove-data` |
+
+- A rollback discards all changes to the cluster since the upgrade, and all pods restart.
+- A backup holds the keys of the cluster, so keep it safe. It does not include volumes, images or an external database.
+
+## Documentation
+
+- [Install, upgrade, roll back and remove](../docs/edgelet-kube/installation.md), with the log and the shutdown behaviour of each init system
+- [Back up and restore](../docs/edgelet-kube/backup.md)
+- [Network policies](../docs/edgelet-kube/network-policy.md)
+- [Container security](../docs/edgelet-kube/container-security.md): seccomp, AppArmor and SELinux
+
+## Limits
+
+- **One node.** You can't add a second one. If the host is down, the cluster is down.
+- **Volumes are local.** They are on the disk of the host and are not replicated. The requested size is not enforced.
+- **IPv4 only.** IPv6 traffic from and to pods is dropped.
+- **Simple placement.** Requests, node selectors, node affinity, taints and host ports count. Pod affinity, anti-affinity and topology spread are ignored, and a pod with a higher priority does not push out another one.
+
+## Build from source
+
+Run these from the root of the repository. On a Debian or Ubuntu host, the first command installs the C toolchain with `apt`. You also need the Go version in [`go.mod`](go.mod).
 
 ```sh
-sudo edgelet-kube backup /mnt/usb/site-1.backup     # while the server runs
-sudo systemctl stop edgelet-kube                    # restore needs a stopped server
-sudo edgelet-kube restore /mnt/usb/site-1.backup
-sudo systemctl start edgelet-kube
+sudo TARGETARCH=amd64 ./scripts/install-embed-build-deps
+ARCH=amd64 bash kube/scripts/build.sh
 ```
 
-- The backup has the cluster database, the certificates and keys, the encryption key of the Secrets, and the settings in `/etc/edgelet-kube`. **Anyone who has the file controls the cluster.** It is readable by root only. Keep copies in a safe place.
-- Volumes, images, and an external datastore are not in it. Back them up with their own tools.
-- `restore` checks the whole file before it changes anything. Then it stops the pods and puts the backup in place, the settings included. What was there before stays beside it with the ending `.before-restore`, until the next restore.
-- After a restore that was interrupted, the next start of the server finishes it.
-- A backup also works on another host, with the same or a newer version of edgelet-kube. Install with `--no-start` and restore. If `node-ip` or `advertise-address` is set, change it in the restored settings. Then start. Do not run both hosts at the same time.
-- A node keeps the name of its first start, also after a new host name or on another host. A `node-name` that differs from it is an error.
-
-## NetworkPolicy
-
-The server enforces `NetworkPolicy` objects. The rules are in the kernel (iptables and ipset), so they stay active while the server is stopped or upgraded. `disable-network-policy: true` turns this off, and the next start removes the rules.
-
-- A new pod can open connections for a short time, until its address is known. A connection that is already open stays open when a policy changes.
-- The node itself always reaches its pods, for example for health checks.
-- The pod network is IPv4 only. IPv6 traffic from and to pods is dropped, because it would pass around the policies. For this, the server sets the sysctl `net.bridge.bridge-nf-call-ip6tables` on hosts with IPv6. With `protect-kernel-defaults`, set it yourself.
-- If the kernel has no ipset support, pods run, but policies have no effect. The server logs an error at the start, and the installer warns.
-
-## How containers are confined
-
-| | Default | Setting |
-| --- | --- | --- |
-| seccomp | containers that name no profile get the default filter of containerd | `seccomp-default: false` turns it off |
-| AppArmor | the default profile of containerd, where the host has AppArmor and `apparmor_parser` | |
-| SELinux | every pod gets a label of its own, where the host has SELinux and our policy | `selinux: false` turns it off |
-
-Privileged containers get none of this. The server logs what is on, and warns when something is missing.
-
-SELinux needs the package `container-selinux`. The install script installs it, and then loads a small policy module of our own. Without the module the server does not start on a host that enforces SELinux. On a permissive host it starts and warns.
+For an arm64 host, use `arm64` in both lines. On macOS you only need Docker, and one command:
 
 ```sh
-sudo edgelet-kube selinux status
-sudo edgelet-kube selinux install   # again after a change of data-dir or default-local-storage-path
+bash kube/scripts/build.sh --arch=arm64
 ```
 
-The data directory and the storage directory can't be behind a symbolic link on such a host. Use the real path in the settings, or a bind mount.
+The result is `kube/build/edgelet-kube`.
 
-A directory of the host that a pod mounts with `hostPath` needs a container label:
+## Help and contributing
 
-```sh
-sudo semanage fcontext -a -t container_file_t '/srv/app(/.*)?'
-sudo restorecon -R /srv/app
-```
+- Report a problem in the [issues](https://github.com/eclipse-iofog/edgelet/issues). Add the output of `edgelet-kube kubectl version`, the Linux distribution and the init system.
+- Report a security problem as described in [SECURITY.md](../SECURITY.md), not in an issue.
+- See [CONTRIBUTING.md](../CONTRIBUTING.md) before you open a pull request.
+
+## License
+
+[EPL-2.0](../LICENSE)

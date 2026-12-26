@@ -64,6 +64,19 @@ Binaries are published from two repositories:
 
 Both publish the same tags and artifacts. Each release's `install.sh` downloads from the repository that published it. To download from another repository, set `EDGELET_GITHUB_REPO`.
 
+### Container images
+
+Each release also has a multi-arch Linux image for `amd64`, `arm64`, `arm` and `riscv64`:
+
+| Publisher | Image |
+| --- | --- |
+| Eclipse ioFog | `ghcr.io/eclipse-iofog/edgelet:<version>` |
+| Datasance | `ghcr.io/datasance/edgelet:<version>` |
+
+The image tag is the release tag without the leading `v`. See [Deploy Edgelet in production](deployment.md#container-image-linux) for how to run the image.
+
+### Build the binaries yourself
+
 To build the release binaries yourself, run `make release-binaries VERSION=<tag>`. The output goes to `dist/`.
 
 The fat runtime in the Linux bundle is statically linked by default (`STATIC_BUILD=true`), so one binary runs on glibc and musl systems such as Alpine and OpenWrt. CI runs `scripts/check-embed-static.sh` after packaging to confirm it.
