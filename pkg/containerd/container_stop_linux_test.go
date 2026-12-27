@@ -245,3 +245,44 @@ func TestReapManagedShims_ReportsContainersThatDoNotEnd(t *testing.T) {
 		t.Fatalf("error does not name the process: %v", err)
 	}
 }
+
+func TestStopContainerProcesses(t *testing.T) {
+	root := fmt.Sprintf(overlayRootLine, edgeletSnapshots)
+	start := func() *exec.Cmd {
+		cmd := exec.Command("sleep", "60")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		return cmd
+	}
+	leftover, other := start(), start()
+	useFakeProc(t, nil, []fakeProcess{
+		{pid: leftover.Process.Pid, parent: 1, cgroup: "0::/k8s.io/leftover\n", mountinfo: root},
+		{pid: other.Process.Pid, parent: 1, cgroup: "0::/k8s.io/other\n", mountinfo: root},
+	})
+	ended := make(chan struct{})
+	go func() {
+		_ = leftover.Wait()
+		_ = os.RemoveAll(filepath.Join(containerProcRoot, strconv.Itoa(leftover.Process.Pid)))
+		close(ended)
+	}()
+
+	// Without an ID, nothing may be stopped.
+	if err := StopContainerProcesses(""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+		t.Fatal("a call without a container ID stopped a container")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if err := StopContainerProcesses("leftover"); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	if err := other.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("the process of another container was stopped: %v", err)
+	}
+}

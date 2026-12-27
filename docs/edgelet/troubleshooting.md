@@ -362,7 +362,7 @@ sudo install -m 0755 <unpacked-archive>/containerd-shim-runc-v2 /usr/local/bin/
 
 Symptoms: microservice status or `errorMessage` is `volume in use by a leftover process`; a new container logs `Cannot lock file` or another exclusive-lock error and exits (databases that exclusive-lock a file often do this). Common after an upgrade or a stop whose drain did not verify. The volume files are still on disk. A host process still has them open.
 
-The processes of a microservice normally end with its container. The holder is usually something else on the host, for example a backup job or a `sqlite3` or `tail -f` session on a volume file. When both versions can hand microservices over, `install.sh --upgrade --drain` stops the microservices, but not such a process.
+The processes of a microservice normally end with its container. When only the shim was killed, they run on, and Edgelet ends them before it creates the container again. The holder is usually something else on the host, for example a backup job or a `sqlite3` or `tail -f` session on a volume file. When both versions can hand microservices over, `install.sh --upgrade --drain` stops the microservices, but not such a process.
 
 A container of another engine that mounts the volume directory can hold a file too. Edgelet usually can't detect it, because the process sees the file under another path. The microservice then starts without the wait text and can fail with the lock error.
 

@@ -233,8 +233,8 @@ func (cm *ContainerManager) updateContainer(ctx context.Context, ms *models.Micr
 		Message: "update remove phase",
 	})
 	if err := cm.RemoveContainerByMicroserviceUUID(ctx, ms.MicroserviceUUID, withCleanup, withCleanup); err != nil {
-		cm.logger.Warnf("Error removing old container: %v", err)
-		// Continue anyway
+		// A new container next to the old one could write to the same files.
+		return fmt.Errorf("remove old container: %w", err)
 	}
 
 	// Step 3: Create and start from the image already on disk.
