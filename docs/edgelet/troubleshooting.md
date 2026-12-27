@@ -290,7 +290,7 @@ Checks:
    edgelet auth whoami -o json
    ```
 
-3. After provisioning, ensure you are not sending an unsigned bootstrap JWT.
+3. Scripts must read the token file for each request. The token changes every few minutes and after a restart, a provision or a deprovision. Edgelet accepts only tokens that it signed itself.
 
 4. Regenerate PKI only when directed: mismatched CA breaks existing CLI sessions.
 
@@ -325,7 +325,7 @@ Checks:
 
 2. Socket override: if using `--socket`, path must match `/run/edgelet/edgelet.sock`.
 
-3. Firewall: EdgeletAPI listens on localhost/TLS; remote access is not the default operator path.
+3. Firewall: EdgeletAPI listens on port 54321 of all addresses of the node, with TLS. Remote access is not the default operator path, so close the port to other machines. Keep it open on the loopback interface for the CLI, and from the microservice networks for microservices that use the API.
 
 ## External Docker / Podman
 

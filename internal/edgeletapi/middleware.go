@@ -20,8 +20,7 @@ var (
 )
 
 // authMiddlewareV1 validates EdgeletAPI v1 JWTs.
-// In unprovisioned mode, unsigned bootstrap JWTs are accepted.
-// In provisioned mode, unsigned JWTs are rejected and signed JWTs are required.
+// Unsigned JWTs are rejected in every state of the node.
 func authMiddlewareV1(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
@@ -117,7 +116,7 @@ func mapJWTValidationReasonCode(err error) string {
 		return reasonAudienceMismatch
 	case strings.Contains(msg, "invalid token use"):
 		return reasonTokenUseMismatch
-	case strings.Contains(msg, "unsigned jwt not allowed"), strings.Contains(msg, "only unsigned bootstrap jwt is allowed"):
+	case strings.Contains(msg, "unsigned jwt not allowed"):
 		return reasonUnsignedRejected
 	case strings.Contains(msg, "signed jwt validation failed"):
 		return reasonSignatureRequired

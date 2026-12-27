@@ -45,27 +45,110 @@ func createEd25519JWKBase64(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(jwkJSON)
 }
 
-func TestValidateLocalJWT_UnprovisionedAllowsUnsignedBootstrapToken(t *testing.T) {
+// A token without a signature, or signed with a key of someone else, is refused in every
+// state of the node. The Controller connection plays no part in this check.
+func TestValidateLocalJWT_RejectsForeignTokensInEveryState(t *testing.T) {
+	openTestSQLite(t)
+	cfg := config.GetInstance()
+	t.Cleanup(func() {
+		cfg.IOFogUUID, cfg.PrivateKey = "", ""
+		GetJWTManager().Reset()
+	})
+
+	claims := bootstrapClaims()
+	claims["sub"] = bootstrapEdgeletAPISubject
+	unsigned, err := jwt.NewWithClaims(jwt.SigningMethodNone, claims).SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, foreignKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(foreignKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	joined := ""
+	states := []struct {
+		name  string
+		enter func()
+	}{
+		{"never joined", func() { cfg.IOFogUUID = "" }},
+		{"UUID without a private key", func() { cfg.IOFogUUID = "agent-uuid" }},
+		{"joined", func() {
+			if err := store.GetInstance().UpsertAgentPrivateKey(createEd25519JWKBase64(t)); err != nil {
+				t.Fatal(err)
+			}
+			token, _, _, _, err := GetJWTManager().GenerateEdgeletAPITokenJWT("", 10*time.Minute, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined = token
+		}},
+		{"deprovisioned", func() {
+			if err := store.GetInstance().DeleteAgentPrivateKey(); err != nil {
+				t.Fatal(err)
+			}
+			cfg.IOFogUUID, cfg.PrivateKey = "", ""
+		}},
+	}
+	bootstrap, err := GenerateBootstrapEdgeletAPIJWT(10 * time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states {
+		GetJWTManager().Reset()
+		state.enter()
+		for name, token := range map[string]string{"unsigned": unsigned, "signed with another key": foreign} {
+			if _, err := ValidateEdgeletAPIJWT(token); err == nil {
+				t.Errorf("%s: %s token accepted", state.name, name)
+			}
+		}
+		_, err := ValidateEdgeletAPIJWT(bootstrap)
+		if state.name == "joined" && err == nil {
+			t.Error("joined: bootstrap token accepted")
+		}
+		if state.name != "joined" && err != nil {
+			t.Errorf("%s: bootstrap token refused: %v", state.name, err)
+		}
+	}
+	if _, err := ValidateEdgeletAPIJWT(joined); err == nil {
+		t.Error("deprovisioned: token from before the deprovision accepted")
+	}
+}
+
+// The clock of a node can jump in both directions at the first time synchronization.
+func TestValidateLocalJWT_UnprovisionedAcceptsOwnTokenAfterClockChange(t *testing.T) {
 	cfg := config.GetInstance()
 	cfg.IOFogUUID = ""
 	cfg.PrivateKey = ""
 
-	token := jwt.NewWithClaims(jwt.SigningMethodNone, bootstrapClaims())
-	tokenString, err := token.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	key, err := bootstrapSigningKey()
 	if err != nil {
-		t.Fatalf("failed to sign unsigned bootstrap token: %v", err)
+		t.Fatal(err)
 	}
-
-	result, err := ValidateEdgeletAPIJWT(tokenString)
-	if err != nil {
-		t.Fatalf("expected unsigned bootstrap token to be accepted while unprovisioned, got %v", err)
-	}
-	if result == nil || result.Alg != "none" {
-		t.Fatalf("expected alg=none validation result, got %#v", result)
+	for _, jump := range []int64{-3600, 3600} {
+		claims := bootstrapClaims()
+		for _, name := range []string{"iat", "nbf", "exp"} {
+			at, ok := claims[name].(int64)
+			if !ok {
+				t.Fatalf("claim %s is not a number", name)
+			}
+			claims[name] = at + jump
+		}
+		token, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ValidateEdgeletAPIJWT(token); err != nil {
+			t.Errorf("token issued %d seconds from now refused: %v", jump, err)
+		}
 	}
 }
 
-func TestValidateLocalJWT_UnprovisionedRejectsSignedToken(t *testing.T) {
+func TestValidateLocalJWT_UnprovisionedRejectsOtherSigningMethod(t *testing.T) {
 	cfg := config.GetInstance()
 	cfg.IOFogUUID = ""
 	cfg.PrivateKey = ""
@@ -77,7 +160,7 @@ func TestValidateLocalJWT_UnprovisionedRejectsSignedToken(t *testing.T) {
 	}
 
 	if _, err := ValidateEdgeletAPIJWT(tokenString); err == nil {
-		t.Fatal("expected signed token rejection while unprovisioned")
+		t.Fatal("expected rejection of another signing method while unprovisioned")
 	}
 }
 
