@@ -190,6 +190,7 @@ func TestWriteConfigUsesCrun(t *testing.T) {
 		`runtime_type = "io.containerd.runc.v2"`,
 		"SystemdCgroup = true",
 		`snapshotter = "overlayfs"`,
+		`stats_collect_period = "10s"`,
 		settings.CrunBinary,
 		settings.ShimBinary,
 		settings.Socket,
