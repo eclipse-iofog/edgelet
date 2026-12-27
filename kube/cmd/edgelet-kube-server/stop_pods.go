@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	containersv1 "github.com/containerd/containerd/api/services/containers/v1"
 	runtimev1 "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/eclipse-iofog/edgelet-kube/internal/boot"
@@ -51,7 +52,7 @@ func stopPods(remove bool) error {
 		return err
 	}
 	known := cleanup.ReadTasks(paths.ContainerdState)
-	podErr := endPods(ctx, loaded, remove)
+	stored, podErr := endPods(ctx, loaded, remove)
 	if errors.Is(podErr, boot.ErrRunning) || !remove {
 		return podErr
 	}
@@ -68,15 +69,16 @@ func stopPods(remove bool) error {
 		PodCIDR: loaded.NodePodCIDR,
 		LogDir:  logDir,
 		Log:     os.Stdout,
-	}, known); err != nil {
+	}, append(known, stored...)); err != nil {
 		return fmt.Errorf("clean up: %w", err)
 	}
 	return nil
 }
 
-func endPods(ctx context.Context, loaded config.Server, remove bool) error {
+// endPods returns the containers that containerd knew before.
+func endPods(ctx context.Context, loaded config.Server, remove bool) ([]cleanup.Task, error) {
 	if _, err := os.Stat(paths.ContainerdRoot); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	driver, _ := cgroup.Detect()
 	// Containerd writes many lines. They matter only when it does not start.
@@ -90,21 +92,22 @@ func endPods(ctx context.Context, loaded config.Server, remove bool) error {
 		if lines := log.last(5); lines != "" {
 			_, _ = fmt.Fprintf(os.Stderr, "Last lines of containerd:\n%s", lines)
 		}
-		return err
+		return nil, err
 	}
 	defer end()
 	conn, err := containerd.Dial(socket)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
-	return cleanup.Pods{
+	stored, listErr := cleanup.StoredTasks(ctx, containersv1.NewContainersClient(conn))
+	return stored, errors.Join(listErr, cleanup.Pods{
 		Runtime:  runtimev1.NewRuntimeServiceClient(conn),
 		MaxGrace: maxPodGrace,
 		Remove:   remove,
 		LogDir:   logDir,
 		Log:      os.Stdout,
-	}.StopPods(ctx)
+	}.StopPods(ctx))
 }
 
 // lockedBuffer keeps what several writers send.
