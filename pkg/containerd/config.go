@@ -204,7 +204,7 @@ func readLastKnownGoodConfig(configPath string) ([]byte, error) {
 // Uses config version 4 (containerd v2.3+) with server plugins under plugins.*
 // and registers crun handlers backed by crun.
 func generateConfig() map[string]any {
-	shimRuncPath := filepath.Join(constants.EdgeletContainerdBinDir, "containerd-shim-runc-v2")
+	shimRuncPath := constants.EdgeletContainerdShimPath
 	crunPath := filepath.Join(constants.EdgeletContainerdBinDir, "crun")
 
 	policy := cgroups.GetGlobalPolicy()
@@ -225,7 +225,7 @@ func generateConfig() map[string]any {
 		"crun": map[string]any{
 			"runtime_type":                    "io.containerd.runc.v2",
 			"runtime_path":                    shimRuncPath,
-			"pod_annotations":                 []string{"iofog.network"},
+			"pod_annotations":                 []string{"iofog.network", "io.containerd.runc.v2.group"},
 			"container_annotations":           []string{},
 			"privileged_without_host_devices": false,
 			"privileged_without_host_devices_all_devices_allowed": false,
@@ -391,7 +391,7 @@ func generateConfig() map[string]any {
 
 func appendDiscoveredRuntimes(runtimes map[string]any, systemdCgroup bool) {
 	catalog := BuildRuntimeCatalog()
-	shimRuncPath := filepath.Join(constants.EdgeletContainerdBinDir, "containerd-shim-runc-v2")
+	shimRuncPath := constants.EdgeletContainerdShimPath
 	slices.SortFunc(catalog, func(a, b RuntimeCatalogEntry) int {
 		return cmp.Compare(a.Handler, b.Handler)
 	})
