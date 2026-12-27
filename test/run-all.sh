@@ -58,37 +58,37 @@ done
 run_suite() {
     case "${SUITE}" in
         workload-continuity)
-            exec "${REPO_ROOT}/test/workload-continuity/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/workload-continuity/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         control-plane)
-            exec "${REPO_ROOT}/test/control-plane/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/control-plane/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         embedded)
-            exec "${REPO_ROOT}/test/embedded/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/embedded/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         embedded-cgroup-v1)
-            exec "${REPO_ROOT}/test/embedded/run-all-cgroup-v1.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/embedded/run-all-cgroup-v1.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         engine-lifecycle)
-            exec "${REPO_ROOT}/test/engine-lifecycle/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/engine-lifecycle/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         image-pull-failure)
-            exec "${REPO_ROOT}/test/image-pull-failure/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/image-pull-failure/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         init)
-            exec "${REPO_ROOT}/test/init/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/init/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         lifecycle)
-            exec "${REPO_ROOT}/test/lifecycle/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/lifecycle/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         edgelet-kube)
-            exec "${REPO_ROOT}/test/edgelet-kube/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/edgelet-kube/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         edgelet-kube-lifecycle)
-            exec "${REPO_ROOT}/test/edgelet-kube/lifecycle/run-all.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/edgelet-kube/lifecycle/run-all.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         nested-docker)
-            exec "${REPO_ROOT}/test/embedded/run-all-nested-docker.sh" "${FORWARD_ARGS[@]}"
+            exec "${REPO_ROOT}/test/embedded/run-all-nested-docker.sh" ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}
             ;;
         unit)
             cd "${REPO_ROOT}"

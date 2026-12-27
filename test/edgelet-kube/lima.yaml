@@ -8,6 +8,10 @@ cpus: 4
 memory: "8GiB"
 disk: "40GiB"
 
+containerd:
+  system: false
+  user: false
+
 images:
   - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-amd64.img"
     arch: "x86_64"

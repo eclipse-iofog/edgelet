@@ -23,13 +23,15 @@ mounts:
   - location: "~"
     writable: false
 
-# install.sh adds container-selinux itself, so it is not installed here.
+# install.sh adds container-selinux itself, so it is not installed here. It
+# doesn't add br_netfilter, which the cloud image lacks.
 provision:
   - mode: system
     script: |
       #!/bin/bash
       set -eux
       test "$(getenforce)" = Enforcing
+      dnf install -y "kernel-modules-extra-$(uname -r)"
       echo ready >/var/tmp/edgelet-kube-vm-ready
 
 networks:
