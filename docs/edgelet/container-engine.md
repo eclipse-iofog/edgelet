@@ -48,7 +48,7 @@ Edgelet reconciles a workload when:
 - a backoff or a volume wait is due;
 - a catalog item it needs becomes ready or fails.
 
-A full compare also runs about once a minute.
+A full compare also runs: every 5 minutes with the embedded engine, and about once a minute with Docker or Podman. In between, Edgelet looks once a minute for workloads that do not run as configured.
 
 With the embedded engine and a healthy event stream, Edgelet doesn't inspect idle workloads on a timer. If the event stream is down, it inspects them every 5 seconds until the stream recovers. With Docker and Podman, Edgelet checks every 5 seconds whether each container is running. CPU and memory figures in status refresh about every 10 seconds.
 

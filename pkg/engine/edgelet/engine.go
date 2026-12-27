@@ -419,6 +419,24 @@ func (e *Engine) GetAllContainers() ([]engine.Container, error) {
 	return out, nil
 }
 
+// RunningMicroserviceUUIDs returns the microservices with a running container. It is one
+// request, which containerd answers from memory.
+func (e *Engine) RunningMicroserviceUUIDs() (map[string]struct{}, error) {
+	containers, err := e.criClient.ListContainers(e.ctx(), &runtimeapi.ContainerFilter{
+		State: &runtimeapi.ContainerStateValue{State: runtimeapi.ContainerState_CONTAINER_RUNNING},
+	})
+	if err != nil {
+		return nil, err
+	}
+	uuids := make(map[string]struct{}, len(containers))
+	for _, c := range containers {
+		if uuid := workloadmeta.MicroserviceUIDFromLabels(c.GetLabels()); uuid != "" {
+			uuids[uuid] = struct{}{}
+		}
+	}
+	return uuids, nil
+}
+
 // CreateContainer creates the container via CRI: RunPodSandbox (CNI managed by containerd)
 // then CreateContainer. It does NOT start the container — that is deferred to StartContainer.
 func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (string, error) {

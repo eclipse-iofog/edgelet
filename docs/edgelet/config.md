@@ -194,7 +194,7 @@ These are computed at load time: no YAML keys:
 | Ping Controller | 30s | Connectivity |
 | Registry monitor | 60s | Registry health |
 | Healthcheck interval | 30s | Embedded engine healthchecks |
-| Reconcile full compare | ~60s | Spec/env drift sweep ([Process manager module](modules/processmanager.md)) |
+| Reconcile full compare | 5 min; 60s with Docker or Podman | Spec/env drift sweep ([Process manager module](modules/processmanager.md)) |
 
 Do not confuse with `statusFrequency` / `changeFrequency`: those are operator-tunable Controller poll intervals.
 

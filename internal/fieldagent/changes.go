@@ -82,6 +82,9 @@ func (fa *FieldAgent) processChanges(changes map[string]any) bool {
 				if err := fa.loadRegistries(false); err != nil {
 					logging.LogError(moduleName, "Unable to update registries", err)
 					resetChanges = false
+				} else if registries && fa.processManager != nil {
+					// The URL of a registry is part of what a container is compared with.
+					fa.processManager.Update()
 				}
 			}
 		}

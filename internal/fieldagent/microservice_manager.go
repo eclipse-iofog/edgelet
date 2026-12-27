@@ -70,6 +70,7 @@ func (fa *FieldAgent) SetCurrentMicroservices(microservices []*models.Microservi
 // Only workloads whose desired spec changed are marked for reconcile.
 func (fa *FieldAgent) setLatestMicroservices(microservices []*models.Microservice) {
 	marked := fa.replaceLatestMicroservices(microservices)
+	fa.microserviceListLoaded.Store(true)
 	if len(marked) == 0 {
 		return
 	}
@@ -82,6 +83,12 @@ func (fa *FieldAgent) setLatestMicroservices(microservices []*models.Microservic
 	for _, uuid := range marked {
 		pm.MarkReconcile(uuid)
 	}
+}
+
+// MicroserviceListKnown reports whether an empty list of microservices means that there
+// are none. On a provisioned agent, that takes a list from the store or the Controller.
+func (fa *FieldAgent) MicroserviceListKnown() bool {
+	return fa.microserviceListLoaded.Load() || fa.NotProvisioned()
 }
 
 // setRegistries sets the registries (internal use)

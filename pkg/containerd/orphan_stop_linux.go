@@ -121,16 +121,17 @@ func findContainerdChildPIDs() ([]int, error) {
 		if convErr != nil || pid <= 1 {
 			continue
 		}
-		cmdline, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-		if readErr != nil {
-			continue
-		}
-		text := strings.ReplaceAll(string(cmdline), "\x00", " ")
-		if strings.Contains(text, containerdChildArg) {
+		if IsEmbeddedContainerdChild(pid) {
 			pids = append(pids, pid)
 		}
 	}
 	return pids, nil
+}
+
+// IsEmbeddedContainerdChild reports whether pid runs as the containerd of Edgelet.
+func IsEmbeddedContainerdChild(pid int) bool {
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	return err == nil && strings.Contains(string(cmdline), containerdChildArg)
 }
 
 // EmbeddedContainerdPID returns the containerd that a running Edgelet process
