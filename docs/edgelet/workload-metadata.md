@@ -81,7 +81,7 @@ Non-identity state on containerd workloads (not part of LabelSpec):
 ### TZ policy
 
 - If the user env already contains `TZ`, that value is preserved.
-- Otherwise Edgelet injects `TZ` from config (`timeZone`), default `UTC`.
+- Otherwise Edgelet injects `TZ` from config (`timeZone`), default `Etc/UTC`.
 
 ### Reserved env vars
 
@@ -141,7 +141,7 @@ env:
   - EDGELET_SCOPE=managed
   - EDGELET_RUNTIME_ENGINE=docker
   - EDGELET_ROLE=workload
-  - TZ=UTC
+  - TZ=Etc/UTC
 ```
 
 ### Local deploy (`edgelet ms` / `edgelet deploy -f`)

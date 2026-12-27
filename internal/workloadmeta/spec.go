@@ -47,6 +47,10 @@ const (
 	LabelHealthcheck = "edgelet.iofog.org/healthcheck"
 )
 
+// DefaultTimeZone is the time zone of a node that sets none. The Controller has the
+// same default, so its config does not change the time zone of such a node.
+const DefaultTimeZone = "Etc/UTC"
+
 const (
 	EnvMicroserviceUID  = "EDGELET_MICROSERVICE_UID"
 	EnvMicroserviceName = "EDGELET_MICROSERVICE_NAME"
