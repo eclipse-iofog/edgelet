@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,8 @@ const (
 
 const (
 	AnnotationIofogNetwork = "iofog.network"
+	// AnnotationShimGroup makes the runc shim serve all pods of a group in one process.
+	AnnotationShimGroup = "io.containerd.runc.v2.group"
 )
 
 type CNINetworkSelection struct {
@@ -511,6 +514,34 @@ func ResolveRuntimeHandler(ms *models.Microservice, runtimeClasses []*models.Loc
 		return "", fmt.Errorf("%w: %s", ErrUnknownRuntimeClass, requested)
 	}
 	return RuntimeHandlerCrun, nil
+}
+
+// ShimGroups is the number of shims that the microservices share. A shim that ends
+// restarts the microservices of its group only.
+const ShimGroups = 4
+
+// ShimGroup returns the number of the group that shares a shim with the microservice,
+// or false when it gets a shim of its own.
+//
+// The router, NATS and the controller have their own, because other microservices need
+// them. The annotation is one of the runc shim, so other runtimes keep their own too.
+func ShimGroup(ms *models.Microservice, runtimeHandler string) (int, bool) {
+	if ms == nil || runtimeHandler != RuntimeHandlerCrun || ms.IsRouter || ms.IsNats || ms.IsController {
+		return 0, false
+	}
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(ms.MicroserviceUUID))
+	return int(hash.Sum32() % ShimGroups), true
+}
+
+// SetShimGroup puts the pod into a shim group. A pod joins the shim that already runs for
+// its group, so shimID has to change with the shim binary. Otherwise a new pod would run
+// under the shim of an earlier version.
+func SetShimGroup(pod *runtimeapi.PodSandboxConfig, shimID string, group int) {
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	pod.Annotations[AnnotationShimGroup] = fmt.Sprintf("edgelet-%s-%d", shimID, group)
 }
 
 // GetRuntimeHandler returns the CRI runtime handler for the microservice.

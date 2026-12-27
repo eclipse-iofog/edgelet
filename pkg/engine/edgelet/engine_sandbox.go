@@ -40,7 +40,7 @@ func (e *Engine) runPodSandboxWithRecovery(ctx context.Context, podConfig *runti
 		return "", err
 	}
 	e.preflightReleasePodSandbox(ctx, msUUID)
-	sandboxID, err := e.criClient.RunPodSandbox(ctx, podConfig, runtimeHandler)
+	sandboxID, err := e.runPodSandbox(ctx, podConfig, runtimeHandler)
 	if err == nil {
 		return sandboxID, nil
 	}
@@ -53,7 +53,7 @@ func (e *Engine) runPodSandboxWithRecovery(ctx context.Context, podConfig *runti
 		if err := processmanager.ErrIfDataPlaneDrainHold(); err != nil {
 			return "", err
 		}
-		return e.criClient.RunPodSandbox(ctx, podConfig, runtimeHandler)
+		return e.runPodSandbox(ctx, podConfig, runtimeHandler)
 	}
 	return "", err
 }

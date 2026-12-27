@@ -102,6 +102,11 @@ type Engine struct {
 	execSessions        sync.Map                  // containerID -> []string (active exec IDs)
 	execToCont          sync.Map                  // execID -> containerID (for removal on StopExecSession)
 	dnsResolver         *dnsresolver.Resolver
+	shimPath            string
+	shimIDOnce          sync.Once
+	shimID              string // identifies the shim binary, see shareShim
+	shimGroupMu         sync.Mutex
+	shimGroupTurns      map[string]chan struct{} // shim group -> full while a pod of it starts
 	runtimeEventsCancel context.CancelFunc
 	// runtimeEventHooks feeds container events in tests without a live containerd.
 	runtimeEventHooks *runtimeEventHooks
@@ -120,6 +125,7 @@ func New(logDir string) *Engine {
 	}
 	return &Engine{
 		logDir:       logDir,
+		shimPath:     constants.EdgeletContainerdShimPath,
 		store:        newStateStore(),
 		pendingExecs: make(map[string]*pendingExec),
 		runningProcs: make(map[string]client.Process),
@@ -490,6 +496,7 @@ func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (stri
 
 	logDirectory, logPath := cri.LogPathsForCRI(e.logDir, ms.MicroserviceUUID)
 	podConfig := cri.PodSandboxConfigFromMicroservice(ms, hostname, logDirectory, cfg.IOFogUUID)
+	e.shareShim(podConfig, ms, runtimeHandler)
 
 	sandboxStart := time.Now()
 	sandboxID, err := e.runPodSandboxWithRecovery(ctx, podConfig, runtimeHandler, ms.MicroserviceUUID)

@@ -83,6 +83,16 @@ The extracted `bin/` directory contains:
 - `crun`, the default low-level runtime;
 - the CNI plugins `bridge`, `host-local`, `portmap` and `loopback`.
 
+### Shims
+
+A shim is the process between containerd and running containers. It keeps them running while containerd restarts. Microservices on the default runtime share four shims, which saves about 4 MiB of memory for each microservice beyond the fourth. Edgelet picks the shim from the UUID of the microservice.
+
+The router, NATS and the Controller each have a shim of their own, because other microservices need them. WebAssembly microservices and those with another RuntimeClass have their own too.
+
+When a shim ends unexpectedly, Edgelet starts all microservices of that shim again. The others keep running.
+
+### Runtime directories
+
 The usual containerd roots are:
 
 ```toml
@@ -304,7 +314,7 @@ To upgrade shims without reconfiguring Edgelet:
 2. Copy the new shim binaries into the active bundle's `bin/` directory.
 3. Run `systemctl start edgelet`.
 
-A running microservice keeps its old shim until it is created again.
+A running microservice keeps its old shim until it is created again. Old and new shims can run side by side until then.
 
 Catalog runtimes registered in `/var/lib/edgelet-containerd/config.toml` pick up new shims on `PATH` only after this restart.
 
