@@ -308,9 +308,34 @@ cp "$work/config.yaml" "$ROOT/etc/edgelet-kube/config.yaml"
 mv "$ROOT/sys" "$work/sys"
 : >"$work/systemctl.log"
 
-echo "kernel without ipset support"
+echo "kernel without br_netfilter"
 modules=$ROOT/lib/modules/$(uname -r)
 mkdir -p "$modules/kernel"
+: >"$modules/modules.builtin"
+sh "$bin/edgelet-kube-uninstall.sh" --init=systemd >"$work/out" 2>&1 || fail "uninstall before the check of br_netfilter"
+: >"$work/systemctl.log"
+bridge_install() { sh "$install" --init=systemd --bin-path="$work/binary" --no-start >"$work/out" 2>&1; }
+if bridge_install; then fail "an install without br_netfilter succeeded"; fi
+need "br_netfilter is missing for the running kernel $(uname -r)" "$work/out"
+[ ! -e "$bin/edgelet-kube" ] && [ ! -s "$work/systemctl.log" ] || fail "a refused install changed the host"
+printf '#!/bin/sh\ncase $1 in -r) echo 6.12.0-1.el10.aarch64 ;; *) echo Linux ;; esac\n' >"$work/stubs/uname"
+chmod 0755 "$work/stubs/uname"
+mv "$modules" "$ROOT/lib/modules/6.12.0-1.el10.aarch64"
+if bridge_install; then fail "an install without the package of br_netfilter succeeded"; fi
+need 'dnf install kernel-modules-extra-6.12.0-1.el10.aarch64' "$work/out"
+rm "$work/stubs/uname"
+mv "$ROOT/lib/modules/6.12.0-1.el10.aarch64" "$modules"
+mkdir -p "$ROOT/proc/sys/net/bridge"
+: >"$ROOT/proc/sys/net/bridge/bridge-nf-call-iptables"
+bridge_install || fail "br_netfilter that is loaded was not found"
+rm -r "$ROOT/proc"
+: >"$modules/kernel/br_netfilter.ko.xz"
+bridge_install || fail "br_netfilter as a file was not found"
+rm "$modules/kernel/br_netfilter.ko.xz"
+echo "kernel/net/bridge/br_netfilter.ko" >"$modules/modules.builtin"
+bridge_install || fail "br_netfilter in the kernel was not found"
+
+echo "kernel without ipset support"
 for module in ip_set ip_set_hash_ip ip_set_hash_net xt_physdev xt_multiport; do
 	echo "kernel/net/$module.ko" >>"$modules/modules.builtin"
 done
