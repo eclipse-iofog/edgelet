@@ -22,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Building an image archive:** `scripts/package-airgap` no longer stops with `content digest ... not found` when `ctr` and containerd are version 2. It needs containerd 1.7 or later.
+- **`ip netns` on the host:** pods can be stopped after `ip netns add` ran on the host with iproute2 7.0 or later, as on AlmaLinux 10. Before, pods that ran at that time stayed in `Terminating`, and an uninstall stopped with `device or resource busy`. The server now makes `/run/netns` a shared mount at its start. If network namespaces are there already, for example those of running pods, it leaves the directory as it is until the next reboot, and logs that. An uninstall now also works in that case. If `ip netns` namespaces are left on the host, it names one to delete first.
+- **Restore with SELinux:** `edgelet-kube restore` sets the labels of the restored files when the policy module is loaded. Before, the server did not start after a restore into a missing data directory, until `edgelet-kube selinux install` ran.
 - **Image archives:** a node starts from an airgap image archive that holds one platform. Before, the import stopped with `content digest ... not found`. Images are also recorded under the name kubelet looks up for a reference with a digest, so kubelet does not pull an image that was imported. When a newer archive has the same tag with a new digest, the tag moves to the new image.
 - **Host preparation:** the server loads `br_netfilter`, sets the two forwarding sysctls, and makes `/` a shared mount itself, with every init system. `protect-kernel-defaults` still leaves the module and the sysctls alone. The `prepare-kernel` script and the `ExecStartPre` line of the unit are gone.
 - **Host shutdown:** with OpenRC, SysV init, BusyBox init, and runit, pods get their grace period when the host shuts down. With s6 they do not.
@@ -39,6 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **CPU use of an idle node:** containerd reads the CPU use of the containers every 10 seconds instead of every second. In tests with 20 idle pods the server, containerd and the shims together used 17 to 44 % less CPU time. The value `usageNanoCores` in `crictl stats -o json` changes more slowly. `kubectl top` and, by default, the kubelet do not use it.
+- **Memory use:** the server and containerd free unused memory earlier (`GOGC=50` instead of the default 100 of Go). The server does so 30 seconds after it is ready, so a start takes no longer. In tests with 20 pods this saved 79 to 94 MiB. It costs a little CPU time: about 6 % more per request under constant heavy API load. Containers do not get the setting. To choose another value, set `GOGC` in the environment of the service.
 - **Download size:** the binary is about 7 MB smaller, because the embedded runtime is compressed more. The unpacked files are the same.
 - **Base images:** the digest pin of `golang:1.27.5-trixie` in `build/Dockerfile.embedded`, which builds the ARM and RISC-V binaries, is refreshed.
 - `make vulncheck-kube` and `make security-code` now install the pinned govulncheck (v1.11.0) and gosec (v2.30.0) on every run, so both are always built with the Go in use. A copy left over from an older Go could not load Go 1.27 packages. `make lint-kube` reinstalls golangci-lint when the binary is not v2.16.0. gosec was unpinned (`@latest`) in `ci-kube.yml`.

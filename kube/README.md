@@ -32,7 +32,7 @@ It is a separate product from [Edgelet](../README.md), the node agent for Eclips
 | Swap | off |
 | Not on the same host | another Kubernetes |
 
-If cgroup v2 is not mounted on a host with OpenRC, such as Alpine, set `rc_cgroup_mode="unified"` in `/etc/rc.conf` and reboot. SELinux hosts need the package `container-selinux`, which the installer adds.
+If cgroup v2 is not mounted on a host with OpenRC, such as Alpine, set `rc_cgroup_mode="unified"` in `/etc/rc.conf` and reboot. SELinux hosts need the package `container-selinux`. The installer adds it, but on a host without internet you have to install it first.
 
 ## Quick start
 
@@ -47,11 +47,12 @@ Run a first workload:
 
 ```sh
 sudo edgelet-kube kubectl create deployment web --image=nginx
+sudo edgelet-kube kubectl rollout status deployment web
 sudo edgelet-kube kubectl expose deployment web --port=80 --type=NodePort
 sudo edgelet-kube kubectl get service web
 ```
 
-Open `http://<host address>:<port>` with the port from the last command.
+The second command waits until the pod is ready. On a new node this can take a minute or more, because the images of the add-ons are downloaded at the same time. Then open `http://<host address>:<port>` with the port from the last command.
 
 To use `kubectl` on another computer, copy `/etc/edgelet-kube/edgelet-kube.yaml` there and replace `127.0.0.1` with the address of the host. This file gives full control of the cluster, so keep it private.
 
@@ -69,6 +70,8 @@ To use `kubectl` on another computer, copy `/etc/edgelet-kube/edgelet-kube.yaml`
 | `runtimes` | A RuntimeClass for each container runtime on the host |
 
 All are on by default. Name the ones you don't need under `disable`.
+
+`LoadBalancer` Services, and so Ingress, answer on the address of the node. They don't answer on `127.0.0.1` of the host.
 
 ## Configure
 

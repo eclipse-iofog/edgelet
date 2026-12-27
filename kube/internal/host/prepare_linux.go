@@ -8,10 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/eclipse-iofog/edgelet-kube/internal/cleanup"
 )
 
 const (
@@ -41,14 +44,21 @@ type Config struct {
 // Prepare loads br_netfilter, turns on IP forwarding and bridge filtering,
 // and shares the mounts below / with the mount namespaces of containers.
 // Systemd shares them at boot. Other init systems do not. A value that is
-// already right is not written.
+// already right is not written. It also prepares the directory of the network
+// namespaces. Pods run without that, so a failure there is only logged.
 func Prepare(ctx context.Context, cfg Config) error {
 	if !cfg.ProtectKernelDefaults {
 		if err := prepareKernel(ctx, "/proc/sys", cfg, modprobe); err != nil {
 			return err
 		}
 	}
-	return shareRoot(cfg.Log)
+	if err := shareRoot(cfg.Log); err != nil {
+		return err
+	}
+	if err := shareNamespaces(cleanup.NamespaceDir, cfg.Log); err != nil {
+		_, _ = fmt.Fprintf(cfg.Log, "edgelet-kube: warning: after ip netns add on this host, pods may not stop: %v\n", err)
+	}
+	return nil
 }
 
 func prepareKernel(ctx context.Context, sys string, cfg Config, load func(context.Context, string) error) error {
@@ -120,7 +130,7 @@ func shareRoot(log io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read mounts: %w", err)
 	}
-	if rootShared(string(body)) {
+	if _, shared := topMount(string(body), "/"); shared {
 		return nil
 	}
 	if err := unix.Mount("", "/", "", unix.MS_SHARED|unix.MS_REC, ""); err != nil {
@@ -130,16 +140,51 @@ func shareRoot(log io.Writer) error {
 	return nil
 }
 
-// rootShared reports whether the top mount at / is shared. The last line for
-// a mount point is the one on top.
-func rootShared(mountinfo string) bool {
-	shared := false
+// shareNamespaces makes dir a shared mount of its own. Otherwise the first
+// "ip netns add" on the host does. Since iproute2 7.0 that mount is separate
+// from the one below it, so containerd can't remove the namespaces of the pods
+// that ran before.
+//
+// A new mount would hide namespaces that are there already, such as those of
+// pods that kept running while the server was stopped. dir then stays as it is
+// until a start without them, such as the one after a reboot.
+func shareNamespaces(dir string, log io.Writer) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- the mode that ip netns uses
+		return err
+	}
+	body, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return fmt.Errorf("read mounts: %w", err)
+	}
+	mounted, shared := topMount(string(body), dir)
+	inUse := slices.ContainsFunc(cleanup.MountsBelow(string(body), dir), func(point string) bool { return point != dir })
+	if shared {
+		return nil
+	}
+	if inUse {
+		_, _ = fmt.Fprintf(log, "edgelet-kube: %s has network namespaces, so it is not mounted before the next reboot. Until then, pods may not stop after ip netns add on this host\n", dir)
+		return nil
+	}
+	if !mounted {
+		if err := unix.Mount(dir, dir, "", unix.MS_BIND, ""); err != nil {
+			return fmt.Errorf("mount %s: %w", dir, err)
+		}
+	}
+	if err := unix.Mount("", dir, "", unix.MS_SHARED, ""); err != nil {
+		return fmt.Errorf("share %s: %w", dir, err)
+	}
+	return nil
+}
+
+// topMount reports whether something is mounted at point, and whether the top
+// mount there is shared. The last line for a mount point is the one on top.
+func topMount(mountinfo, point string) (mounted, shared bool) {
 	for line := range strings.Lines(mountinfo) {
 		fields := strings.Fields(line)
-		if len(fields) < 7 || fields[4] != "/" {
+		if len(fields) < 7 || fields[4] != point {
 			continue
 		}
-		shared = false
+		mounted, shared = true, false
 		for _, field := range fields[6:] {
 			if field == "-" {
 				break
@@ -149,5 +194,5 @@ func rootShared(mountinfo string) bool {
 			}
 		}
 	}
-	return shared
+	return mounted, shared
 }

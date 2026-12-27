@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eclipse-iofog/edgelet-kube/internal/memory"
 	"golang.org/x/sys/unix"
 )
 
@@ -53,6 +54,7 @@ func StartChild(args []string, stdout, stderr io.Writer) (*Child, error) {
 	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	cmd.Env = memory.ChildEnv(os.Environ())
 	cmd.ExtraFiles = []*os.File{read}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {

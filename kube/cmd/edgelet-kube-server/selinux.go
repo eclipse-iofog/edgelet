@@ -27,12 +27,7 @@ func selinux(args []string) error {
 	if err != nil {
 		return err
 	}
-	setup := security.Setup{
-		Program: bundle.Program,
-		Dirs:    security.Dirs{Data: loaded.DataDir, Storage: loaded.DefaultLocalStoragePath},
-		PodsRun: func() bool { return len(cleanup.ReadTasks(paths.ContainerdState)) > 0 },
-		Log:     os.Stdout,
-	}
+	setup := selinuxSetup(loaded)
 	switch after(args, bundle.SELinuxCommand) {
 	case "install":
 		return setup.Install(ctx)
@@ -42,6 +37,15 @@ func selinux(args []string) error {
 		return printSELinux(security.ReadSELinux())
 	default:
 		return errSELinuxUsage
+	}
+}
+
+func selinuxSetup(loaded config.Server) security.Setup {
+	return security.Setup{
+		Program: bundle.Program,
+		Dirs:    security.Dirs{Data: loaded.DataDir, Storage: loaded.DefaultLocalStoragePath},
+		PodsRun: func() bool { return len(cleanup.ReadTasks(paths.ContainerdState)) > 0 },
+		Log:     os.Stdout,
 	}
 }
 
