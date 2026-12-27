@@ -78,13 +78,13 @@ _FIXTURE_FLAG=(--fixture="${FIXTURE}")
 run_embedded() {
     chmod +x "${SCRIPT_DIR}/t12-embedded.sh"
     "${SCRIPT_DIR}/t12-embedded.sh" \
-        --vm-name="${VM_EMBED}" "${_SETUP_FLAG[@]}" "${_FIXTURE_FLAG[@]}" || return 1
+        --vm-name="${VM_EMBED}" ${_SETUP_FLAG[@]+"${_SETUP_FLAG[@]}"} "${_FIXTURE_FLAG[@]}" || return 1
 }
 
 run_docker() {
     chmod +x "${SCRIPT_DIR}/t12-docker.sh"
     "${SCRIPT_DIR}/t12-docker.sh" \
-        --vm-name="${VM_DOCKER}" "${_SETUP_FLAG[@]}" "${_FIXTURE_FLAG[@]}" || return 1
+        --vm-name="${VM_DOCKER}" ${_SETUP_FLAG[@]+"${_SETUP_FLAG[@]}"} "${_FIXTURE_FLAG[@]}" || return 1
 }
 
 run_regression() {
