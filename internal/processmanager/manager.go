@@ -89,6 +89,12 @@ type ProcessManager struct {
 	// forceFullSweep runs one full reconcile on the next pass.
 	forceFullSweep bool
 	lastFullSweep  time.Time
+	// lastUnsettledPass is when workloads that do not run as configured were due last.
+	lastUnsettledPass time.Time
+	// runtimeChanged is set by a container event. The next tick then counts the running
+	// containers again.
+	runtimeChanged bool
+	cleanupFailed  bool // a container that is not configured any more could not be removed
 	// runtimeEventStreamDegraded is set when the container event stream is down.
 	// The periodic tick still reconciles every workload until the stream is healthy.
 	runtimeEventStreamDegraded bool
@@ -691,7 +697,7 @@ func (pm *ProcessManager) containersMonitor() {
 		reconcileStats := &reconcileCycleStats{}
 
 		idle := pm.reconcileScheduled(reconcileStats)
-		if !idle {
+		if pm.takeRuntimeChanged() || !idle {
 			pm.cleanupAfterReconcile()
 		}
 		pm.cleanupLocalModelsForWatchdog()
@@ -857,7 +863,23 @@ func persistLocalWorkloadIfPresent(item *models.LocalDeployedMicroservice) error
 	if stored.Generation > item.Generation {
 		return nil
 	}
+	if sameLocalWorkload(stored, item) {
+		return nil
+	}
 	return store.GetInstance().UpsertLocalWorkload(item)
+}
+
+// sameLocalWorkload reports whether a and b differ in their check times only. A check
+// that finds nothing new is not written, so an idle node does not write to its disk.
+func sameLocalWorkload(a, b *models.LocalDeployedMicroservice) bool {
+	x, y := *a, *b
+	if (x.DeletedAt == nil) != (y.DeletedAt == nil) || (x.DeletedAt != nil && *x.DeletedAt != *y.DeletedAt) {
+		return false
+	}
+	x.DeletedAt, y.DeletedAt = nil, nil
+	x.LastTransitionAt, y.LastTransitionAt = 0, 0
+	x.LastReconcileAt, y.LastReconcileAt = 0, 0
+	return x == y
 }
 
 func (pm *ProcessManager) reconcileOneLocalDeployment(item *models.LocalDeployedMicroservice) {
@@ -1223,22 +1245,51 @@ func (pm *ProcessManager) getLocalContainerStatus(containerID, microserviceUUID 
 
 // checkTasks is a long-running goroutine that drains the task queue.
 // It blocks on each Get() call and exits cleanly when the context is canceled.
+//
+// Tasks that only start a container run at the same time, so that a node with many
+// microservices starts quickly after a reboot. Every other task runs alone, in the order
+// of the queue: a removed microservice can hold a port or a volume that the next one
+// needs. A microservice with a later schedule waits for the ones before it.
 func (pm *ProcessManager) checkTasks() {
 	defer pm.wg.Done()
-	defer func() {
-		if r := recover(); r != nil {
-			logging.LogError(ProcessManagerModuleName, "Panic recovered", fmt.Errorf("%v", r))
-		}
-	}()
+	pm.dispatchTasks(pm.runTaskRecovered)
+}
+
+func (pm *ProcessManager) dispatchTasks(run func(*ContainerTask)) {
+	var running sync.WaitGroup
+	defer running.Wait()
+	slots := make(chan struct{}, reconcileWorkers)
+	schedule := 0
 	for {
 		task, ok := pm.taskQueue.Get(pm.ctx)
 		if !ok {
 			// Context canceled — stop processing.
 			return
 		}
-
-		pm.runTask(task)
+		if !task.onlyStarts() {
+			running.Wait()
+			run(task)
+			continue
+		}
+		if ms := pm.microserviceManager.FindLatestMicroserviceByUUID(task.MicroserviceUUID); ms != nil && ms.Schedule != schedule {
+			running.Wait()
+			schedule = ms.Schedule
+		}
+		slots <- struct{}{}
+		running.Go(func() {
+			defer func() { <-slots }()
+			run(task)
+		})
 	}
+}
+
+func (pm *ProcessManager) runTaskRecovered(task *ContainerTask) {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.LogError(ProcessManagerModuleName, "Panic recovered", fmt.Errorf("%v", r))
+		}
+	}()
+	pm.runTask(task)
 }
 
 func (pm *ProcessManager) runTask(task *ContainerTask) {
@@ -2108,6 +2159,13 @@ func parseCRIReasonAndExitCode(message string) (string, int32) {
 func (pm *ProcessManager) deleteRemainingMicroservices() ([]engine.Container, error) {
 	pm.logger.Debug("Start delete Remaining Microservices")
 
+	if !pm.microserviceListKnown() {
+		// An empty list says nothing here: every microservice of the Controller
+		// would lose its running container.
+		pm.logger.Debug("Microservices are not loaded yet: no container is removed")
+		return pm.engine.GetAllContainers()
+	}
+
 	// Get latest and current microservice UUIDs
 	latestMicroservices := pm.microserviceManager.GetLatestMicroservices()
 	currentMicroservices := pm.microserviceManager.GetCurrentMicroservices()
@@ -2169,6 +2227,7 @@ func (pm *ProcessManager) deleteRemainingMicroservices() ([]engine.Container, er
 		pm.logger.Infof("Deleting old agent microservice: %s", uuid)
 		if err := pm.containerManager.RemoveContainerByMicroserviceUUID(pm.operationContext(uuid), uuid, false, false); err != nil {
 			pm.logger.Errorf("Error deleting old agent microservice %s: %v", uuid, err)
+			pm.noteCleanupFailed()
 		}
 	}
 
@@ -2178,6 +2237,7 @@ func (pm *ProcessManager) deleteRemainingMicroservices() ([]engine.Container, er
 		pm.logger.Infof("Deleting unknown container: %s", containerID)
 		if err := pm.containerManager.RemoveContainerByID(pm.operationContext(containerID), containerID, false, false); err != nil {
 			pm.logger.Errorf("Error deleting unknown container %s: %v", containerID, err)
+			pm.noteCleanupFailed()
 		}
 	}
 
@@ -2186,6 +2246,12 @@ func (pm *ProcessManager) deleteRemainingMicroservices() ([]engine.Container, er
 		return allContainers, nil
 	}
 	return pm.engine.GetAllContainers()
+}
+
+// microserviceListKnown reports whether the list of microservices was loaded since the start.
+func (pm *ProcessManager) microserviceListKnown() bool {
+	source, ok := pm.microserviceManager.(interface{ MicroserviceListKnown() bool })
+	return !ok || source.MicroserviceListKnown()
 }
 
 func isProcessManagerStatusReportTombstone(status *models.MicroserviceStatus) bool {

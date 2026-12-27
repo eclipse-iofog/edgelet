@@ -52,6 +52,12 @@ func (t *ContainerTask) IncrementRetries() {
 	t.Retries++
 }
 
+// onlyStarts reports whether the task starts a container and replaces none that runs. It
+// frees no port and no volume, so such tasks can run at the same time.
+func (t *ContainerTask) onlyStarts() bool {
+	return t.Action == TaskActionAdd || t.restart
+}
+
 // createsContainer reports whether the task creates the container of its microservice.
 func (t *ContainerTask) createsContainer() bool {
 	return t.Action == TaskActionAdd || t.Action == TaskActionUpdate

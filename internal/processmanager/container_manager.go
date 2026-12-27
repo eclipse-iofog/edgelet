@@ -107,7 +107,7 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 
 // RestartContainerFromLocalImage replaces the container like UpdateContainer, but asks the
 // registry only when the image is not on this machine. An unreachable registry can take a
-// minute to fail, and the tasks of all microservices wait for each other.
+// minute to fail, and the tasks of other microservices can wait for this one.
 func (cm *ContainerManager) RestartContainerFromLocalImage(ctx context.Context, ms *models.Microservice, withCleanup bool) error {
 	return cm.updateContainer(ctx, ms, withCleanup, false)
 }

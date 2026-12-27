@@ -62,7 +62,7 @@ A workload is reconciled when:
 - a backoff or volume wait is due
 - a catalog item it needs becomes ready or failed
 
-A full compare of every workload still runs about once a minute.
+A full compare of every workload runs every 5 minutes with the embedded engine and a healthy event stream, and about once a minute with Docker or Podman. In between, Edgelet asks the embedded engine once a minute which containers run, and reconciles the workloads that do not run as configured.
 
 With the embedded engine and a healthy event stream, an idle workload is not inspected every 5 seconds. If the event stream is down, inspection returns to every 5 seconds until the stream is healthy. Docker and Podman still check running-or-not every 5 seconds; a container that is not running is reconciled on that check. CPU and memory on status refresh about every 10 seconds, on `containerStatsLoop()`, separate from reconcile.
 
@@ -77,6 +77,8 @@ pruneStaleProcessManagerStatuses()
 updateRunningMicroservicesCount()
 updateCurrentMicroservices()
 ```
+
+Up to four Controller microservices and up to four local ones start at the same time. Changes and removals of Controller microservices run one at a time, and a microservice with a later schedule waits for the ones before it.
 
 An idle pass with a healthy event stream does not load containers. Reconcile is skipped while `IsQuiesced()` (pending engine restart). When the engine is ready again, the next pass is a full compare.
 
@@ -113,7 +115,7 @@ See [Edgelet workload continuity](../workload-continuity.md) for restart and eng
 | `containerEngine` | Recorded in runtime state; affects healthcheck path and whether reconcile uses the event stream |
 | `logReconcileCycleEveryNTicks` | Structured reconcile cycle logging |
 
-The 5-second wake, the full compare (about once a minute), and the CPU and memory sample (about every 10 seconds) are built in. `config.yaml` has no keys for them.
+The 5-second wake, the full compare, and the CPU and memory sample (about every 10 seconds) are built in. `config.yaml` has no keys for them.
 
 ## External APIs
 

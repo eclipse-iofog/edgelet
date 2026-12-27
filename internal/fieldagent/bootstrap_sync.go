@@ -52,10 +52,12 @@ func (fa *FieldAgent) isBootstrapCacheLoaded() bool {
 	return fa.bootstrapCacheLoaded
 }
 
-// OnProcessManagerReady notifies the process manager after cache bootstrap when PM
-// is wired later in supervisor startup.
+// OnProcessManagerReady starts the first pass of the process manager, which would
+// otherwise wait for the monitor interval. On a provisioned agent, a pass before the
+// stored microservices are loaded has nothing to start. bootstrapControllerSync then
+// starts it.
 func (fa *FieldAgent) OnProcessManagerReady() {
-	if fa.isBootstrapCacheLoaded() {
+	if fa.isBootstrapCacheLoaded() || fa.NotProvisioned() {
 		fa.notifyProcessManagerAfterBootstrap()
 	}
 }

@@ -73,7 +73,7 @@ Key `config.yaml` fields affecting Supervisor:
 | `diskDirectory` | SQLite path root (`edgelet.db`) |
 | `leaveRunningOnControlStop` | Shutdown policy for workloads |
 
-With the embedded engine and a healthy event stream, an idle workload is not inspected every 5 seconds. If the event stream is down, inspection returns to every 5 seconds until the stream is healthy. Docker and Podman still check running-or-not every 5 seconds. A full compare runs about once a minute, and CPU and memory on status refresh about every 10 seconds. Those intervals are built in. See [Process manager module](processmanager.md).
+With the embedded engine and a healthy event stream, an idle workload is not inspected every 5 seconds. If the event stream is down, inspection returns to every 5 seconds until the stream is healthy. Docker and Podman still check running-or-not every 5 seconds. A full compare runs every 5 minutes with the embedded engine and about once a minute with Docker or Podman, and CPU and memory on status refresh about every 10 seconds. Those intervals are built in. See [Process manager module](processmanager.md).
 
 See [Install Edgelet](../installation.md) for install paths and [Deploy Edgelet in production](../deployment.md) for systemd unit `edgelet.service`.
 
