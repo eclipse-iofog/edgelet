@@ -1,6 +1,8 @@
 package cleanup
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -8,7 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	containersv1 "github.com/containerd/containerd/api/services/containers/v1"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 func TestIsShimOnlyOurs(t *testing.T) {
@@ -262,5 +268,33 @@ func TestRemoveNamespacesAfterIPNetnsAdd(t *testing.T) {
 				t.Fatalf("left %v, %v", left, err)
 			}
 		})
+	}
+}
+
+type fakeContainers struct {
+	containersv1.ContainersClient
+
+	err error
+}
+
+func (f fakeContainers) List(ctx context.Context, _ *containersv1.ListContainersRequest, _ ...grpc.CallOption) (*containersv1.ListContainersResponse, error) {
+	if name, _ := namespaces.Namespace(ctx); name != "k8s.io" {
+		return nil, errors.New("wrong namespace")
+	}
+	return &containersv1.ListContainersResponse{Containers: []*containersv1.Container{
+		{ID: "pod", Spec: &anypb.Any{Value: []byte(`{"annotations":{"io.kubernetes.cri.sandbox-log-directory":"/var/log/pods/a"},"linux":{"namespaces":[{"type":"network","path":"/var/run/netns/cni-1"}]}}`)}},
+		{ID: "app", Spec: &anypb.Any{Value: []byte(`{"linux":{"namespaces":[{"type":"network","path":"/proc/7/ns/net"}]}}`)}},
+		{ID: "no spec"},
+	}}, f.err
+}
+
+func TestStoredTasks(t *testing.T) {
+	got, err := StoredTasks(t.Context(), fakeContainers{})
+	want := []Task{{id: "pod", netns: "/var/run/netns/cni-1", logs: "/var/log/pods/a"}, {id: "app"}, {id: "no spec"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if _, err := StoredTasks(t.Context(), fakeContainers{err: errors.New("containerd is gone")}); err == nil {
+		t.Fatal("no error")
 	}
 }

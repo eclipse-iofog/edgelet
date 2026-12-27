@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	containersv1 "github.com/containerd/containerd/api/services/containers/v1"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
@@ -84,8 +86,9 @@ type Host struct {
 // because other container software can run on the same host. A failure does
 // not stop the rest, and a second call continues where the first ended.
 //
-// known are the tasks from before StopPods. A pod whose network teardown did
-// not finish has no task directory any more, but still a network namespace.
+// known are the containers from before StopPods, from ReadTasks and
+// StoredTasks. A pod whose network teardown did not finish has no task
+// directory any more, but still a network namespace.
 func Remove(ctx context.Context, host Host, known []Task) error {
 	_, pods, err := net.ParseCIDR(host.PodCIDR)
 	if err != nil {
@@ -148,6 +151,23 @@ func ReadTasks(state string) []Task {
 		found = append(found, item)
 	}
 	return found
+}
+
+// StoredTasks lists the containers in the database of containerd. A sandbox is
+// there until its network namespace is gone, also when it stopped long ago and
+// an earlier cleanup failed.
+func StoredTasks(ctx context.Context, client containersv1.ContainersClient) ([]Task, error) {
+	list, err := client.List(namespaces.WithNamespace(ctx, podNamespace), &containersv1.ListContainersRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("list stored containers: %w", err)
+	}
+	var found []Task
+	for _, item := range list.GetContainers() {
+		task := Task{id: item.GetID()}
+		task.netns, task.logs = parseSpec(item.GetSpec().GetValue())
+		found = append(found, task)
+	}
+	return found, nil
 }
 
 // attachment is the part of a cached network result that attachments uses.
@@ -217,6 +237,10 @@ func readSpec(config string) (netns, logs string) {
 	if err != nil {
 		return "", ""
 	}
+	return parseSpec(body)
+}
+
+func parseSpec(body []byte) (netns, logs string) {
 	var spec containerSpec
 	if json.Unmarshal(body, &spec) != nil {
 		return "", ""
