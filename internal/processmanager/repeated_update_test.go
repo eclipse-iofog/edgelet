@@ -267,7 +267,6 @@ func TestFailingUpdateReachesTheLimit(t *testing.T) {
 	pm.reconcileNow = func() time.Time { return time.Unix(1, 0) } // no full pass
 	eng.configDrifted = true
 	eng.removeErr = errors.New("device busy")
-	eng.createErr = errors.New("name in use")
 
 	pm.addReconcileDirty(ms.MicroserviceUUID)
 	var retries []int
@@ -284,7 +283,7 @@ func TestFailingUpdateReachesTheLimit(t *testing.T) {
 			pm.addReconcileDirty(ms.MicroserviceUUID) // the deadline of the retry
 		}
 	}
-	if countOp(eng.ops, "create") != len(retries) || len(retries) != maxTaskRetries+1 {
+	if countOp(eng.ops, "remove") != len(retries) || len(retries) != maxTaskRetries+1 {
 		t.Fatalf("%d attempts, want %d", len(retries), maxTaskRetries+1)
 	}
 }

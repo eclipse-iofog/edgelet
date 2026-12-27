@@ -288,6 +288,23 @@ func TestUpdateContainer_EmitsPhaseEvents(t *testing.T) {
 	assertPullOnceBeforeRemove(t, eng.ops)
 }
 
+func TestUpdateContainer_KeepsOldContainerWhenItCannotBeRemoved(t *testing.T) {
+	openLocalReconcileTestDB(t)
+	t.Cleanup(func() { statusreporter.GetInstance().ResetProcessManagerStatus() })
+	stillRunning := errors.New("processes still running")
+	eng := &lifecycleTestEngine{workload: labeledWorkload("cid-old", "ms-upd"), removeErr: stillRunning}
+	cm := newLifecycleCM(eng, &models.Registry{URL: "https://registry.example"})
+	ms := models.NewMicroservice("ms-upd", "nginx:latest")
+	ms.RegistryID = 1
+
+	if err := cm.UpdateContainer(context.Background(), ms, false); !errors.Is(err, stillRunning) {
+		t.Fatalf("got %v, want the error of the removal", err)
+	}
+	if eng.createdID != "" {
+		t.Fatal("a second container was created next to the old one")
+	}
+}
+
 func TestUpdateContainer_PullsOnceBeforeRemove(t *testing.T) {
 	openLocalReconcileTestDB(t)
 	t.Cleanup(func() { statusreporter.GetInstance().ResetProcessManagerStatus() })

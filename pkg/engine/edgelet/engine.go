@@ -53,6 +53,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
+	"github.com/eclipse-iofog/edgelet/pkg/containerd"
 	"github.com/eclipse-iofog/edgelet/pkg/engine"
 	"github.com/eclipse-iofog/edgelet/pkg/imageref"
 )
@@ -87,8 +88,11 @@ type pendingExec struct {
 
 // Engine implements engine.ContainerEngine using the embedded containerd.
 type Engine struct {
-	client              *client.Client
-	criClient           *cri.Client
+	client    *client.Client
+	criClient *cri.Client
+	// lostContainers has the IDs of containers whose shim has ended. CRI can
+	// show them as running for a while.
+	lostContainers      sync.Map
 	logDir              string
 	store               *stateStore
 	pendingExecs        map[string]*pendingExec   // execID -> pending (supports concurrent exec sessions)
@@ -637,6 +641,10 @@ func (e *Engine) recordStartTime(ctx context.Context, c client.Container, contai
 	_, _ = c.SetLabels(ctx, map[string]string{labelStartedAt: labelInt64(nowMs)})
 }
 
+// stopContainerProcesses ends processes that outlived their shim.
+// Tests replace it.
+var stopContainerProcesses = containerd.StopContainerProcesses
+
 // StopContainer stops the container via CRI (SIGTERM, then SIGKILL after timeout).
 func (e *Engine) StopContainer(containerID string) error {
 	start := time.Now()
@@ -644,6 +652,9 @@ func (e *Engine) StopContainer(containerID string) error {
 	sandboxID := e.sandboxIDFor(containerID)
 	if err := e.criClient.StopContainer(ctx, containerID, 10); err != nil {
 		e.emitEngineWarn(runtimeops.EventEngineContainerStop, containerID, sandboxID, "", runtimeops.ReasonStopFailed, "container stop failed", start, err, nil)
+		return fmt.Errorf("StopContainer %s: %w", containerID, err)
+	}
+	if err := stopContainerProcesses(containerID); err != nil {
 		return fmt.Errorf("StopContainer %s: %w", containerID, err)
 	}
 	if msUUID := e.microserviceUUIDForContainer(ctx, containerID); msUUID != "" {
@@ -661,6 +672,9 @@ func (e *Engine) KillContainer(containerID string) error {
 	sandboxID := e.sandboxIDFor(containerID)
 	if err := e.criClient.StopContainer(ctx, containerID, 0); err != nil {
 		e.emitEngineWarn(runtimeops.EventEngineContainerStop, containerID, sandboxID, "", runtimeops.ReasonStopFailed, "container kill failed", start, err, map[string]any{"force": true})
+		return fmt.Errorf("KillContainer %s: %w", containerID, err)
+	}
+	if err := stopContainerProcesses(containerID); err != nil {
 		return fmt.Errorf("KillContainer %s: %w", containerID, err)
 	}
 	if msUUID := e.microserviceUUIDForContainer(ctx, containerID); msUUID != "" {
@@ -696,6 +710,14 @@ func (e *Engine) RemoveContainer(containerID string, _ bool) error {
 	// CRI teardown order: StopContainer, RemoveContainer, StopPodSandbox, RemovePodSandbox.
 	stopStart := time.Now()
 	stopErr := e.criClient.StopContainer(ctx, containerID, 10)
+
+	// Without its shim, a container runs on although CRI has it as exited. The
+	// record stays until those processes are gone, or the replacement would run
+	// next to them.
+	if err := stopContainerProcesses(containerID); err != nil {
+		e.emitEngineWarn(runtimeops.EventEngineContainerRemove, containerID, sandboxIDStr, "", runtimeops.ReasonRemoveFailed, "container processes still running", removeStart, err, map[string]any{"step": "stopProcesses"})
+		return fmt.Errorf("remove container %s: %w", containerID, err)
+	}
 
 	removeStepStart := time.Now()
 	removeErr := e.criClient.RemoveContainer(ctx, containerID)
@@ -762,6 +784,7 @@ func (e *Engine) RemoveContainer(containerID string, _ bool) error {
 	_ = os.RemoveAll(logPath)
 
 	e.store.delete(containerID)
+	e.lostContainers.Delete(containerID)
 	e.ensureDNSResolver()
 	e.dnsResolver.RemoveWorkload(msUUID)
 	e.emitEngineSuccess(runtimeops.EventEngineContainerRemove, containerID, sandboxIDStr, "", "container remove complete", removeStart, map[string]any{
@@ -1279,6 +1302,9 @@ func (e *Engine) GetContainerStatus(containerID, _ string) (*models.Microservice
 				criState = resp.Status.State
 				reason, exitCode, message = criStatusDetails(resp.Status)
 			}
+		}
+		if _, lost := e.lostContainers.Load(containerID); lost && criState == runtimeapi.ContainerState_CONTAINER_RUNNING {
+			criState = runtimeapi.ContainerState_CONTAINER_EXITED
 		}
 		msState, failure := classifyMissingTask(criState, reason, exitCode, message)
 		status.Status = msState
