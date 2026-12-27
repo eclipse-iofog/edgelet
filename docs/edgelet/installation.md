@@ -334,11 +334,12 @@ A version can hand microservices over when `edgelet version --verbose` prints `w
 
 With `docker` or `podman`, the script restarts Edgelet only, and the containers keep running. WebAssembly microservices whose shim cannot be taken over restart once. A rollback follows the same rules.
 
-If the installed version cannot hand over, the drain runs while Edgelet is still up:
+If the installed version cannot hand over, the drain runs while containerd is still up:
 
-1. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`. SIGKILL also ends a backup or another host process with an open volume file, so stop it before the upgrade.
-2. If some are still running, try once more. If that fails too, `install.sh` exits with `Microservices did not stop; nothing was changed`.
-3. Stop Edgelet, and the `edgelet-containerd` service if the node has it. Then replace the binary.
+1. If the node has the `edgelet-containerd` service, as with v1.1.5, stop the `edgelet` service first. Otherwise it could start a microservice again during the drain.
+2. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`. SIGKILL also ends a backup or another host process with an open volume file, so stop it before the upgrade.
+3. If some are still running, try once more. If that fails too, `install.sh` starts the `edgelet` service again if it stopped it, and exits with `Microservices did not stop; nothing was changed`.
+4. Stop Edgelet if it still runs, and the `edgelet-containerd` service if the node has it. Then replace the binary.
 
 If microservices still run after the stop, the script starts the installed version again and exits with `Microservices are still running after the stop; the binary was not replaced`.
 
