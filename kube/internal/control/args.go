@@ -150,6 +150,9 @@ func kubeletArgs(srv config.Server, driver cgroup.Driver, nodeIP string, certs c
 		"read-only-port":             "0",
 		"register-node":              "true",
 		"seccomp-default":            strconv.FormatBool(srv.SeccompDefault),
+		// Kubelet starts on a host with swap. Containers get none, because
+		// its default swap behavior is NoSwap.
+		"fail-swap-on": "false",
 	}
 	resolv := srv.ResolvConf
 	if resolv == "" {
