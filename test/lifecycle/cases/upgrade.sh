@@ -9,6 +9,19 @@ upgrade_new() {
     node_install new "--upgrade --version=$1"
 }
 
+# upgrade_with_failing_drain — the build under test, but its drain always fails.
+upgrade_with_failing_drain() {
+    node_run "mkdir -p ${LC_STAGE}/no-drain
+        cp ${LC_STAGE}/new/install.sh ${LC_STAGE}/no-drain/
+        cat > ${LC_STAGE}/no-drain/edgelet <<'WRAPPER'
+#!/bin/sh
+case \"\$*\" in *'runtime drain'*) exit 1 ;; esac
+exec ${LC_STAGE}/new/edgelet \"\$@\"
+WRAPPER
+        chmod 755 ${LC_STAGE}/no-drain/edgelet"
+    node_install no-drain "--upgrade --version=lifecycle-no-drain"
+}
+
 check_new_installed() {
     check "the new build is installed" "[ \"\$(sha256sum < /usr/local/bin/edgelet)\" = '${NEW_SUM}' ]"
     check "one service, without edgelet-containerd" "! second_service"
@@ -30,6 +43,15 @@ for _from in ${FROM_VERSIONS//,/ }; do
         AFTER=('2/1 2/1' '3/2 3/2' '4/3 4/3')
     fi
     BEFORE="$(node_processes)"
+
+    if [[ "${HANDOVER}" != yes ]]; then
+        _out="$(upgrade_with_failing_drain 2>&1)" && _out="the upgrade succeeded: ${_out}"
+        assert_ok "an upgrade whose drain fails replaces nothing" grep -q 'nothing was changed' <<< "${_out}"
+        check "${_from} is still installed" "[ \"\$(sha256sum < /usr/local/bin/edgelet)\" = '${OLD_SUM}' ]"
+        assert_ok "Edgelet and the microservices run after the failed upgrade" node_wait_running
+        check_same_processes "the failed upgrade keeps the same processes" "${BEFORE}"
+        check_counts "the failed upgrade stops no microservice" '1/0 1/0'
+    fi
 
     assert_ok_verbose "upgrade ${_from} to the new build" upgrade_new lifecycle-new
     assert_ok "microservices run after the upgrade" node_wait_running

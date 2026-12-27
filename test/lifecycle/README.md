@@ -19,7 +19,7 @@ Each case starts with a clean install: it removes Edgelet and its data from the 
 
 | Case | What must be true |
 | --- | --- |
-| `upgrade` | From each release in `--from`: upgrade, rollback, upgrade again. Microservices keep running when the release can hand over. Otherwise each stops cleanly and starts once. An upgrade leaves one service; a rollback restores the second one if the release had it. An upgrade between two installs of the new build keeps the same processes, and with `--drain` each microservice restarts once |
+| `upgrade` | From each release in `--from`: upgrade, rollback, upgrade again. Microservices keep running when the release can hand over. Otherwise each stops cleanly and starts once, and an upgrade whose drain fails changes nothing. An upgrade leaves one service; a rollback restores the second one if the release had it. An upgrade between two installs of the new build keeps the same processes, and with `--drain` each microservice restarts once |
 | `crash` | containerd killed, the daemon killed: both come back, with the same container processes. Five containerd crashes within five minutes end the daemon, and the init system starts it again |
 | `drain` | A stop of the service leaves microservices running. `edgelet shutdown --drain` and `shutdownPolicy: drain-all` stop them cleanly |
 | `reboot` | Each microservice gets SIGTERM and starts once after the boot, also when the registry can't be reached |
