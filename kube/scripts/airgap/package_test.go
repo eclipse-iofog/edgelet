@@ -158,6 +158,9 @@ func assertCtrExportsPinList(t *testing.T, log, arch string) {
 			if fields[4] != platform {
 				t.Fatalf("pull %s", line)
 			}
+			if !slices.Contains(fields, "--local") {
+				t.Fatalf("pull can skip a shared layer: %s", line)
+			}
 			pulled = append(pulled, fields[len(fields)-1])
 		case len(fields) >= 6 && fields[0] == "-n" && fields[1] == "k8s.io" && fields[2] == "images" && fields[3] == "export":
 			if fields[4] != platform {

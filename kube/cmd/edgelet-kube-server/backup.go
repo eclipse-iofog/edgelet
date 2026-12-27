@@ -16,6 +16,7 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/control"
 	"github.com/eclipse-iofog/edgelet-kube/internal/datastore"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
+	"github.com/eclipse-iofog/edgelet-kube/internal/security"
 	"github.com/eclipse-iofog/edgelet-kube/internal/version"
 )
 
@@ -66,8 +67,26 @@ func restoreNode(args []string) error {
 		},
 		RunDir:   paths.ContainerdState,
 		StopPods: func(context.Context) error { return stopPods(false) },
+		Label:    func(ctx context.Context) { labelRestored(ctx, args) },
 		Log:      os.Stdout,
 	}.Run(ctx)
+}
+
+// labelRestored gives the restored files their SELinux labels. The restore can
+// create the data directory, and the restored settings can name another one than
+// the policy module. Without the labels the server does not start, and names
+// the command to run. So a failure is a warning here.
+func labelRestored(ctx context.Context, args []string) {
+	if !security.ReadSELinux().Policy {
+		return
+	}
+	loaded, err := config.Load(args, os.LookupEnv)
+	if err == nil {
+		err = selinuxSetup(loaded).Install(ctx)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: warning: the restored files have no SELinux labels: %v. Before the start, run: edgelet-kube selinux install\n", err)
+	}
 }
 
 func stateOf(loaded config.Server, configFile string) backup.Node {

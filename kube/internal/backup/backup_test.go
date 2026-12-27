@@ -112,6 +112,7 @@ func restoreTo(node Node, file string) Restore {
 		Place:      func(string) (Node, error) { return node, nil },
 		RunDir:     filepath.Join(filepath.Dir(node.DataDir), "run"),
 		StopPods:   func(context.Context) error { return nil },
+		Label:      func(context.Context) {},
 		Log:        io.Discard,
 	}
 }
@@ -579,5 +580,26 @@ func TestRollbackJournal(t *testing.T) {
 	}
 	if _, err := os.Stat(node.Database + oldSuffix + "-journal"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The server can't start before the labels are set, because restore still holds
+// the lock.
+func TestRestoreLabelsWhatItRestored(t *testing.T) {
+	saved, other := testNode(t, "saved"), testNode(t, "other")
+	restore := restoreTo(other, create(t, saved))
+	calls := 0
+	restore.Label = func(context.Context) {
+		calls++
+		assertNode(t, other, "saved")
+		if _, err := Hold(restore.RunDir); !errors.Is(err, errHeld) {
+			t.Errorf("the server can start: %v", err)
+		}
+	}
+	if err := restore.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("%d calls", calls)
 	}
 }

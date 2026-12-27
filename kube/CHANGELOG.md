@@ -22,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Building an image archive:** `scripts/package-airgap` no longer stops with `content digest ... not found` when `ctr` and containerd are version 2. It needs containerd 1.7 or later.
+- **`ip netns` on the host:** pods can be stopped after `ip netns add` ran on the host with iproute2 7.0 or later, as on AlmaLinux 10. Before, pods that ran at that time stayed in `Terminating`, and an uninstall stopped with `device or resource busy`. The server now makes `/run/netns` a shared mount at its start. If network namespaces are there already, for example those of running pods, it leaves the directory as it is until the next reboot, and logs that. An uninstall now also works in that case. If `ip netns` namespaces are left on the host, it names one to delete first.
+- **Restore with SELinux:** `edgelet-kube restore` sets the labels of the restored files when the policy module is loaded. Before, the server did not start after a restore into a missing data directory, until `edgelet-kube selinux install` ran.
 - **Image archives:** a node starts from an airgap image archive that holds one platform. Before, the import stopped with `content digest ... not found`. Images are also recorded under the name kubelet looks up for a reference with a digest, so kubelet does not pull an image that was imported. When a newer archive has the same tag with a new digest, the tag moves to the new image.
 - **Host preparation:** the server loads `br_netfilter`, sets the two forwarding sysctls, and makes `/` a shared mount itself, with every init system. `protect-kernel-defaults` still leaves the module and the sysctls alone. The `prepare-kernel` script and the `ExecStartPre` line of the unit are gone.
 - **Host shutdown:** with OpenRC, SysV init, BusyBox init, and runit, pods get their grace period when the host shuts down. With s6 they do not.
