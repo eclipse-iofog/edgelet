@@ -227,13 +227,3 @@ func flagParseError(name string, err error, buf io.Reader) error {
 	}
 	return fmt.Errorf("%s: %w: %s", name, err, bytes.TrimSpace(detail))
 }
-
-func report(errCh chan<- error, name string, err error) {
-	if err == nil {
-		return
-	}
-	select {
-	case errCh <- fmt.Errorf("%s: %w", name, err):
-	default:
-	}
-}

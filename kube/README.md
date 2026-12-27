@@ -29,10 +29,12 @@ It is a separate product from [Edgelet](../README.md), the node agent for Eclips
 | System | Linux on amd64, arm64, armv7 or riscv64, with cgroup v2 |
 | Access | root |
 | Free ports | TCP 6443 and 10250. Traefik also uses 80 and 443 |
-| Swap | off |
+| Swap | can be on. Containers do not use it |
 | Not on the same host | another Kubernetes |
 
 If cgroup v2 is not mounted on a host with OpenRC, such as Alpine, set `rc_cgroup_mode="unified"` in `/etc/rc.conf` and reboot. SELinux hosts need the package `container-selinux`. The installer adds it, but on a host without internet you have to install it first.
+
+With swap on, a Linux kernel older than 6.4 can write mounted Secrets and other volumes in memory to the swap device. If that matters to you, turn swap off or encrypt it.
 
 The kernel needs the module `br_netfilter`. AlmaLinux 10 and other systems based on RHEL 10 have it in the package `kernel-modules-extra`, which cloud images can lack. Install the version of the running kernel with `sudo dnf install kernel-modules-extra-$(uname -r)`. The installer checks this before it changes anything.
 

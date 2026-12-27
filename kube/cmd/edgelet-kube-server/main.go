@@ -222,8 +222,15 @@ func serve() error {
 	keepGC := memory.LowerAfterStart()
 	defer keepGC()
 	_, _ = fmt.Printf("%s %s\n", readyLine, bundle.ServerCommand)
-	<-ctx.Done()
-	return containerdFailure(ctx)
+	select {
+	case <-ctx.Done():
+		return containerdFailure(ctx)
+	case err := <-api.Failed():
+		if ctx.Err() != nil {
+			return containerdFailure(ctx)
+		}
+		return err
+	}
 }
 
 // prepareHost readies the kernel and the mounts for pods. Without root it
