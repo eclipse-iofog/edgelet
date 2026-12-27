@@ -18,6 +18,14 @@ sudo sh kube/scripts/install.sh --bin-path=kube/build/edgelet-kube
 
 On a host without internet, add the image archive of the same version with `--images=<file>`. The archive has the images of edgelet-kube and its add-ons, but no packages of the distribution. If the host runs SELinux, install the package `container-selinux` before you run the script.
 
+If the script stops because the kernel module `br_netfilter` is missing, install the package that has it for the running kernel. On AlmaLinux 10 and other systems based on RHEL 10:
+
+```bash
+sudo dnf install kernel-modules-extra-$(uname -r)
+```
+
+If that version is no longer available, update the kernel, reboot, and install the package for the new one.
+
 ## Upgrade and roll back
 
 A second install is an upgrade. Pods keep running through it. The installer first saves the cluster and the old binary in `/var/lib/edgelet-kube/backup`. If that fails, nothing is changed. `--no-backup` skips it.

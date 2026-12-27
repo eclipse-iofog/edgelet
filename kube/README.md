@@ -34,6 +34,8 @@ It is a separate product from [Edgelet](../README.md), the node agent for Eclips
 
 If cgroup v2 is not mounted on a host with OpenRC, such as Alpine, set `rc_cgroup_mode="unified"` in `/etc/rc.conf` and reboot. SELinux hosts need the package `container-selinux`. The installer adds it, but on a host without internet you have to install it first.
 
+The kernel needs the module `br_netfilter`. AlmaLinux 10 and other systems based on RHEL 10 have it in the package `kernel-modules-extra`, which cloud images can lack. Install the version of the running kernel with `sudo dnf install kernel-modules-extra-$(uname -r)`. The installer checks this before it changes anything.
+
 ## Quick start
 
 Run the commands from the directory `kube/`, with the binary that you built. The script starts the service and waits until the node is ready:

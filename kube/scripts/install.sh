@@ -101,6 +101,32 @@ check_cgroups() {
 	die "cgroup v2 is not mounted at /sys/fs/cgroup. Kubernetes needs it. $fix"
 }
 
+# has_module NAME: the running kernel has this module, loaded, built in, or as a
+# file. $modules is its directory.
+has_module() {
+	if [ -d "$ROOT/sys/module/$1" ] || grep -q "/$1\.ko" "$modules/modules.builtin"; then return 0; fi
+	[ -n "$(find "$modules/" -name "$1.ko*" | head -n 1)" ]
+}
+
+# check_bridge_module stops when the server could not load br_netfilter. Some
+# distributions have it in a package that a small image leaves out.
+check_bridge_module() {
+	case $(config_value protect-kernel-defaults) in
+	true | True | TRUE) return 0 ;;
+	esac
+	kernel=$(uname -r)
+	modules=$ROOT/lib/modules/$kernel
+	# Without the list of the modules in the kernel, only the server can tell.
+	if [ -e "$ROOT/proc/sys/net/bridge/bridge-nf-call-iptables" ] || [ ! -e "$modules/modules.builtin" ]; then return 0; fi
+	if has_module br_netfilter; then return 0; fi
+	fix="Install the package of your distribution that has it for this kernel"
+	case $kernel in
+	*uek*) ;;
+	*.el[0-9]*) fix="Install it with: dnf install kernel-modules-extra-$kernel. If that package is not available, update the kernel, reboot, and try again" ;;
+	esac
+	die "the kernel module br_netfilter is missing for the running kernel $kernel. The pod network needs it. $fix"
+}
+
 check_other_kubernetes() {
 	for process in kubelet k3s k3s-server k3s-agent rke2 k0s kubelite kubesolo; do
 		if process_named "$process"; then die "another Kubernetes runs on this host: $process"; fi
@@ -168,8 +194,7 @@ check_network_policy() {
 	if [ ! -e "$modules/modules.builtin" ]; then return 0; fi
 	missing=''
 	for module in ip_set ip_set_hash_ip ip_set_hash_net xt_set xt_physdev xt_multiport xt_NFLOG; do
-		if [ -d "$ROOT/sys/module/$module" ] || grep -q "/$module\.ko" "$modules/modules.builtin"; then continue; fi
-		if [ -z "$(find "$modules/" -name "$module.ko*" | head -n 1)" ]; then missing="$missing $module"; fi
+		if ! has_module "$module"; then missing="$missing $module"; fi
 	done
 	if [ -n "$missing" ]; then
 		say "WARNING: NetworkPolicy objects will have no effect. The kernel modules are missing:$missing"
@@ -384,6 +409,7 @@ fi
 if [ -n "$IMAGES" ] && [ ! -f "$IMAGES" ]; then die "no such file: $IMAGES"; fi
 if [ -z "$(server_pids)" ]; then
 	check_cgroups
+	check_bridge_module
 	check_other_kubernetes
 fi
 
