@@ -10,6 +10,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
+	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
 	"gopkg.in/yaml.v3"
 )
 
@@ -145,7 +146,7 @@ func loadConfigValues(cfg *Config) {
 	cfg.GPSCoordinates = getProp("gpsCoordinates", "")
 	cfg.Arch = getProp("arch", "auto")
 	cfg.Namespace = getProp("namespace", "default")
-	cfg.TimeZone = getProp("timeZone", "Europe/Istanbul")
+	cfg.TimeZone = getProp("timeZone", workloadmeta.DefaultTimeZone)
 	// HWSignature removed - now stored in separate file: /etc/edgelet/agent-{uuid}.jwt
 	// This prevents triggering SIGHUP/reload when signature is updated
 	// cfg.HWSignature = getProp("hwSignature", "")

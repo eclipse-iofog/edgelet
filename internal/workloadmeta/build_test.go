@@ -126,7 +126,7 @@ func TestBuildEnvInjectTZWhenMissing(t *testing.T) {
 	got := BuildEnv(in)
 	found := false
 	for _, entry := range got {
-		if entry == EnvTimeZone+"=UTC" {
+		if entry == EnvTimeZone+"=Etc/UTC" {
 			found = true
 			break
 		}
