@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+This is the first release of Edgelet Kube, a Kubernetes distribution for one server. "Before" in an entry means a build of the source code from before this release. To install it, see [Install Edgelet Kube](../docs/edgelet-kube/installation.md).
+
 ### Added
 
 - **Hosts without systemd:** the server picks the cgroup driver once at start: `systemd` where systemd is the init system, `cgroupfs` elsewhere. Kubelet, containerd and every runc-type runtime get the same driver, and the log names it. There is no setting for it, and a `kubelet-arg` with another `cgroup-driver` stops the start. Hosts with systemd keep their driver and cgroup paths. The server also checks at start that cgroup v2 is mounted and that the cpu, cpuset, memory and pids controllers are available. If not, it stops with an error that says how to fix it.
@@ -53,3 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Startup:** images are imported while the datastore and API server start, and kubelet starts when the import is done. An archive that has not changed since its last import is not read again.
 - **Image downloads:** with an empty images directory, a node downloads only the images its enabled addons need, plus the pause image, and skips those it already has. Downloads run in the background. A failed download is logged and does not stop the node, so a node restarts without registry access. The pause image is fetched by its pinned digest.
 - **Hosts without glibc:** the server is linked statically, so edgelet-kube also starts on Linux systems without glibc, such as Alpine. The build fails if a bundled binary needs a shared library. The server now looks up host names in Go. `/etc/hosts` and DNS work as before. Names that only a glibc NSS module can resolve, such as mDNS or LDAP names, no longer resolve in the server.
+
+### Known limitations
+
+- **Vulnerability scan:** three advisories have no fixed version and are listed as exceptions in [SECURITY.md](../SECURITY.md): GO-2025-3521 and GO-2025-3547 in Kubernetes, and GO-2026-5354 in kube-router. The file says for each one why it is accepted.

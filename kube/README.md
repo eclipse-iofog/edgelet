@@ -8,7 +8,7 @@
 Edgelet Kube is a single-node Kubernetes distribution. One binary has the control plane, containerd, crun, the network plugins and the add-ons. By default, the cluster state is in a SQLite database on the same host.
 
 > [!NOTE]
-> Edgelet Kube is in development and has no release yet. For now, [build it from source](#build-from-source).
+> Edgelet Kube has a release candidate for tests, and no final release yet. To try it, [install the release candidate](../docs/edgelet-kube/installation.md#install-a-release-candidate) or [build it from source](#build-from-source).
 
 It is a separate product from [Edgelet](../README.md), the node agent for Eclipse ioFog and Datasance PoT. It has its own binary, service and data directory, and it does not connect to a Controller.
 
