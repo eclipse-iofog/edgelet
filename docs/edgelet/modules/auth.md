@@ -14,7 +14,7 @@ Code: `internal/auth/`
 
 - Generate and validate Ed25519-signed JWTs for Controller REST and EdgeletAPI
 - Reconcile `/etc/edgelet/edgelet-api` token file with agent provisioning state
-- Issue bootstrap unsigned JWTs when unprovisioned
+- Issue bootstrap JWTs when unprovisioned, signed with a key in memory
 - Provide PKI paths and TLS config for EdgeletAPI server
 - Stable `hash` extraction for Edge Guard attestation comparison
 
@@ -51,10 +51,12 @@ Issuer constant: `https://edgelet.default.svc.bridge.local`.
 
 | State | Accepted tokens |
 |-------|-----------------|
-| Unprovisioned | Unsigned (`alg: none`) bootstrap JWT only; `tokenUse` must be `edgeletapi` |
+| Unprovisioned | Ed25519 JWT signed with the bootstrap key of the running daemon; `tokenUse` must be `edgeletapi` |
 | Provisioned | Signed Ed25519 only; validated via `JWTManager.ValidateJWT()` + claim checks |
 
-Required temporal claims on all tokens: `iat`, `nbf`, `exp`, `jti`.
+Unsigned JWTs (`alg: none`) are rejected in every state. The bootstrap key exists only in memory. Each start creates a new one and writes a new token before the API listens.
+
+Required temporal claims on all tokens: `iat`, `nbf`, `exp`, `jti`. The validity period is enforced only when provisioned, because the clock of a new node can jump at its first time synchronization.
 
 ## Token file lifecycle
 
@@ -107,7 +109,7 @@ No HTTP server in this package. Surfaces through:
 
 | Symptom | Typical cause |
 |---------|----------------|
-| CLI `401` after provision | Stale bootstrap token; run token reconcile or re-read `edgelet-api` file |
+| CLI `401` after a restart, provision or deprovision | Token from before the change; read the `edgelet-api` file again |
 | Controller auth failures | Private key not hydrated from DB |
 | Edge Guard won't start | Unprovisioned agent with frequency > 0 (forced to 0) |
 

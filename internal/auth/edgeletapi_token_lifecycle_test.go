@@ -13,7 +13,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 )
 
-func TestEnsureLocalAPITokenForCurrentState_UnprovisionedWritesUnsignedJWT(t *testing.T) {
+func TestEnsureLocalAPITokenForCurrentState_UnprovisionedWritesSignedJWT(t *testing.T) {
 	originalSnapCommon := utils.SNAPCommon
 	utils.SNAPCommon = t.TempDir()
 	t.Cleanup(func() {
@@ -40,8 +40,11 @@ func TestEnsureLocalAPITokenForCurrentState_UnprovisionedWritesUnsignedJWT(t *te
 	if err != nil {
 		t.Fatalf("failed to parse token: %v", err)
 	}
-	if alg != "none" {
-		t.Fatalf("expected unsigned bootstrap JWT (alg=none), got %s", alg)
+	if alg != "EdDSA" {
+		t.Fatalf("expected signed bootstrap JWT (alg=EdDSA), got %s", alg)
+	}
+	if _, err := ValidateEdgeletAPIJWT(token); err != nil {
+		t.Fatalf("bootstrap JWT does not validate: %v", err)
 	}
 	claims, _, err := parseClaimsUnverified(strings.TrimSpace(token))
 	if err != nil {

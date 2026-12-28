@@ -67,7 +67,7 @@ flowchart LR
 `authMiddlewareV1` (`middleware.go`):
 
 1. Require `Authorization: Bearer <JWT>`
-2. `auth.ValidateEdgeletAPIJWT(token)`: bootstrap unsigned OK when unprovisioned
+2. `auth.ValidateEdgeletAPIJWT(token)`: a valid signature is required in every state
 3. Map route → RBAC permission (`rbac.go` + [EdgeletAPI v1 RBAC resources](../edgelet-api-v1-rbac-resources.md))
 4. Deny unmapped routes and failed rule checks with `403 FORBIDDEN`
 
@@ -99,7 +99,7 @@ Domain logic stays in `runtimeapi`: handlers parse HTTP, call facade, map errors
 | `/etc/edgelet/edgelet-api` | Default CLI bearer JWT |
 | `/etc/edgelet/edgeletapi-ca.crt` | Client TLS trust |
 | PKI files under `/etc/edgelet/` | Server cert for `:54321` |
-| Provision state in config | Bootstrap vs signed JWT mode |
+| Provision state in config | Key that signs the JWT: bootstrap or provisioned |
 
 Token lifecycle: `internal/auth/edgeletapi_token_lifecycle.go` (rotated by Controller client worker).
 
@@ -137,7 +137,7 @@ Upgrade requests require bearer JWT with appropriate RBAC (or microservice self 
 | Symptom | Typical cause |
 |---------|----------------|
 | CLI exit 10 | Daemon down or socket missing |
-| `401 UNAUTHORIZED` | Missing/invalid JWT; provisioned agent with bootstrap token |
+| `401 UNAUTHORIZED` | Missing or invalid JWT; token from before a restart, provision or deprovision |
 | `403 FORBIDDEN` | RBAC deny or unmapped route |
 | Readiness fails | Listener timeout (15s) or TLS misconfiguration |
 
