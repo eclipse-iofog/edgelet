@@ -21,7 +21,7 @@ func fakeTools(t *testing.T, fail string) (calls func() string) {
 	if fail != "" {
 		body += "case $call in *'" + fail + "'*) echo broken >&2; exit 1 ;; esac\n"
 	}
-	for _, name := range []string{"ipset", "iptables-restore", "ip6tables", "ip6tables-restore"} {
+	for _, name := range []string{"ipset", "iptables", "iptables-restore", "ip6tables", "ip6tables-restore"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil { // #nosec G306 -- test program
 			t.Fatal(err)
 		}
@@ -75,6 +75,44 @@ func TestIPv6RulesNameTheBridge(t *testing.T) {
 	for _, want := range []string{"-A KUBE-POD-IPV6 -i cni0 -j DROP\n", "-A KUBE-POD-IPV6 -o cni0 -j DROP\n"} {
 		if !strings.Contains(ipv6Rules, want) {
 			t.Errorf("no %q in:\n%s", want, ipv6Rules)
+		}
+	}
+}
+
+func TestRefuseUntranslated(t *testing.T) {
+	calls := fakeTools(t, "-C "+forwardChain)
+	if err := refuseUntranslated(t.Context(), "10.43.0.0/16"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"iptables-restore --wait --noflush\n",
+		"-A KUBE-POD-SERVICE -i cni0 -d 10.43.0.0/16 -m conntrack --ctstate NEW -j REJECT\n",
+		"iptables -w -I KUBE-ROUTER-FORWARD 1 -j KUBE-POD-SERVICE\n",
+	} {
+		if !strings.Contains(calls(), want) {
+			t.Errorf("no %q in:\n%s", want, calls())
+		}
+	}
+}
+
+func TestRefuseUntranslatedAddsOneJump(t *testing.T) {
+	calls := fakeTools(t, "")
+	if err := refuseUntranslated(t.Context(), "10.43.0.0/16"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(calls(), "-I ") {
+		t.Fatalf("second jump:\n%s", calls())
+	}
+}
+
+func TestCreateForwardChain(t *testing.T) {
+	for fail, create := range map[string]bool{"": false, "-S " + forwardChain: true} {
+		calls := fakeTools(t, fail)
+		if err := createForwardChain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(calls(), "-N "+forwardChain); got != create {
+			t.Errorf("fail %q: created %v:\n%s", fail, got, calls())
 		}
 	}
 }

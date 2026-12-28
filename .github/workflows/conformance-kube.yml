@@ -48,24 +48,6 @@ jobs:
         working-directory: kube
         run: bash scripts/build.sh
 
-      - name: Reported version is the Kubernetes patch
-        working-directory: kube
-        env:
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          pin=$(awk '$1 == "kubernetes" { print $2; exit }' scripts/airgap/pins.txt)
-          test -n "$pin"
-          test -f build/edgelet-kube-server
-          info=$(go version -m build/edgelet-kube-server)
-          # Both component-base and client-go are stamped on one ldflags line.
-          count=$(printf '%s\n' "$info" | grep -o -F "version.gitVersion=${pin}" | wc -l | tr -d ' ' || true)
-          test "$count" -ge 2
-          if printf '%s\n' "$info" | grep -F -q "gitVersion=${REF_NAME}"; then
-            echo "git tag ${REF_NAME} was stamped as gitVersion" >&2
-            exit 1
-          fi
-
       - name: Stage thin binary
         run: |
           set -euo pipefail

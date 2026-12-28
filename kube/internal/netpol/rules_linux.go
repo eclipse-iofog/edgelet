@@ -16,6 +16,14 @@ const (
 	// ipv6Chain drops all IPv6 traffic of the pods. The cleanup command
 	// removes every chain with a name that starts with KUBE-.
 	ipv6Chain = "KUBE-POD-IPV6"
+	// serviceChain refuses calls of the pods to a Service address that
+	// kube-proxy did not translate.
+	serviceChain = "KUBE-POD-SERVICE"
+	// forwardChain is the chain of the controller for forwarded packets. The
+	// controller keeps it at the top of FORWARD. When it
+	// rewrites its rules, a rule of another program that was there before stays
+	// in place, before the final ACCEPT.
+	forwardChain = "KUBE-ROUTER-FORWARD"
 	// checkName starts the names of the chain and the sets of checkKernel.
 	checkName = "KUBE-NWPLCY-CHECK"
 	// commandTimeout limits one firewall command. Another program can hold
@@ -67,6 +75,41 @@ func checkKernel(ctx context.Context) error {
 		return err
 	}
 	return run(ctx, "*filter\n:"+checkName+" - [0:0]\n-X "+checkName+"\nCOMMIT\n", "iptables-restore", "--wait", "--noflush")
+}
+
+// serviceRules refuses a new connection from a pod that still has a Service
+// address when it is forwarded. kube-proxy has translated the address by then if
+// the Service has a ready pod.
+func serviceRules(serviceCIDR string) string {
+	return fmt.Sprintf(`*filter
+:%[1]s - [0:0]
+-A %[1]s -i %[2]s -d %[3]s -m conntrack --ctstate NEW -j REJECT
+COMMIT
+`, serviceChain, network.BridgeName, serviceCIDR)
+}
+
+// createForwardChain creates the chain of the controller if it is missing. Call
+// it before the controller runs: the controller ends the whole process when it
+// cannot create a chain that has appeared meanwhile.
+func createForwardChain(ctx context.Context) error {
+	if run(ctx, "", "iptables", "-w", "-S", forwardChain) == nil {
+		return nil
+	}
+	return run(ctx, "", "iptables", "-w", "-N", forwardChain)
+}
+
+// refuseUntranslated refuses calls of the pods to a Service without a ready pod.
+// The controller accepts the packets of a pod before the REJECT rules of
+// kube-proxy see them. The kernel would then remember the connection without a
+// translation, and it would hang even after the Service is ready.
+func refuseUntranslated(ctx context.Context, serviceCIDR string) error {
+	if err := run(ctx, serviceRules(serviceCIDR), "iptables-restore", "--wait", "--noflush"); err != nil {
+		return err
+	}
+	if run(ctx, "", "iptables", "-w", "-C", forwardChain, "-j", serviceChain) == nil {
+		return nil
+	}
+	return run(ctx, "", "iptables", "-w", "-I", forwardChain, "1", "-j", serviceChain)
 }
 
 // BlockIPv6 drops all IPv6 traffic of the pods. A host without IPv6 needs no

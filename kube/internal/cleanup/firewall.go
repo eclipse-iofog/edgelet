@@ -29,8 +29,8 @@ const firewallTimeout = 30 * time.Second
 const podChain = "CNI-"
 
 // policyChains start the names of the chains the network policy controller and
-// the IPv6 block create.
-var policyChains = []string{"KUBE-ROUTER-", "KUBE-NWPLCY-", "KUBE-POD-FW-", "KUBE-POD-IPV6"}
+// the rules beside it create.
+var policyChains = []string{"KUBE-ROUTER-", "KUBE-NWPLCY-", "KUBE-POD-FW-", "KUBE-POD-IPV6", "KUBE-POD-SERVICE"}
 
 // policySet matches the ipsets of the network policy controller. A stop during
 // an update can leave a temporary one.

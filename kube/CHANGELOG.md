@@ -24,6 +24,7 @@ This is the first release of Edgelet Kube, a Kubernetes distribution for one ser
 
 ### Fixed
 
+- **Calls to a Service without a ready pod:** with network policies on, which is the default, a call from a pod to the cluster IP of such a Service is now refused at once, as with network policies off. Before, it hung until the program gave up, even if the Service got a ready pod a second later. A program that started together with the Service it calls could be affected.
 - **Swap:** a node starts on a host with swap on. Before, kubelet refused to run there, and the node never became Ready. Containers still get no swap. To refuse a host with swap, set `fail-swap-on=true` in `kubelet-arg`. On a kernel older than 6.4, mounted Secrets and other volumes in memory can be written to the swap device.
 - **A component that ends:** when the API server, kube-controller-manager, kubelet, kube-proxy or another component that has to keep running ends after the start, the server logs the reason and stops with an error, so that the init system can start it again. Before, nothing was logged, and the server went on without that component. Running pods keep running. If the cluster issuers cannot be applied, the server logs that and keeps running.
 - **Building an image archive:** `scripts/package-airgap` no longer stops with `content digest ... not found` when `ctr` and containerd are version 2. It needs containerd 1.7 or later. The archive for 32-bit ARM can be built too. Before, the build stopped at Traefik, which has an ARMv6 variant only.

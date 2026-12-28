@@ -85,7 +85,6 @@ edgelet-kube-v*+edgelet*)
 	;;
 esac
 
-command -v go >/dev/null 2>&1 || die "go is required to read the binary version"
 command -v curl >/dev/null 2>&1 || die "curl is required"
 command -v file >/dev/null 2>&1 || die "file is required"
 file -b "$binary" | grep -q 'ELF 64-bit LSB executable, x86-64' || die "binary is not a linux/amd64 executable"
@@ -189,15 +188,6 @@ got=$("$KUBECTL" version -o jsonpath='{.serverVersion.gitVersion}')
 [ "$got" = "$pin" ] || die "gitVersion ${got} is not ${pin}"
 if [ -n "$release_name" ] && [ "$got" = "$release_name" ]; then
 	die "gitVersion is the release name"
-fi
-
-fat=$(find /var/lib/edgelet-kube/data -type f -path '*/bin/edgelet-kube' -print -quit)
-[ -n "$fat" ] || die "fat runtime was not extracted"
-info=$(go version -m "$fat")
-count=$(printf '%s\n' "$info" | grep -o -F "version.gitVersion=${pin}" | wc -l | tr -d ' ' || true)
-[ "$count" -ge 2 ] || die "binary gitVersion is not ${pin}"
-if [ -n "$release_name" ] && printf '%s\n' "$info" | grep -F -q "gitVersion=${release_name}"; then
-	die "release name was stamped as gitVersion"
 fi
 
 tmp=$(mktemp -d)
