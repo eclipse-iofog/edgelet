@@ -39,13 +39,15 @@ printf '%s\n' "$*" >> "$CTR_LOG"
 if [ "$1" = "namespaces" ]; then
   exit 0
 fi
-if [ "$4" = "pull" ]; then
+case "$3 $4" in
+"images pull" | "content fetch") exit 0 ;;
+"images export")
+  shift 4
+  while [ "${1#--}" != "$1" ]; do shift; done
+  cp "$CTR_TAR" "$1"
   exit 0
-fi
-if [ "$4" = "export" ]; then
-  cp "$CTR_TAR" "$6"
-  exit 0
-fi
+  ;;
+esac
 echo "unexpected: $*" >&2
 exit 1
 `
@@ -145,28 +147,36 @@ func TestRuntimeBuildOmitsAirgapAsset(t *testing.T) {
 
 func assertCtrExportsPinList(t *testing.T, log, arch string) {
 	t.Helper()
-	platform := "--platform=linux/" + arch
+	get := "images pull"
+	platforms := []string{"--platform=linux/" + arch}
 	if arch == "arm" {
-		platform = "--platform=linux/arm/v7"
+		// Traefik has an ARMv6 variant only, the other images have ARMv7.
+		get = "content fetch"
+		platforms = []string{"--platform=linux/arm/v7", "--platform=linux/arm/v6"}
 	}
 	var pulled []string
 	var exported []string
 	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
-		fields := strings.Fields(line)
-		switch {
-		case len(fields) >= 4 && fields[0] == "-n" && fields[1] == "k8s.io" && fields[2] == "images" && fields[3] == "pull":
-			if fields[4] != platform {
-				t.Fatalf("pull %s", line)
-			}
-			if !slices.Contains(fields, "--local") {
+		args, found := strings.CutPrefix(line, "-n k8s.io ")
+		if !found {
+			continue
+		}
+		fields := strings.Fields(args)
+		command, rest := strings.Join(fields[:2], " "), fields[2:]
+		if len(rest) <= len(platforms) || !slices.Equal(rest[:len(platforms)], platforms) {
+			t.Fatalf("platforms of %s", line)
+		}
+		rest = rest[len(platforms):]
+		switch command {
+		case get:
+			if command == "images pull" && !slices.Contains(rest, "--local") {
 				t.Fatalf("pull can skip a shared layer: %s", line)
 			}
-			pulled = append(pulled, fields[len(fields)-1])
-		case len(fields) >= 6 && fields[0] == "-n" && fields[1] == "k8s.io" && fields[2] == "images" && fields[3] == "export":
-			if fields[4] != platform {
-				t.Fatalf("export %s", line)
-			}
-			exported = fields[6:]
+			pulled = append(pulled, rest[len(rest)-1])
+		case "images export":
+			exported = rest[1:]
+		default:
+			t.Fatalf("unexpected: %s", line)
 		}
 	}
 	want := ImagesFor(arch)

@@ -8,10 +8,10 @@ export GOWORK=off
 
 arch="${ARCH:-amd64}"
 case "$arch" in
-amd64) platform=linux/amd64 ;;
-arm64) platform=linux/arm64 ;;
-arm) platform=linux/arm/v7 ;;
-riscv64) platform=linux/riscv64 ;;
+amd64 | arm64 | riscv64) platforms=("--platform=linux/${arch}") ;;
+# Traefik has a 32-bit variant for ARMv6 only, which runs on ARMv7. ctr stops
+# at such an image when it is asked for v7 alone.
+arm) platforms=(--platform=linux/arm/v7 --platform=linux/arm/v6) ;;
 *)
 	echo "package-airgap: unsupported architecture: $arch" >&2
 	exit 1
@@ -55,16 +55,20 @@ fi
 
 mkdir -p "$(dirname "$out")"
 "$ctr" namespaces create k8s.io >/dev/null 2>&1 || true
-platform_flag="--platform=${platform}"
 # Without --local, containerd 2 skips the download of a layer that it has
 # unpacked from another image. The export then lacks that layer.
 for image in "${images[@]}"; do
-	"$ctr" -n k8s.io images pull "$platform_flag" --local "$image"
+	if [ "$arch" = arm ]; then
+		# A pull also unpacks each platform, and fails when an image lacks one.
+		"$ctr" -n k8s.io content fetch "${platforms[@]}" "$image"
+	else
+		"$ctr" -n k8s.io images pull "${platforms[@]}" --local "$image"
+	fi
 done
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
-"$ctr" -n k8s.io images export "$platform_flag" "$tmp" "${images[@]}"
+"$ctr" -n k8s.io images export "${platforms[@]}" "$tmp" "${images[@]}"
 go run ./scripts/airgap/zstdcmd -in "$tmp" -out "$out"
 
 listed="$(go run ./scripts/airgap/zstdcmd -list "$out")"
