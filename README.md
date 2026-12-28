@@ -10,7 +10,7 @@
 
 This repository has two products for hosts outside the data center. Each is one binary that brings its own container runtime on Linux.
 
-| | **Edgelet** | **[edgelet-kube](kube/README.md)** |
+| | **Edgelet** | **[Edgelet Kube](kube/README.md)** |
 | --- | --- | --- |
 | What it is | Node agent and container runtime for [Eclipse ioFog](https://github.com/eclipse-iofog) and [Datasance PoT](https://github.com/Datasance) | Single-node Kubernetes distribution |
 | Choose it for | Devices and gateways, alone or as a fleet under one Controller | One server at a branch or site that should run Kubernetes workloads |
@@ -20,7 +20,7 @@ This repository has two products for hosts outside the data center. Each is one 
 | Release tags | `v*` | `edgelet-kube-v*` |
 | Changes | [CHANGELOG.md](CHANGELOG.md) | [kube/CHANGELOG.md](kube/CHANGELOG.md) |
 
-They are separate: each has its own service and data directory, and edgelet-kube does not connect to a Controller.
+They are separate: each has its own service and data directory, and Edgelet Kube does not connect to a Controller.
 
 The upstream repository is [eclipse-iofog/edgelet](https://github.com/eclipse-iofog/edgelet). [Datasance/edgelet](https://github.com/Datasance/edgelet) is the Datasance distribution, built from the same code. To install from it, use its `install.sh`, which downloads from the repository that published it.
 
@@ -65,7 +65,7 @@ sudo edgelet provision <key>
 
 See [Install Edgelet](docs/edgelet/installation.md), the [example manifests](docs/edgelet/examples) and the [Edgelet reference](docs/edgelet/README.md).
 
-## Quick start: edgelet-kube
+## Quick start: Edgelet Kube
 
 Build the binary first, see [Build from source](kube/README.md#build-from-source). Then:
 
@@ -74,7 +74,7 @@ sudo sh kube/scripts/install.sh --bin-path=kube/build/edgelet-kube
 sudo edgelet-kube kubectl get nodes
 ```
 
-See the [edgelet-kube README](kube/README.md).
+See the [Edgelet Kube README](kube/README.md) and [Install Edgelet Kube](docs/edgelet-kube/installation.md).
 
 ## Documentation
 
@@ -86,11 +86,11 @@ See the [edgelet-kube README](kube/README.md).
 | Embedded engine, Docker and Podman | [Container engines](docs/edgelet/container-engine.md) |
 | Commands | [CLI reference](docs/cli/README.md) |
 | Local API of the node | [EdgeletAPI guide](docs/edgelet/edgelet-api-v1.md) |
-| Backup, network policies and security of edgelet-kube | [edgelet-kube README](kube/README.md#documentation) |
+| Install, run and use Edgelet Kube | [Edgelet Kube reference](docs/edgelet-kube/README.md) |
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) shows how to build and test both products. Report a problem in the [issues](https://github.com/eclipse-iofog/edgelet/issues), and a security problem as described in [SECURITY.md](SECURITY.md). [SBOM.md](SBOM.md) lists the dependencies of Edgelet, and [kube/SBOM.md](kube/SBOM.md) those of edgelet-kube.
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to build and test both products. Report a problem in the [issues](https://github.com/eclipse-iofog/edgelet/issues), and a security problem as described in [SECURITY.md](SECURITY.md). [SBOM.md](SBOM.md) lists the dependencies of Edgelet, and [kube/SBOM.md](kube/SBOM.md) those of Edgelet Kube.
 
 ## License
 

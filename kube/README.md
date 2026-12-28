@@ -1,21 +1,21 @@
-# edgelet-kube
+# Edgelet Kube
 
 [![CI](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci-kube.yml/badge.svg)](https://github.com/eclipse-iofog/edgelet/actions/workflows/ci-kube.yml)
 [![License](https://img.shields.io/badge/license-EPL--2.0-blue)](../LICENSE)
 
 **Kubernetes for one server at a branch or site.**
 
-edgelet-kube is a single-node Kubernetes distribution. One binary has the control plane, containerd, crun, the network plugins and the add-ons. By default, the cluster state is in a SQLite database on the same host.
+Edgelet Kube is a single-node Kubernetes distribution. One binary has the control plane, containerd, crun, the network plugins and the add-ons. By default, the cluster state is in a SQLite database on the same host.
 
 > [!NOTE]
-> edgelet-kube is in development and has no release yet. For now, [build it from source](#build-from-source).
+> Edgelet Kube is in development and has no release yet. For now, [build it from source](#build-from-source).
 
 It is a separate product from [Edgelet](../README.md), the node agent for Eclipse ioFog and Datasance PoT. It has its own binary, service and data directory, and it does not connect to a Controller.
 
-## Why edgelet-kube
+## Why Edgelet Kube
 
 - **Made for one node.** A small placement controller replaces the Kubernetes scheduler. Your manifests, Helm charts and `kubectl` work as usual.
-- **Pods outlive the server process.** They keep running while edgelet-kube restarts or is upgraded.
+- **Pods outlive the server process.** They keep running while Edgelet Kube restarts or is upgraded.
 - **Upgrades you can undo.** The installer saves the cluster and the old binary first. `--rollback` brings both back.
 - **Backup in one command.** `edgelet-kube backup` saves the cluster while it runs, and the file also restores on another host.
 - **Works without internet.** Install from a binary and an image archive.
@@ -32,15 +32,11 @@ It is a separate product from [Edgelet](../README.md), the node agent for Eclips
 | Swap | can be on. Containers do not use it |
 | Not on the same host | another Kubernetes |
 
-If cgroup v2 is not mounted on a host with OpenRC, such as Alpine, set `rc_cgroup_mode="unified"` in `/etc/rc.conf` and reboot. SELinux hosts need the package `container-selinux`. The installer adds it, but on a host without internet you have to install it first.
-
-With swap on, a Linux kernel older than 6.4 can write mounted Secrets and other volumes in memory to the swap device. If that matters to you, turn swap off or encrypt it.
-
-The kernel needs the module `br_netfilter`. AlmaLinux 10 and other systems based on RHEL 10 have it in the package `kernel-modules-extra`, which cloud images can lack. Install the version of the running kernel with `sudo dnf install kernel-modules-extra-$(uname -r)`. The installer checks this before it changes anything.
+Some systems need a step before the install, such as Alpine, AlmaLinux 10, and hosts with SELinux or swap. See [Prepare the host](../docs/edgelet-kube/installation.md#prepare-the-host). The installer checks the host before it changes anything.
 
 ## Quick start
 
-Run the commands from the directory `kube/`, with the binary that you built. The script starts the service and waits until the node is ready:
+Run the commands from the directory `kube/`, with the binary that you built. The script installs the binary and the service, and waits until the node is ready:
 
 ```sh
 sudo sh scripts/install.sh --bin-path=build/edgelet-kube
@@ -90,7 +86,7 @@ disable:
   - cert-manager
 ```
 
-Each key is also an option of `edgelet-kube server` and an environment variable, such as `EDGELET_KUBE_NODE_NAME`. Set the node name, the networks, `secrets-encryption` and `data-dir` before the first start. They can't be changed later.
+Set the node name, the networks, `secrets-encryption` and `data-dir` before the first start. They can't be changed later. See the [configuration reference](../docs/edgelet-kube/configuration.md) for all keys.
 
 ## Operate
 
@@ -110,10 +106,15 @@ Each key is also an option of `edgelet-kube server` and an environment variable,
 
 ## Documentation
 
-- [Install, upgrade, roll back and remove](../docs/edgelet-kube/installation.md), with the log and the shutdown behaviour of each init system
+The [Edgelet Kube reference](../docs/edgelet-kube/README.md) lists all pages. Start with:
+
+- [Install, upgrade, roll back and remove](../docs/edgelet-kube/installation.md)
+- [First steps](../docs/edgelet-kube/first-steps.md)
+- [Configuration](../docs/edgelet-kube/configuration.md)
+- [Operate the server](../docs/edgelet-kube/operations.md)
 - [Back up and restore](../docs/edgelet-kube/backup.md)
-- [Network policies](../docs/edgelet-kube/network-policy.md)
-- [Container security](../docs/edgelet-kube/container-security.md): seccomp, AppArmor and SELinux
+- [Deploy applications](../docs/edgelet-kube/deploy-applications.md)
+- [Troubleshoot](../docs/edgelet-kube/troubleshooting.md)
 
 ## Limits
 
@@ -144,7 +145,7 @@ The result is `kube/build/edgelet-kube`.
 - Report a problem in the [issues](https://github.com/eclipse-iofog/edgelet/issues). Add the output of `edgelet-kube kubectl version`, the Linux distribution and the init system.
 - Report a security problem as described in [SECURITY.md](../SECURITY.md), not in an issue.
 - See [CONTRIBUTING.md](../CONTRIBUTING.md) before you open a pull request.
-- [SBOM.md](SBOM.md) lists the components of edgelet-kube, and [LICENSE-3RD-PARTY.md](LICENSE-3RD-PARTY.md) has their licenses.
+- [SBOM.md](SBOM.md) lists the components of Edgelet Kube, and [LICENSE-3RD-PARTY.md](LICENSE-3RD-PARTY.md) has their licenses.
 
 ## License
 
