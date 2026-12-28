@@ -1,35 +1,50 @@
 name: edgelet-kube conformance
 
+# Runs the Kubernetes conformance tests against the files of a published
+# release. It takes hours, so it is started by hand and not by a tag.
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'edgelet-kube-v*\+edgelet*'
+    inputs:
+      tag:
+        description: 'Release to test, for example edgelet-kube-v1.37.2+edgelet1. It needs the Kubernetes version of this branch'
+        required: true
+        type: string
+      node:
+        description: 'Host of the node'
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - ubuntu
+          - alpine
+          - almalinux
 
 permissions: read-all
 
 env:
-  GO_VERSION: '1.27.5'
-  GOWORK: 'off'
+  LIMA_VERSION: '2.3.2'
+  LIMA_SUM: 3abeb717581deae347d8ef0ae3e27483ece12b21416000774f6865008dafe399
 
 jobs:
-  artifacts:
-    name: linux/amd64 release artifacts
+  conformance:
+    name: certified-conformance (${{ matrix.node }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 350
     permissions:
       contents: read
-      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ${{ fromJSON(inputs.node == 'all' && '["ubuntu","alpine","almalinux"]' || format('["{0}"]', inputs.node)) }}
+    env:
+      RELEASE_NAME: ${{ inputs.tag }}
+      NODE: ${{ matrix.node }}
+      # The rest of the job limit is for the download and the start of a VM.
+      CONFORMANCE_TIMEOUT_MINUTES: '320'
+      CONFORMANCE_RESULTS: ${{ github.workspace }}/sonobuoy-results.tar.gz
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: kube/go.sum
-
-      - name: No Go workspace
-        run: test ! -f go.work
 
       - name: Free disk
         run: |
@@ -41,57 +56,55 @@ jobs:
             /usr/local/.ghcup || true
           df -h
 
-      - name: Aux build dependencies
-        run: sudo TARGETARCH=amd64 ./scripts/install-embed-build-deps
-
-      - name: Build thin binary
-        working-directory: kube
-        run: bash scripts/build.sh
-
-      - name: Stage thin binary
-        run: |
-          set -euo pipefail
-          test -f kube/build/edgelet-kube
-          mkdir -p dist
-          install -m 0755 kube/build/edgelet-kube dist/edgelet-kube-linux-amd64
-
-      - name: Start containerd
-        run: |
-          set -euo pipefail
-          if ! command -v ctr >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends containerd
-          fi
-          if ! sudo ctr version >/dev/null 2>&1; then
-            sudo systemctl enable --now containerd
-          fi
-          sudo ctr version
-
-      - name: Package airgap archive
-        working-directory: kube
+      - name: Download the release
         env:
-          ARCH: amd64
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sudo env \
-            PATH="$PATH" \
-            ARCH="$ARCH" \
-            GOWORK=off \
-            GOCACHE="$(go env GOCACHE)" \
-            GOMODCACHE="$(go env GOMODCACHE)" \
-            GOPATH="$(go env GOPATH)" \
-            bash scripts/package-airgap
-          test -f build/edgelet-kube-airgap-images-amd64.tar.zst
+          gh release download "$RELEASE_NAME" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern SHA256SUMS \
+            --pattern edgelet-kube-install.sh \
+            --pattern edgelet-kube-linux-amd64 \
+            --pattern edgelet-kube-airgap-images-amd64.tar.zst
+          cd dist
+          test "$(find . -type f | wc -l)" -eq 4
+          sha256sum --ignore-missing -c SHA256SUMS
+
+      - name: Install Lima
+        if: matrix.node != 'ubuntu'
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod 0666 /dev/kvm
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ovmf qemu-system-x86 qemu-utils
+          archive="lima-${LIMA_VERSION}-Linux-x86_64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/lima-vm/lima/releases/download/v${LIMA_VERSION}/${archive}"
+          echo "${LIMA_SUM}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          sudo tar -C /usr/local -xzf "${RUNNER_TEMP}/${archive}"
+          limactl --version
+
+      - name: Run certified-conformance
+        run: |
+          set -euo pipefail
+          files=(
+            --binary=dist/edgelet-kube-linux-amd64
+            --images=dist/edgelet-kube-airgap-images-amd64.tar.zst
+            --installer=dist/edgelet-kube-install.sh
+          )
+          if [ "$NODE" = ubuntu ]; then
+            sudo --preserve-env=CONFORMANCE_TIMEOUT_MINUTES,RELEASE_NAME,CONFORMANCE_RESULTS \
+              bash kube/scripts/conformance.sh "${files[@]}"
+          else
+            bash kube/scripts/conformance-vm.sh --node="$NODE" "${files[@]}"
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
-          name: edgelet-kube-linux-amd64
-          path: dist/edgelet-kube-linux-amd64
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: edgelet-kube-airgap-images-amd64.tar.zst
-          path: kube/build/edgelet-kube-airgap-images-amd64.tar.zst
-          if-no-files-found: error
-          compression-level: 0
+          name: sonobuoy-results-${{ matrix.node }}
+          path: |
+            sonobuoy-results.tar.gz
+            sonobuoy-results-logs.txt
+          if-no-files-found: warn

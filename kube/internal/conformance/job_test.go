@@ -18,12 +18,10 @@ func TestConformanceJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(workflow)
-	for _, absent := range []string{"certified-conformance", "sonobuoy"} {
-		if strings.Contains(text, absent) {
-			t.Fatalf("workflow still runs %s", absent)
-		}
-	}
 	for _, want := range []string{
+		"kube/scripts/conformance.sh",
+		"kube/scripts/conformance-vm.sh",
+		`["ubuntu","alpine","almalinux"]`,
 		"edgelet-kube-linux-amd64",
 		"edgelet-kube-airgap-images-amd64.tar.zst",
 		"runs-on: ubuntu-latest",
@@ -38,6 +36,7 @@ func TestConformanceJob(t *testing.T) {
 	body := string(script)
 	for _, want := range []string{
 		"--mode=certified-conformance",
+		"grep -Fx 'Status: passed'",
 		"edgelet-kube-linux-amd64",
 		"edgelet-kube-airgap-images-amd64.tar.zst",
 		"CONFORMANCE_TIMEOUT_MINUTES:-240",
