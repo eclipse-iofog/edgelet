@@ -213,7 +213,7 @@ wait_deploy cert-manager cert-manager
 count=$(kubectl get nodes --no-headers | awk 'NF { c++ } END { print c+0 }')
 [ "$count" -eq 1 ] || die "conformance target is one node"
 
-got=$(kubectl version -o jsonpath='{.serverVersion.gitVersion}')
+got=$(kubectl get --raw /version | sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p')
 [ "$got" = "$pin" ] || die "gitVersion ${got} is not ${pin}"
 if [ -n "$release_name" ] && [ "$got" = "$release_name" ]; then
 	die "gitVersion is the release name"
