@@ -26,9 +26,9 @@ const (
 	retryWait = 10 * time.Second
 	// nodeWait is the time between two looks at the node object.
 	nodeWait = 500 * time.Millisecond
-	// ipv6Period is how often the IPv6 rules are checked. The controller
-	// checks its own rules as often.
-	ipv6Period = 5 * time.Minute
+	// rulePeriod is how often the rules of this package are checked. The
+	// controller checks its own rules as often.
+	rulePeriod = 5 * time.Minute
 )
 
 // Run enforces the policies until ctx ends. The rules stay in the kernel then.
@@ -41,8 +41,20 @@ func Run(ctx context.Context, cfg Config) {
 		}
 		return
 	}
+	if err := createForwardChain(ctx); err != nil && ctx.Err() == nil {
+		logf(cfg.Log, "error: %v", err)
+	}
+	refuse := func(ctx context.Context) error { return refuseUntranslated(ctx, cfg.ServiceCIDR) }
+	// The controller drops a rule that is added while it rewrites its chains, so
+	// the rule comes first. keepRules repeats the call and logs an error.
+	_ = refuse(ctx)
 	var group sync.WaitGroup
-	group.Go(func() { keepIPv6Blocked(ctx, cfg.Log) })
+	group.Go(func() {
+		keepRules(ctx, cfg.Log, "pods can reach each other over IPv6 link-local addresses, past every NetworkPolicy", BlockIPv6)
+	})
+	group.Go(func() {
+		keepRules(ctx, cfg.Log, "calls from a pod to a Service without a ready pod hang", refuse)
+	})
 	defer group.Wait()
 	for {
 		err := enforce(ctx, cfg)
@@ -103,7 +115,9 @@ func enforce(ctx context.Context, cfg Config) error {
 	var group sync.WaitGroup
 	group.Add(1) // Run calls Done
 	beats := make(chan *healthcheck.ControllerHeartbeat)
-	go drain(ctx, beats)
+	done := make(chan struct{})
+	defer close(done)
+	go drain(done, beats)
 	controller.Run(beats, ctx.Done(), &group)
 	group.Wait()
 	return ctx.Err()
@@ -143,12 +157,13 @@ func hasAddress(node *corev1.Node) bool {
 	return false
 }
 
-// drain reads the heartbeats of the controller, which waits for a reader.
-func drain(ctx context.Context, beats <-chan *healthcheck.ControllerHeartbeat) {
+// drain reads the heartbeats of the controller, which waits for a reader also
+// while it stops. done ends it.
+func drain(done <-chan struct{}, beats <-chan *healthcheck.ControllerHeartbeat) {
 	for {
 		select {
 		case <-beats:
-		case <-ctx.Done():
+		case <-done:
 			return
 		}
 	}
@@ -166,20 +181,20 @@ func (w watches) Namespaces() cache.SharedIndexInformer { return w.namespaces }
 // NetworkPolicies implements netpol.Informers.
 func (w watches) NetworkPolicies() cache.SharedIndexInformer { return w.policies }
 
-// keepIPv6Blocked blocks IPv6 of the pods now, and again when another program
-// removed the rules.
-func keepIPv6Blocked(ctx context.Context, log io.Writer) {
+// keepRules calls set now, and again when another program may have removed the
+// rules. problem says in the log what is wrong while set fails.
+func keepRules(ctx context.Context, log io.Writer, problem string, set func(context.Context) error) {
 	var last string
 	for {
 		text := ""
-		if err := BlockIPv6(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		if err := set(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			text = err.Error()
 		}
 		if text != "" && text != last && ctx.Err() == nil {
-			logf(log, "error: pods can reach each other over IPv6 link-local addresses, past every NetworkPolicy: %s", text)
+			logf(log, "error: %s: %s", problem, text)
 		}
 		last = text
-		if !wait(ctx, ipv6Period) {
+		if !wait(ctx, rulePeriod) {
 			return
 		}
 	}

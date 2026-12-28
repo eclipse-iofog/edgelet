@@ -110,6 +110,33 @@ require_static() {
 	echo "static check: ${checked} binaries"
 }
 
+# require_version BINARY ARCH VERSION fails unless BINARY contains this Kubernetes
+# version, starts, and reports it. A binary for another CPU does not start here, so
+# only the contained version is checked then. The linker flags are not checked:
+# -trimpath keeps them out of the build info, and the program sets the version
+# from the same pin file at its start.
+require_version() {
+	local binary=$1 arch=$2 want=$3 built reported dir
+	built=$(go version -m "$binary" | awk '$1 == "dep" && $2 == "k8s.io/kubernetes" { print $3 }')
+	if [ "$built" != "$want" ]; then
+		echo "$binary contains Kubernetes ${built:-unknown}, want $want" >&2
+		return 1
+	fi
+	if [ "$arch" != "$(go env GOHOSTARCH)" ] || [ "$(go env GOHOSTOS)" != linux ]; then
+		echo "version check: contains ${built}, not run on this CPU"
+		return 0
+	fi
+	dir=$(mktemp -d)
+	ln -s "$(realpath "$binary")" "$dir/kubectl"
+	reported=$("$dir/kubectl" version --client | awk -F': ' '$1 == "Client Version" { print $2 }') || true
+	rm -rf "$dir"
+	if [ "$reported" != "$want" ]; then
+		echo "$binary reports Kubernetes ${reported:-unknown}, want $want" >&2
+		return 1
+	fi
+	echo "version check: ${reported}"
+}
+
 arch="${ARCH:-amd64}"
 case "$arch" in
 amd64|arm64|arm|riscv64) ;;
@@ -149,6 +176,7 @@ cc=$(cc_for_arch "$arch") || exit 1
 # is parsed as the command name.
 env CGO_ENABLED=1 GOOS=linux GOARCH="$arch" CC="$cc" "${goarm_env[@]}" \
 	go build -trimpath -tags "${fat_tags}" -ldflags "${ldflags}" -o build/edgelet-kube-server ./cmd/edgelet-kube-server
+require_version build/edgelet-kube-server "$arch" "$k8s_version"
 
 # The stage stays after the build. The release SBOM lists its files.
 stage=build/stage

@@ -8,6 +8,15 @@ node_reset new
 IP="$(node_run "pod_ip life-a")"
 
 check "without a policy, a pod reaches another one" "wait_for 30 connects ${IP}"
+check "a call to a Service without a ready pod is refused at once, and works when the pod is ready" "
+k create service clusterip life-none --tcp=8080:8080
+service_ip=\$(k get service life-none -o jsonpath='{.spec.clusterIP}')
+for n in 1 2 3; do refused \"\${service_ip}\"; done
+k label pod life-a app=life-none --overwrite
+wait_for 30 connects \"\${service_ip}\"
+k label pod life-a app=life-a --overwrite
+wait_for 30 refused \"\${service_ip}\"
+k delete service life-none"
 check "a policy blocks a pod that it does not allow" "
 apply_policy
 wait_for 30 blocked ${IP}"
