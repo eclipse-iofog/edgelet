@@ -1,0 +1,33 @@
+# Edgelet Kube docs manifest (component docs contract v1).
+# Lists the pages that publish to docs.datasance.com under /reference/edgelet-kube/.
+# Order here is the sidebar order. Paths are relative to docs/.
+# Edgelet has its own manifest in docs/docs.yaml.
+# The contract is in .claude/skills/datasance-docs/references/contract.md.
+contract: 1
+component: edgelet-kube
+title: Edgelet Kube
+index: edgelet-kube/README.md
+sections:
+  - title: Run the server
+    pages:
+      - edgelet-kube/architecture.md
+      - edgelet-kube/installation.md
+      - edgelet-kube/first-steps.md
+      - edgelet-kube/configuration.md
+      - edgelet-kube/add-ons.md
+      - edgelet-kube/operations.md
+      - edgelet-kube/backup.md
+      - edgelet-kube/troubleshooting.md
+  - title: Network, storage and security
+    pages:
+      - edgelet-kube/networking.md
+      - edgelet-kube/network-policy.md
+      - edgelet-kube/storage.md
+      - edgelet-kube/container-security.md
+      - edgelet-kube/access.md
+  - title: Deploy applications
+    pages:
+      - edgelet-kube/deploy-applications.md
+      - edgelet-kube/expose-applications.md
+      - edgelet-kube/application-data.md
+      - edgelet-kube/troubleshoot-applications.md
