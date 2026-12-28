@@ -141,6 +141,8 @@ save_logs() {
 		kubectl get nodes,pods -A -o wide
 		kubectl get events -A --sort-by=.lastTimestamp
 		kubectl -n sonobuoy logs sonobuoy --tail=500
+		kubectl -n kube-system logs deployment/coredns --tail=1000
+		tail -n +1 /etc/resolv.conf /run/systemd/resolve/resolv.conf
 		cat /var/log/edgelet-kube.log || journalctl --no-pager -u edgelet-kube
 	} >"$logs" 2>&1 || true
 	rm -rf "$tmp"
@@ -247,7 +249,8 @@ completed() { /usr/local/bin/sonobuoy status --kubeconfig="$KUBECONFIG_PATH" 2>/
 left=$((deadline - SECONDS))
 wait_until "the end of the tests" "$((left > 300 ? left : 300))" completed
 
-retrieve_results() { /usr/local/bin/sonobuoy retrieve --kubeconfig="$KUBECONFIG_PATH" --filename "$results"; }
+# sonobuoy puts the file name below the directory, also when it is a full path.
+retrieve_results() { /usr/local/bin/sonobuoy retrieve "$(dirname "$results")" --kubeconfig="$KUBECONFIG_PATH" --filename "$(basename "$results")"; }
 wait_until "the results" 60 retrieve_results || die "no results"
 # sonobuoy ends without an error when tests fail, so the report decides.
 report=$(/usr/local/bin/sonobuoy results --plugin=e2e "$results")
