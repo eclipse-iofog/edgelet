@@ -155,6 +155,16 @@ connects() {
 }
 blocked() { ! connects "$1"; }
 
+# refused IP — a call from life-b ends with an error at once. "timeout" ends a call without an answer
+# with another exit code.
+refused() {
+    _status=0
+    _pid=$(process_of life-b)
+    [ -n "${_pid}" ] || return 1
+    timeout 2 nsenter -t "${_pid}" -m -n /usr/bin/nc -w 10 "$1" 8080 </dev/null >/dev/null 2>&1 || _status=$?
+    [ "${_status}" -eq 1 ]
+}
+
 container_namespaces() {
     for _ns in /run/netns/cni-*; do
         [ ! -e "${_ns}" ] || basename "${_ns}"
