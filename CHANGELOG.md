@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.0]
+
 ### Added
 
 - **Signed images with SBOM and provenance:** the edgelet and debugger images get a BuildKit SBOM and SLSA provenance attestation and a keyless cosign signature. Verify with `cosign verify <image>@<digest> --certificate-identity-regexp '^https://github.com/<owner>/edgelet/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
