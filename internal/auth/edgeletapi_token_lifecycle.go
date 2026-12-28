@@ -1,11 +1,13 @@
 package auth
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/config"
@@ -19,9 +21,20 @@ const (
 	bootstrapEdgeletAPITTL     = 10 * time.Minute
 )
 
+// bootstrapSigningKey signs and verifies the edgelet-api token while the node has no key
+// from a Controller. It exists only in the memory of this process: every start writes a
+// new token before the API listens.
+var bootstrapSigningKey = sync.OnceValues(func() (ed25519.PrivateKey, error) {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate bootstrap signing key: %w", err)
+	}
+	return key, nil
+})
+
 // EnsureEdgeletAPITokenForCurrentState reconciles /etc/edgelet/edgelet-api token contents.
-// - Unprovisioned: unsigned bootstrap JWT
-// - Provisioned: signed Ed25519 JWT
+// - Unprovisioned: bootstrap JWT, signed with the key of this process
+// - Provisioned: JWT signed with the provisioned private key
 func EnsureEdgeletAPITokenForCurrentState() error {
 	tokenManager := GetLocalTokenManager()
 	if err := os.MkdirAll(utils.GetConfigDir(), 0700); err != nil {
@@ -60,7 +73,8 @@ func EnsureEdgeletAPITokenForCurrentState() error {
 	return nil
 }
 
-// GenerateBootstrapEdgeletAPIJWT creates an unsigned JWT for unprovisioned bootstrap mode.
+// GenerateBootstrapEdgeletAPIJWT creates a JWT for unprovisioned bootstrap mode,
+// signed with the key of this process.
 func GenerateBootstrapEdgeletAPIJWT(ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		ttl = bootstrapEdgeletAPITTL
@@ -85,8 +99,11 @@ func GenerateBootstrapEdgeletAPIJWT(ttl time.Duration) (string, error) {
 		return "", err
 	}
 	claims["jti"] = jti
-	token := jwt.NewWithClaims(jwt.SigningMethodNone, claims)
-	return token.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	key, err := bootstrapSigningKey()
+	if err != nil {
+		return "", err
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(key)
 }
 
 func hydrateProvisionedPrivateKeyFromDB() (bool, error) {

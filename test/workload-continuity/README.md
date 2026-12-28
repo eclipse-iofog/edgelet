@@ -6,8 +6,7 @@ Operator guide: [docs/edgelet/workload-continuity.md](../../docs/edgelet/workloa
 
 | Case | Script | When | Pass criteria |
 |------|--------|------|---------------|
-| **docker-restart** | `docker-restart.sh` | leave-running policy | `restart edgelet` → same Docker container IDs; MS running |
-| **engine-lifecycle regression** | (regression) | after leave-running | `test/engine-lifecycle/run-all.sh` still green |
+| **docker-restart** | `docker-restart.sh` | leave-running policy | three `restart edgelet` → same Docker container ID |
 | **embedded-restart** | `embedded-restart.sh` | embedded engine | `restart edgelet`, then a stop and a later start → same containers, same processes. They also run while the service is stopped |
 | **embedded-crash** | `embedded-crash.sh` | embedded engine | containerd killed, then the daemon killed → both come back; same containers, same processes |
 
@@ -24,7 +23,7 @@ Operator guide: [docs/edgelet/workload-continuity.md](../../docs/edgelet/workloa
 
 `run-all.sh` builds **once** (`test/embedded/build.sh`), then:
 
-1. **docker / engine-lifecycle:** `engine-lifecycle/setup.sh` → `vm-start` → docker engine + MS deploy → tests
+1. **docker:** `engine-lifecycle/setup.sh` → `vm-start` → docker engine + MS deploy → tests
 2. **embedded:** `embedded/vm-start` → `install.sh --container-engine=edgelet` + MS deploy → tests
 
 ## Install path
@@ -52,7 +51,7 @@ It identifies a container by its ID, the PID of its first process and the start 
 
 | VM | Purpose |
 |----|---------|
-| `edgelet-engine-lifecycle` | docker-restart + engine-lifecycle regression |
+| `edgelet-engine-lifecycle` | docker-restart; also used by engine-lifecycle |
 | `iofog-test` | embedded engine via `install.sh` |
 
 ## Related suites

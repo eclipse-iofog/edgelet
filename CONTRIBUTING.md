@@ -49,7 +49,7 @@ make vulncheck-kube
 make test-linux-kube   # tests in Linux Docker
 ```
 
-Its tests in a Lima VM: `./test/edgelet-kube/run-all.sh`.
+Its tests in a Lima VM: [test/edgelet-kube/README.md](test/edgelet-kube/README.md).
 
 ## Build tools
 
@@ -121,7 +121,8 @@ make stop-dev
 1. If your change is user-facing, add an entry under `[Unreleased]`: in [CHANGELOG.md](CHANGELOG.md) for Edgelet, in [kube/CHANGELOG.md](kube/CHANGELOG.md) for edgelet-kube, and in both when it changes both. The release page of a version shows its section. Release prep renames `[Unreleased]` to the version.
 2. Update operator docs under `docs/edgelet/` or `docs/cli/` when CLI or install behavior changes.
 3. Regenerate CLI docs when Cobra commands change: `make cli-docs`.
-4. Ensure all required gates pass locally or in CI.
+4. Regenerate the SBOM files of both products when a dependency, a Helm chart, or an image pin changes: `make sbom`.
+5. Ensure all required gates pass locally or in CI.
 
 ## Security
 

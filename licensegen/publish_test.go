@@ -19,7 +19,7 @@ func TestPublishedComponentsOmitExcludedAndVersionless(t *testing.T) {
 	}
 
 	subject := Component{Ref: "pkg:golang/github.com/eclipse-iofog/edgelet", Name: "edgelet", Version: "NOASSERTION", Type: "application"}
-	files, err := rootDocuments(subject, in)
+	files, err := sourceDocuments(edgelet, subject, in)
 	if err != nil {
 		t.Fatal(err)
 	}

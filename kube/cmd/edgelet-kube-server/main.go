@@ -40,6 +40,7 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/host"
 	"github.com/eclipse-iofog/edgelet-kube/internal/kubectl"
 	"github.com/eclipse-iofog/edgelet-kube/internal/logfile"
+	"github.com/eclipse-iofog/edgelet-kube/internal/memory"
 	"github.com/eclipse-iofog/edgelet-kube/internal/paths"
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
 	"github.com/eclipse-iofog/edgelet-kube/scripts/airgap"
@@ -218,9 +219,18 @@ func serve() error {
 		return err
 	}
 	defer api.Stop()
+	keepGC := memory.LowerAfterStart()
+	defer keepGC()
 	_, _ = fmt.Printf("%s %s\n", readyLine, bundle.ServerCommand)
-	<-ctx.Done()
-	return containerdFailure(ctx)
+	select {
+	case <-ctx.Done():
+		return containerdFailure(ctx)
+	case err := <-api.Failed():
+		if ctx.Err() != nil {
+			return containerdFailure(ctx)
+		}
+		return err
+	}
 }
 
 // prepareHost readies the kernel and the mounts for pods. Without root it

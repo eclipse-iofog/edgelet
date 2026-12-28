@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	containersv1 "github.com/containerd/containerd/api/services/containers/v1"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
@@ -37,6 +39,9 @@ const leftoverGrace = 10 * time.Second
 // cniDir is where the network plugins keep the pod addresses in use.
 const cniDir = "/var/lib/cni"
 
+// NamespaceDir is where containerd and "ip netns" keep the network namespaces.
+const NamespaceDir = "/run/netns"
+
 // sharedState is where every containerd shim keeps its socket and the state of
 // its runtime, whatever the state directory of containerd is.
 const sharedState = "/run/containerd"
@@ -50,7 +55,7 @@ var emptyDirs = []string{
 	filepath.Join(cgroup.Root, "kubepods"),
 	filepath.Join(cgroup.Root, cgroup.ServerGroup),
 	cniDir,
-	"/run/netns",
+	NamespaceDir,
 	"/usr/libexec/kubernetes",
 	"/var/lib/kubelet",
 	"/var/log/containers",
@@ -81,8 +86,9 @@ type Host struct {
 // because other container software can run on the same host. A failure does
 // not stop the rest, and a second call continues where the first ended.
 //
-// known are the tasks from before StopPods. A pod whose network teardown did
-// not finish has no task directory any more, but still a network namespace.
+// known are the containers from before StopPods, from ReadTasks and
+// StoredTasks. A pod whose network teardown did not finish has no task
+// directory any more, but still a network namespace.
 func Remove(ctx context.Context, host Host, known []Task) error {
 	_, pods, err := net.ParseCIDR(host.PodCIDR)
 	if err != nil {
@@ -91,14 +97,17 @@ func Remove(ctx context.Context, host Host, known []Task) error {
 	leftovers := ReadTasks(host.State)
 	failures := []error{endContainers(leftovers, host.Log), endShims(host.Socket, host.Log)}
 	all := slices.Concat(leftovers, known, attachments(cniDir, pods))
+	var namespaces []string
 	for _, item := range all {
-		failures = append(failures, removeNamespace(item.netns), removeLogs(host.LogDir, item.logs))
+		namespaces = append(namespaces, item.netns)
+		failures = append(failures, removeLogs(host.LogDir, item.logs))
 		results, _ := filepath.Glob(filepath.Join(cniDir, "results", "*-"+item.id+"-*"))
 		for _, result := range results {
 			_ = os.Remove(result)
 		}
 		removeRuntimeState(item.id, host.Socket)
 	}
+	failures = append(failures, removeNamespaces(NamespaceDir, namespaces))
 	clean := true
 	for _, dir := range append([]string{host.State}, host.Mounts...) {
 		if err := unmountBelow(dir); err != nil {
@@ -109,6 +118,7 @@ func Remove(ctx context.Context, host Host, known []Task) error {
 	failures = append(failures, removeBridge(pods), removeFirewall(ctx, pods, podChains(all)))
 	removeAddresses(cniDir, pods)
 	removeDeadSocket(ctx, "/var/lib/kubelet/device-plugins/kubelet.sock")
+	unmountEmpty(NamespaceDir)
 	for _, dir := range emptyDirs {
 		removeEmpty(dir)
 	}
@@ -141,6 +151,23 @@ func ReadTasks(state string) []Task {
 		found = append(found, item)
 	}
 	return found
+}
+
+// StoredTasks lists the containers in the database of containerd. A sandbox is
+// there until its network namespace is gone, also when it stopped long ago and
+// an earlier cleanup failed.
+func StoredTasks(ctx context.Context, client containersv1.ContainersClient) ([]Task, error) {
+	list, err := client.List(namespaces.WithNamespace(ctx, podNamespace), &containersv1.ListContainersRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("list stored containers: %w", err)
+	}
+	var found []Task
+	for _, item := range list.GetContainers() {
+		task := Task{id: item.GetID()}
+		task.netns, task.logs = parseSpec(item.GetSpec().GetValue())
+		found = append(found, task)
+	}
+	return found, nil
 }
 
 // attachment is the part of a cached network result that attachments uses.
@@ -210,6 +237,10 @@ func readSpec(config string) (netns, logs string) {
 	if err != nil {
 		return "", ""
 	}
+	return parseSpec(body)
+}
+
+func parseSpec(body []byte) (netns, logs string) {
 	var spec containerSpec
 	if json.Unmarshal(body, &spec) != nil {
 		return "", ""
@@ -302,6 +333,57 @@ func isShim(cmdline, socket string) bool {
 	return slices.Contains(args, socket)
 }
 
+// removeNamespaces removes network namespaces below dir. When "ip netns add"
+// mounted dir over itself while they were there, each one has a second mount
+// below that one. Their files stay busy until the mount on top is gone.
+func removeNamespaces(dir string, paths []string) error {
+	var busy []string
+	var failures []error
+	for _, path := range paths {
+		if err := removeNamespace(path); errors.Is(err, unix.EBUSY) {
+			busy = append(busy, path)
+		} else {
+			failures = append(failures, err)
+		}
+	}
+	if len(busy) == 0 {
+		return errors.Join(failures...)
+	}
+	if err := unmountUnused(dir); err != nil {
+		return errors.Join(append(failures, err)...)
+	}
+	for _, path := range busy {
+		failures = append(failures, removeNamespace(path))
+	}
+	return errors.Join(failures...)
+}
+
+// unmountUnused unmounts the top mount at dir. It refuses when something is
+// mounted in it, such as a namespace that "ip netns add" made.
+func unmountUnused(dir string) error {
+	body, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return fmt.Errorf("read mounts: %w", err)
+	}
+	// The last line for a mount point is the one on top. A line starts with
+	// the number of the mount and the number of the mount it is in.
+	top := ""
+	for line := range strings.Lines(string(body)) {
+		if fields := strings.Fields(line); len(fields) > 4 && fields[4] == dir {
+			top = fields[0]
+		}
+	}
+	for line := range strings.Lines(string(body)) {
+		if fields := strings.Fields(line); top != "" && len(fields) > 4 && fields[1] == top {
+			return fmt.Errorf("%s is in use, so the network namespaces of the pods can't be removed: delete it with ip netns delete, or restart the host, and try again", fields[4])
+		}
+	}
+	if err := unix.Unmount(dir, unix.UMOUNT_NOFOLLOW); err != nil && !errors.Is(err, unix.EINVAL) {
+		return fmt.Errorf("unmount %s: %w", dir, err)
+	}
+	return nil
+}
+
 func removeNamespace(path string) error {
 	if path == "" {
 		return nil
@@ -342,6 +424,17 @@ func unmountBelow(dir string) error {
 		}
 	}
 	return fmt.Errorf("mounts below %s keep coming back", dir)
+}
+
+// unmountEmpty unmounts what is mounted at dir while dir is empty. The server
+// or "ip netns" mounted it, and "ip netns" mounts it again when it needs it.
+func unmountEmpty(dir string) {
+	for range 10 {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) > 0 || unix.Unmount(dir, unix.UMOUNT_NOFOLLOW) != nil {
+			return
+		}
+	}
 }
 
 // MountsBelow lists the mount points at and below dir, the newest first.

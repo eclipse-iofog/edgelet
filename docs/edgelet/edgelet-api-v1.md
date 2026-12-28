@@ -59,9 +59,11 @@ curl -sk --cacert /etc/edgelet/edgeletapi-ca.crt \
 
 | Agent state | Token policy |
 |-------------|--------------|
-| Unprovisioned (bootstrap) | Unsigned bootstrap JWT accepted on all EdgeletAPI routes |
-| Provisioned | Unsigned JWT rejected globally; signed Ed25519 JWT required |
+| Unprovisioned (bootstrap) | Only the JWT in `/etc/edgelet/edgelet-api`, signed by the running daemon with a key that it creates at each start |
+| Provisioned | Ed25519 JWT signed with the key of the agent |
 | Deprovisioned | Reverts to bootstrap mode |
+
+An unsigned JWT is rejected in every state. Edgelet replaces the token in the file before it expires, so read the file for each request.
 
 CLI admin tokens use:
 

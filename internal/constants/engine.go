@@ -34,6 +34,7 @@ const (
 	EdgeletContainerdRootDir    = "/var/lib/edgelet-containerd/root"
 	EdgeletContainerdStateDir   = "/var/lib/edgelet-containerd/state"
 	EdgeletContainerdBinDir     = "/var/lib/edgelet-containerd/bin"
+	EdgeletContainerdShimPath   = EdgeletContainerdBinDir + "/containerd-shim-runc-v2"
 	EdgeletCNIPluginsDir        = "/var/lib/edgelet-containerd/cni/plugins"
 	EdgeletCNIConfDir           = "/var/lib/edgelet-containerd/cni/conf"
 	EdgeletContainerdImagesDir  = "/var/lib/edgelet-containerd/images"

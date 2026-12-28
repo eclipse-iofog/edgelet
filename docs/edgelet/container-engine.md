@@ -48,7 +48,7 @@ Edgelet reconciles a workload when:
 - a backoff or a volume wait is due;
 - a catalog item it needs becomes ready or fails.
 
-A full compare also runs about once a minute.
+A full compare also runs: every 5 minutes with the embedded engine, and about once a minute with Docker or Podman. In between, Edgelet looks once a minute for workloads that do not run as configured.
 
 With the embedded engine and a healthy event stream, Edgelet doesn't inspect idle workloads on a timer. If the event stream is down, it inspects them every 5 seconds until the stream recovers. With Docker and Podman, Edgelet checks every 5 seconds whether each container is running. CPU and memory figures in status refresh about every 10 seconds.
 
@@ -82,6 +82,16 @@ The extracted `bin/` directory contains:
 - `containerd-shim-runc-v2`, the OCI shim;
 - `crun`, the default low-level runtime;
 - the CNI plugins `bridge`, `host-local`, `portmap` and `loopback`.
+
+### Shims
+
+A shim is the process between containerd and running containers. It keeps them running while containerd restarts. Microservices on the default runtime share four shims, which saves about 4 MiB of memory for each microservice beyond the fourth. Edgelet picks the shim from the UUID of the microservice.
+
+The router, NATS and the Controller each have a shim of their own, because other microservices need them. WebAssembly microservices and those with another RuntimeClass have their own too.
+
+When a shim ends unexpectedly, Edgelet starts all microservices of that shim again. The others keep running.
+
+### Runtime directories
 
 The usual containerd roots are:
 
@@ -304,7 +314,7 @@ To upgrade shims without reconfiguring Edgelet:
 2. Copy the new shim binaries into the active bundle's `bin/` directory.
 3. Run `systemctl start edgelet`.
 
-A running microservice keeps its old shim until it is created again.
+A running microservice keeps its old shim until it is created again. Old and new shims can run side by side until then.
 
 Catalog runtimes registered in `/var/lib/edgelet-containerd/config.toml` pick up new shims on `PATH` only after this restart.
 

@@ -28,8 +28,8 @@ func TestActiveNamesWhatIsStillRunning(t *testing.T) {
 	defer cancel()
 	rt := &Runtime{cancel: cancel, stopAPI: func() {}}
 	hold := make(chan struct{})
-	rt.launch(ctx, "slow", make(chan error, 1), func(context.Context) error { <-hold; return nil })
-	rt.launch(ctx, "clean", make(chan error, 1), func(ctx context.Context) error { <-ctx.Done(); return nil })
+	rt.launch(ctx, "slow", func(context.Context) error { <-hold; return nil })
+	rt.launch(ctx, "clean", func(ctx context.Context) error { <-ctx.Done(); return nil })
 	if got := rt.active(); !slices.Equal(got, []string{"clean", "slow"}) {
 		t.Fatalf("active %v", got)
 	}
@@ -46,10 +46,9 @@ func TestAPIServerStopsLast(t *testing.T) {
 	apiCtx, stopAPI := context.WithCancel(t.Context())
 	defer stopAPI()
 	rt := &Runtime{cancel: cancel, stopAPI: stopAPI}
-	errs := make(chan error, 2)
-	rt.launchIn(apiCtx, &rt.api, "api", errs, func(ctx context.Context) error { <-ctx.Done(); return nil })
+	rt.launchIn(apiCtx, &rt.api, "api", func(ctx context.Context) error { <-ctx.Done(); return nil })
 	apiRan := false
-	rt.launch(ctx, "client", errs, func(ctx context.Context) error {
+	rt.launch(ctx, "client", func(ctx context.Context) error {
 		<-ctx.Done()
 		time.Sleep(100 * time.Millisecond)
 		apiRan = apiCtx.Err() == nil

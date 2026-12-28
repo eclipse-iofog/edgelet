@@ -5,22 +5,24 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-func artifactName(path string) (osName, arch string, err error) {
+func artifactName(p product, path string) (osName, arch string, err error) {
 	base := filepath.Base(path)
 	trimmed := strings.TrimSuffix(base, ".exe")
-	parts := strings.Split(trimmed, "-")
-	if len(parts) < 3 || parts[0] != "edgelet" {
+	rest, ok := strings.CutPrefix(trimmed, p.name+"-")
+	osName, arch, found := strings.Cut(rest, "-")
+	if !ok || !found || osName == "" || arch == "" {
 		return "", "", fmt.Errorf("unrecognized artifact name %s", base)
 	}
-	return parts[1], strings.Join(parts[2:], "-"), nil
+	return osName, arch, nil
 }
 
-func selectArtifact(comps []Component, osName, arch, version, binaryHash string) (Component, []Component, error) {
+func selectArtifact(p product, comps []Component, osName, arch, version, binaryHash string) (Component, []Component, error) {
 	want := map[string]bool{}
 	switch osName {
 	case "linux":
@@ -50,12 +52,13 @@ func selectArtifact(comps []Component, osName, arch, version, binaryHash string)
 			kept[i].Relation = relDepends
 		}
 	}
+	ref := fmt.Sprintf("pkg:generic/%s@%s?arch=%s&os=%s", p.name, url.QueryEscape(version), arch, osName)
 	subject := Component{
-		Ref:      fmt.Sprintf("pkg:generic/edgelet@%s?arch=%s&os=%s", version, arch, osName),
+		Ref:      ref,
 		Type:     "application",
-		Name:     "edgelet",
+		Name:     p.name,
 		Version:  version,
-		PURL:     fmt.Sprintf("pkg:generic/edgelet@%s?arch=%s&os=%s", version, arch, osName),
+		PURL:     ref,
 		Scope:    scopeRequired,
 		License:  "NOASSERTION",
 		Hashes:   []Hash{{Alg: "SHA-256", Content: binaryHash}},
@@ -107,19 +110,10 @@ func filterContainedBy(props []Prop, keep map[string]bool) []Prop {
 	return out
 }
 
-func applyStage(comps []Component, stage, version, arch string) ([]Component, error) {
-	sums, err := readSums(filepath.Join(stage, "bin", ".sha256sums"))
+func applyStage(p product, comps []Component, stage, version, arch string) ([]Component, error) {
+	sums, links, err := p.stageFiles(stage)
 	if err != nil {
 		return nil, err
-	}
-	links, err := readLinks(filepath.Join(stage, "bin", ".links"))
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	pausePath := filepath.Join(stage, "images", "pause.tar.gz")
-	pauseHash, err := hashFile(pausePath)
-	if err != nil {
-		return nil, fmt.Errorf("pause archive: %w", err)
 	}
 	setHash := func(name, sum string) error {
 		for i := range comps {
@@ -130,45 +124,44 @@ func applyStage(comps []Component, stage, version, arch string) ([]Component, er
 		}
 		return fmt.Errorf("no component named %s for staged hash", name)
 	}
-	required := map[string]string{
-		"crun":                    sums["crun"],
-		"cni-plugins":             sums["cni"],
-		"containerd-shim-runc-v2": sums["containerd-shim-runc-v2"],
-		"busybox":                 sums["busybox"],
-		"iproute2":                sums["ip"],
-	}
-	for name, sum := range required {
+	claimed := map[string]bool{p.name: true}
+	for name, path := range p.staged {
+		sum := sums[path]
 		if sum == "" {
 			return nil, fmt.Errorf("stage is missing %s", name)
 		}
 		if err := setHash(name, sum); err != nil {
 			return nil, err
 		}
+		claimed[path] = true
 	}
-	if err := setHash("portainer/pause", pauseHash); err != nil {
-		// The pause component name is the repository, not this string.
+	if p.pauseInBundle {
+		pauseHash, err := hashFile(filepath.Join(stage, "images", "pause.tar.gz"))
+		if err != nil {
+			return nil, fmt.Errorf("pause archive: %w", err)
+		}
 		if err := setHashByPrefix(comps, "pkg:oci/pause@", pauseHash); err != nil {
 			return nil, err
 		}
 	}
-	if sums["edgelet"] == "" {
-		return nil, fmt.Errorf("stage is missing the fat runtime bin/edgelet")
+	if sums[p.name] == "" {
+		return nil, fmt.Errorf("stage is missing the fat runtime bin/%s", p.name)
 	}
+	ref := fatRef(p, version, arch)
 	fat := Component{
-		Ref:      fmt.Sprintf("pkg:generic/edgelet-fat@%s?arch=%s", version, arch),
+		Ref:      ref,
 		Type:     "application",
-		Name:     "edgelet-fat",
+		Name:     p.name + "-fat",
 		Version:  version,
-		PURL:     fmt.Sprintf("pkg:generic/edgelet-fat@%s?arch=%s", version, arch),
+		PURL:     ref,
 		Scope:    scopeRequired,
 		License:  "NOASSERTION",
 		Relation: relContains,
-		Hashes:   []Hash{{Alg: "SHA-256", Content: sums["edgelet"]}},
-		Note:     "Fat runtime ELF inside the embed bundle, built from cmd/edgelet-server.",
-		Props:    []Prop{prop("edgelet:staged-path", "bin/edgelet")},
+		Hashes:   []Hash{{Alg: "SHA-256", Content: sums[p.name]}},
+		Note:     "Fat runtime ELF inside the embed bundle, built from " + p.fatPackage + ".",
+		Props:    []Prop{prop("edgelet:staged-path", "bin/"+p.name)},
 	}
 	comps = append(comps, fat)
-	claimed := map[string]bool{"crun": true, "cni": true, "containerd-shim-runc-v2": true, "busybox": true, "ip": true, "edgelet": true}
 	var paths []string
 	for path := range sums {
 		if !claimed[path] {
@@ -177,7 +170,7 @@ func applyStage(comps []Component, stage, version, arch string) ([]Component, er
 	}
 	sortStrings(paths)
 	for _, path := range paths {
-		comps = append(comps, stagedFile(path, sums[path], version, arch))
+		comps = append(comps, stagedFile(p, path, sums[path], version, arch))
 	}
 	var linkPaths []string
 	for path := range links {
@@ -185,10 +178,14 @@ func applyStage(comps []Component, stage, version, arch string) ([]Component, er
 	}
 	sortStrings(linkPaths)
 	for _, path := range linkPaths {
-		comps = append(comps, stagedLink(path, links[path], version, arch))
+		comps = append(comps, stagedLink(p, path, links[path], version, arch))
 	}
 	sortComponents(comps)
 	return comps, nil
+}
+
+func fatRef(p product, version, arch string) string {
+	return fmt.Sprintf("pkg:generic/%s-fat@%s?arch=%s", p.name, url.QueryEscape(version), arch)
 }
 
 func setHashByPrefix(comps []Component, prefix, sum string) error {
@@ -201,8 +198,8 @@ func setHashByPrefix(comps []Component, prefix, sum string) error {
 	return fmt.Errorf("no component with ref prefix %s", prefix)
 }
 
-func stagedFile(path, sum, version, arch string) Component {
-	ref := fmt.Sprintf("pkg:generic/edgelet-staged@%s?arch=%s&path=%s", version, arch, path)
+func stagedFile(p product, path, sum, version, arch string) Component {
+	ref := fmt.Sprintf("pkg:generic/%s-staged@%s?arch=%s&path=%s", p.name, url.QueryEscape(version), arch, path)
 	return Component{
 		Ref:      ref,
 		Type:     "file",
@@ -218,8 +215,8 @@ func stagedFile(path, sum, version, arch string) Component {
 	}
 }
 
-func stagedLink(path, target, version, arch string) Component {
-	ref := fmt.Sprintf("pkg:generic/edgelet-staged-link@%s?arch=%s&path=%s", version, arch, path)
+func stagedLink(p product, path, target, version, arch string) Component {
+	ref := fmt.Sprintf("pkg:generic/%s-staged-link@%s?arch=%s&path=%s", p.name, url.QueryEscape(version), arch, path)
 	return Component{
 		Ref:      ref,
 		Type:     "file",
@@ -246,7 +243,7 @@ func licenseForStaged(path string) string {
 		return "GPL-2.0-only"
 	case strings.HasPrefix(base, "iptables"), strings.HasPrefix(base, "ip6tables"), strings.HasPrefix(base, "xtables"), strings.HasPrefix(base, "arptables"):
 		return "GPL-2.0-or-later"
-	case base == "nft" || strings.HasPrefix(base, "ebtables"):
+	case base == "nft" || base == "ipset" || strings.HasPrefix(base, "ebtables"):
 		return "GPL-2.0-only"
 	case base == "mount":
 		return "GPL-2.0-or-later"

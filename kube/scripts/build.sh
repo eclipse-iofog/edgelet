@@ -150,8 +150,9 @@ cc=$(cc_for_arch "$arch") || exit 1
 env CGO_ENABLED=1 GOOS=linux GOARCH="$arch" CC="$cc" "${goarm_env[@]}" \
 	go build -trimpath -tags "${fat_tags}" -ldflags "${ldflags}" -o build/edgelet-kube-server ./cmd/edgelet-kube-server
 
-stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
+# The stage stays after the build. The release SBOM lists its files.
+stage=build/stage
+rm -rf "$stage"
 bash scripts/bundle-stage.sh assemble "$stage" "$root" build/edgelet-kube-server
 require_static "$stage"
 env -u GOOS -u GOARCH go run ./scripts/pack -stage "$stage" -out cmd/edgelet-kube/embed

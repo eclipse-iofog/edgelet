@@ -1,0 +1,33 @@
+#!/bin/bash
+# Print the Debian or Ubuntu package of each C library that is linked
+# statically into crun and the fat runtime. The release SBOM lists them.
+# Usage: CC=<compiler> scripts/c-library-versions <arch>
+# Output: <library> <package> <version> <package arch> <arch> <distribution> <release>
+set -euo pipefail
+
+arch="$1"
+cc="${CC:-gcc}"
+
+if ! command -v dpkg-query >/dev/null 2>&1; then
+	echo "c-library-versions: no dpkg on this host" >&2
+	exit 1
+fi
+# shellcheck disable=SC1091
+. /etc/os-release
+
+for lib in glibc:libc.a libgcc:libgcc.a libcap:libcap.a libseccomp:libseccomp.a \
+	libsystemd:libsystemd.a json-c:libjson-c.a; do
+	file=$("$cc" -print-file-name="${lib#*:}")
+	if [ ! -f "$file" ]; then
+		file="/usr/lib/$("$cc" -dumpmachine)/${lib#*:}"
+	fi
+	if [ ! -f "$file" ]; then
+		echo "c-library-versions: $cc does not find ${lib#*:}" >&2
+		exit 1
+	fi
+	owner=$(dpkg-query -S "$(realpath "$file")")
+	owner="${owner%%: *}"
+	# shellcheck disable=SC2016
+	info=$(dpkg-query -W -f '${Package} ${Version} ${Architecture}' "$owner")
+	echo "${lib%%:*} $info $arch $ID $VERSION_ID"
+done

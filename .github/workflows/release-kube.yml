@@ -114,10 +114,24 @@ jobs:
           mkdir -p dist
           install -m 0755 kube/build/edgelet-kube "dist/edgelet-kube-linux-${ARCH}"
 
+      - name: SBOM of the binary
+        env:
+          ARCH: ${{ matrix.arch }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          (cd licensegen && go run . -product edgelet-kube -root .. -release \
+            -binary "../dist/edgelet-kube-linux-${ARCH}" \
+            -stage ../kube/build/stage \
+            -version "${REF_NAME#edgelet-kube-}")
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: edgelet-kube-linux-${{ matrix.arch }}
-          path: dist/edgelet-kube-linux-${{ matrix.arch }}
+          path: |
+            dist/edgelet-kube-linux-${{ matrix.arch }}
+            dist/edgelet-kube-linux-${{ matrix.arch }}.cdx.json
+            dist/edgelet-kube-linux-${{ matrix.arch }}.spdx.json
           if-no-files-found: error
 
   airgap:
@@ -175,10 +189,29 @@ jobs:
             bash scripts/package-airgap
           test -f "build/edgelet-kube-airgap-images-${ARCH}.tar.zst"
 
+      # The image names come from the archive, not from the pin list.
+      - name: SBOM of the archive
+        env:
+          ARCH: ${{ matrix.arch }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive="edgelet-kube-airgap-images-${ARCH}.tar.zst"
+          mkdir -p dist
+          cp "kube/build/${archive}" dist/
+          (cd kube && go run ./scripts/airgap/zstdcmd -list "../dist/${archive}") > "${RUNNER_TEMP}/images.txt"
+          (cd licensegen && go run . -product edgelet-kube -root .. -release \
+            -archive "../dist/${archive}" \
+            -images "${RUNNER_TEMP}/images.txt" \
+            -version "${REF_NAME#edgelet-kube-}")
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: edgelet-kube-airgap-images-${{ matrix.arch }}.tar.zst
-          path: kube/build/edgelet-kube-airgap-images-${{ matrix.arch }}.tar.zst
+          path: |
+            dist/edgelet-kube-airgap-images-${{ matrix.arch }}.tar.zst
+            dist/edgelet-kube-airgap-images-${{ matrix.arch }}.tar.zst.cdx.json
+            dist/edgelet-kube-airgap-images-${{ matrix.arch }}.tar.zst.spdx.json
           if-no-files-found: error
           compression-level: 0
 
@@ -209,6 +242,7 @@ jobs:
           grep -F "REPO=\${EDGELET_KUBE_GITHUB_REPO:-${EDGELET_GITHUB_REPO}}" packed/install.sh
           cp packed/install.sh dist/edgelet-kube-install.sh
           cp packed/uninstall.sh dist/edgelet-kube-uninstall.sh
+          cp kube/LICENSE-3RD-PARTY.md dist/edgelet-kube-LICENSE-3RD-PARTY.md
           chmod 0755 \
             dist/edgelet-kube-linux-amd64 \
             dist/edgelet-kube-linux-arm64 \
@@ -216,33 +250,21 @@ jobs:
             dist/edgelet-kube-linux-riscv64
           (
             cd dist
-            sha256sum \
-              edgelet-kube-linux-amd64 \
-              edgelet-kube-linux-arm64 \
-              edgelet-kube-linux-arm \
-              edgelet-kube-linux-riscv64 \
-              edgelet-kube-airgap-images-amd64.tar.zst \
-              edgelet-kube-airgap-images-arm64.tar.zst \
-              edgelet-kube-airgap-images-arm.tar.zst \
-              edgelet-kube-airgap-images-riscv64.tar.zst \
-              edgelet-kube-install.sh \
-              edgelet-kube-uninstall.sh \
-              > SHA256SUMS
+            sha256sum edgelet-kube-* > SHA256SUMS
           )
           find dist -type f -printf '%f\n' | sort > /tmp/assets.txt
-          printf '%s\n' \
-            SHA256SUMS \
-            edgelet-kube-airgap-images-amd64.tar.zst \
-            edgelet-kube-airgap-images-arm64.tar.zst \
-            edgelet-kube-airgap-images-arm.tar.zst \
-            edgelet-kube-airgap-images-riscv64.tar.zst \
-            edgelet-kube-install.sh \
-            edgelet-kube-uninstall.sh \
-            edgelet-kube-linux-amd64 \
-            edgelet-kube-linux-arm64 \
-            edgelet-kube-linux-arm \
-            edgelet-kube-linux-riscv64 \
-            | sort > /tmp/want.txt
+          {
+            printf '%s\n' \
+              SHA256SUMS \
+              edgelet-kube-LICENSE-3RD-PARTY.md \
+              edgelet-kube-install.sh \
+              edgelet-kube-uninstall.sh
+            for arch in amd64 arm64 arm riscv64; do
+              for file in "edgelet-kube-linux-${arch}" "edgelet-kube-airgap-images-${arch}.tar.zst"; do
+                printf '%s\n' "$file" "$file.cdx.json" "$file.spdx.json"
+              done
+            done
+          } | sort > /tmp/want.txt
           diff -u /tmp/want.txt /tmp/assets.txt
           ls -la dist/
 
@@ -300,7 +322,7 @@ jobs:
             '' \
             '## Downloads' \
             '' \
-            'Thin binaries, the airgap image archives, the install scripts, and `SHA256SUMS`. Each file has a keyless cosign bundle.' \
+            'Thin binaries, the airgap image archives, the install scripts, the third-party licenses, and `SHA256SUMS`. Each binary and each archive has a CycloneDX (`.cdx.json`) and an SPDX (`.spdx.json`) SBOM. Each file has a keyless cosign bundle.' \
             '' \
             '- `edgelet-kube-linux-amd64`' \
             '- `edgelet-kube-linux-arm64`' \
@@ -312,6 +334,7 @@ jobs:
             '- `edgelet-kube-airgap-images-riscv64.tar.zst`' \
             '- `edgelet-kube-install.sh`' \
             '- `edgelet-kube-uninstall.sh`' \
+            '- `edgelet-kube-LICENSE-3RD-PARTY.md`' \
             '- `SHA256SUMS`' \
             >> release_notes.md
 

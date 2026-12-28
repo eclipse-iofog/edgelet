@@ -41,7 +41,7 @@ Cases:
   docker-restart              docker-restart only
   embedded-restart            restart, stop and start of edgelet with the embedded engine
   embedded-crash              kill of containerd and of the daemon with the embedded engine
-  (default)                   docker-restart, engine-lifecycle regression, embedded-restart, embedded-crash
+  (default)                   docker-restart, embedded-restart, embedded-crash
 EOF
             exit 0
             ;;
@@ -69,13 +69,6 @@ run_docker_restart() {
     "${SCRIPT_DIR}/docker-restart.sh" --vm-name="${VM_DOCKER}" || return 1
 }
 
-run_engine_lifecycle_regression() {
-    log_info "engine-lifecycle regression regression: engine-lifecycle"
-    # VM already started by ensure_docker_vm; only run switch tests.
-    "${REPO_ROOT}/test/engine-lifecycle/run-all.sh" \
-        --skip-build --skip-setup --skip-start --vm-name="${VM_DOCKER}" || return 1
-}
-
 run_embedded() {
     ensure_embedded "${REPO_ROOT}" "${VM_EMBED}" "${TARGET_ARCH}" "${MS_FIXTURE}"
     local _case
@@ -93,7 +86,6 @@ case "${CASE}" in
         ;;
     "")
         run_docker_restart || FAIL=1
-        [[ "${FAIL}" -eq 0 ]] && run_engine_lifecycle_regression || FAIL=1
         [[ "${FAIL}" -eq 0 ]] && run_embedded embedded-restart embedded-crash || FAIL=1
         ;;
     *)

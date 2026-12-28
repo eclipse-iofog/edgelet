@@ -334,11 +334,12 @@ A version can hand microservices over when `edgelet version --verbose` prints `w
 
 With `docker` or `podman`, the script restarts Edgelet only, and the containers keep running. WebAssembly microservices whose shim cannot be taken over restart once. A rollback follows the same rules.
 
-If the installed version cannot hand over, the drain runs while Edgelet is still up:
+If the installed version cannot hand over, the drain runs while containerd is still up:
 
-1. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`. SIGKILL also ends a backup or another host process with an open volume file, so stop it before the upgrade.
-2. If some are still running, try once more. If that fails too, `install.sh` exits with `Microservices did not stop; nothing was changed`.
-3. Stop Edgelet, and the `edgelet-containerd` service if the node has it. Then replace the binary.
+1. If the node has the `edgelet-containerd` service, as with v1.1.5, stop the `edgelet` service first. Otherwise it could start a microservice again during the drain.
+2. Stop the microservices (SIGTERM, then SIGKILL for leftovers and processes that hold volumes). Verify that no process still holds `volumes/data/` or `volumes/shared/`. SIGKILL also ends a backup or another host process with an open volume file, so stop it before the upgrade.
+3. If some are still running, try once more. If that fails too, `install.sh` starts the `edgelet` service again if it stopped it, and exits with `Microservices did not stop; nothing was changed`.
+4. Stop Edgelet if it still runs, and the `edgelet-containerd` service if the node has it. Then replace the binary.
 
 If microservices still run after the stop, the script starts the installed version again and exits with `Microservices are still running after the stop; the binary was not replaced`.
 
@@ -551,7 +552,7 @@ sudo sh uninstall.sh
 sudo sh uninstall.sh --remove-data   # also deletes the configuration, data and backup directories
 ```
 
-On Linux, `uninstall.sh` stops the microservices of the embedded engine and removes their network. If they run while the service is stopped, it starts Edgelet once more to stop them. With `--remove-data`, it deletes no data and ends with an error when Edgelet or a microservice cannot be stopped, or something below the data directories stays mounted. A disk mounted at `/var/lib/edgelet` or `/var/lib/edgelet-containerd` is emptied and stays mounted.
+On Linux, `uninstall.sh` stops the microservices of the embedded engine and removes their network. If they run while the service is stopped, it starts Edgelet once more to stop them. In Docker and Podman, it stops and removes the containers that Edgelet created, and the network `edgelet` if no other container uses it. For this it needs the `docker` or `podman` command, and it looks only at `/var/run/docker.sock` and at Podman of the root user. If the engine doesn't answer, the script says so and continues. Remove the containers yourself then, and also when `containerEngineUrl` names another socket. With `--remove-data`, it deletes no data and ends with an error when Edgelet or a microservice cannot be stopped, or something below the data directories stays mounted. A disk mounted at `/var/lib/edgelet` or `/var/lib/edgelet-containerd` is emptied and stays mounted.
 
 Each platform keeps a copy of the script:
 
@@ -566,9 +567,7 @@ On OpenRC, the script waits until the microservices have stopped, for up to 120 
 ## Integration tests
 
 ```bash
-sudo ./test/install/install-fresh-linux.sh
-sudo ./test/install/install-upgrade-rollback.sh
-sudo ./test/install/install-airgap.sh
+sudo ./test/install/install-linux.sh           # Linux host; installs Edgelet there
 ./test/embedded/run-all.sh --ci --arch=arm64   # Lima VM on macOS
 ```
 

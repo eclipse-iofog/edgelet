@@ -19,6 +19,10 @@ import (
 // RuntimeName is the CRI runtime handler backed by crun.
 const RuntimeName = "crun"
 
+// statsCollectPeriod is how often containerd reads the CPU use of each
+// container and each pod sandbox.
+const statsCollectPeriod = "10s"
+
 // Settings is the containerd child configuration.
 type Settings struct {
 	// Socket is the containerd gRPC socket.
@@ -358,6 +362,10 @@ func configMap(s Settings, auths map[string]registries.Auth) map[string]any {
 			"io.containerd.cri.v1.images": imagePlugin(s, auths),
 			"io.containerd.cri.v1.runtime": map[string]any{
 				"enable_selinux": s.SELinux,
+				// containerd's default of one second causes most of its CPU use on
+				// an idle node. The kubelet reads the cgroups itself, so only
+				// usageNanoCores in the CRI statistics depends on it.
+				"stats_collect_period": statsCollectPeriod,
 				"containerd": map[string]any{
 					"default_runtime_name": RuntimeName,
 					"runtimes":             runtimes,

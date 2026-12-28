@@ -65,8 +65,21 @@ type Runtime struct {
 	clients sync.WaitGroup
 	api     sync.WaitGroup
 
+	// failed receives the reason when a component ended that must keep running.
+	failed chan error
+
 	mu      sync.Mutex
 	running map[string]struct{}
+}
+
+// components is the number of processes that Start launches at most.
+const components = 9
+
+// Failed receives an error when a component ends without a stop. The server
+// cannot start one component again, so the caller ends the server and leaves
+// the restart to the init system.
+func (r *Runtime) Failed() <-chan error {
+	return r.failed
 }
 
 const (
@@ -130,7 +143,8 @@ func returned(group *sync.WaitGroup, limit time.Duration) bool {
 // cert-manager serves its CRDs. selfsigned is written whenever cert-manager
 // is staged. An empty email writes no letsencrypt-prod.
 // The end of ctx does not stop kube-apiserver. The caller calls Stop, and
-// Start itself stops everything when it returns an error.
+// Start itself stops everything when it returns an error. Failed of the
+// returned Runtime names a component that ends later.
 func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err := requireServer(cfg.Server); err != nil {
 		return nil, err
@@ -168,13 +182,12 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	}
 	apiCtx, stopAPI := context.WithCancel(context.WithoutCancel(ctx))
 	ctx, cancel := context.WithCancel(ctx)
-	rt := &Runtime{Kubeconfig: paths.AdminKubeconfig, cancel: cancel, stopAPI: stopAPI}
-	errCh := make(chan error, 9)
+	rt := &Runtime{Kubeconfig: paths.AdminKubeconfig, cancel: cancel, stopAPI: stopAPI, failed: make(chan error, components)}
 	stop := func(err error) (*Runtime, error) {
 		rt.Stop()
 		return nil, err
 	}
-	rt.launchIn(apiCtx, &rt.api, "kube-apiserver", errCh, func(ctx context.Context) error {
+	rt.launchIn(apiCtx, &rt.api, "kube-apiserver", func(ctx context.Context) error {
 		return runAPIServer(ctx, thisNode, apiServerArgs(cfg.Server, cfg.Store.Endpoint, advertise, encPath, paths))
 	})
 	write := cfg.PodNetwork
@@ -184,7 +197,7 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err := write(flagValue(kArgs, "cni-conf-dir"), cfg.Server.NodePodCIDR); err != nil {
 		return stop(err)
 	}
-	if err := waitReady(ctx, paths.AdminKubeconfig, errCh); err != nil {
+	if err := waitReady(ctx, paths.AdminKubeconfig, rt.failed); err != nil {
 		return stop(err)
 	}
 	// The controllers would mark the node NotReady while a long import holds
@@ -199,27 +212,27 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if err != nil {
 		return stop(err)
 	}
-	rt.launch(ctx, "kube-controller-manager", errCh, func(ctx context.Context) error {
+	rt.launch(ctx, "kube-controller-manager", func(ctx context.Context) error {
 		return runControllerManager(ctx, controllerArgs)
 	})
 	adminKubeconfig := paths.AdminKubeconfig
-	rt.launch(ctx, "placement", errCh, func(ctx context.Context) error {
+	rt.launch(ctx, "placement", func(ctx context.Context) error {
 		return place.Run(ctx, adminKubeconfig, thisNode)
 	})
 	if err := applyBundledPath(cfg.Server.PreferBundledBin, flagValue(kArgs, "cni-bin-dir")); err != nil {
 		return stop(err)
 	}
-	rt.launch(ctx, "network-policy", errCh, networkPolicy(cfg.Server, adminKubeconfig, thisNode))
-	rt.launch(ctx, "kubelet", errCh, func(ctx context.Context) error {
+	rt.launchTask(ctx, "network-policy", networkPolicy(cfg.Server, adminKubeconfig, thisNode))
+	rt.launch(ctx, "kubelet", func(ctx context.Context) error {
 		return startKubelet(ctx, kArgs, func() {
 			waitControllers(ctx, adminKubeconfig, controllerListen)
 		})
 	})
-	rt.launch(ctx, "kube-proxy", errCh, func(ctx context.Context) error {
+	rt.launch(ctx, "kube-proxy", func(ctx context.Context) error {
 		return startKubeProxy(ctx, pArgs)
 	})
-	if err := waitPort(ctx, controllerListen, errCh); err != nil {
-		return stop(fmt.Errorf("kube-controller-manager: %w", err))
+	if err := waitPort(ctx, controllerListen, rt.failed); err != nil {
+		return stop(err)
 	}
 	if err := stage.Apply(ctx, paths.AdminKubeconfig, cfg.Server, cfg.Manifests); err != nil {
 		return stop(err)
@@ -228,18 +241,18 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 		kubeconfig := paths.AdminKubeconfig
 		server := cfg.Server
 		elect := cfg.Store.LeaderElect
-		rt.launch(ctx, "helm-controller", errCh, func(ctx context.Context) error {
+		rt.launch(ctx, "helm-controller", func(ctx context.Context) error {
 			return startHelm(ctx, kubeconfig, server, elect)
 		})
 	}
 	if !addonDisabled(cfg.Server.Disable, "servicelb") {
-		rt.launch(ctx, "servicelb", errCh, func(ctx context.Context) error {
+		rt.launch(ctx, "servicelb", func(ctx context.Context) error {
 			return startLoadBalancer(ctx, paths.AdminKubeconfig, address)
 		})
 	}
 	kubeconfig := paths.AdminKubeconfig
 	server := cfg.Server
-	rt.launch(ctx, "cluster-issuer", errCh, func(ctx context.Context) error {
+	rt.launchTask(ctx, "cluster-issuer", func(ctx context.Context) error {
 		return stage.ApplyIssuer(ctx, kubeconfig, server)
 	})
 	return rt, nil
@@ -297,35 +310,65 @@ func (r *Runtime) active() []string {
 	return slices.Sorted(maps.Keys(r.running))
 }
 
-func (r *Runtime) launch(ctx context.Context, name string, errCh chan<- error, run func(context.Context) error) {
-	r.launchIn(ctx, &r.clients, name, errCh, run)
+// launch runs a component that has to run until ctx ends. Its end before that
+// is logged and sent to Failed.
+func (r *Runtime) launch(ctx context.Context, name string, run func(context.Context) error) {
+	r.launchIn(ctx, &r.clients, name, run)
 }
 
-func (r *Runtime) launchIn(ctx context.Context, group *sync.WaitGroup, name string, errCh chan<- error, run func(context.Context) error) {
-	group.Add(1)
+func (r *Runtime) launchIn(ctx context.Context, group *sync.WaitGroup, name string, run func(context.Context) error) {
+	r.track(group, name, func() {
+		err := recovered(ctx, run)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("ended without an error")
+		}
+		_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: error: %s ended, so the server stops: %v\n", name, err)
+		select {
+		case r.failed <- fmt.Errorf("%s: %w", name, err):
+		default:
+		}
+	})
+}
+
+// launchTask runs work that may end while the server runs. A failure only goes
+// to the log, because the API and the pods work without it.
+func (r *Runtime) launchTask(ctx context.Context, name string, run func(context.Context) error) {
+	r.track(&r.clients, name, func() {
+		if err := recovered(ctx, run); err != nil && ctx.Err() == nil {
+			_, _ = fmt.Fprintf(os.Stderr, "edgelet-kube: error: %s ended: %v\n", name, err)
+		}
+	})
+}
+
+// track lists the name as running until run returns.
+func (r *Runtime) track(group *sync.WaitGroup, name string, run func()) {
 	r.mu.Lock()
 	if r.running == nil {
 		r.running = map[string]struct{}{}
 	}
 	r.running[name] = struct{}{}
 	r.mu.Unlock()
-	go func() {
-		defer group.Done()
+	group.Go(func() {
 		defer func() {
 			r.mu.Lock()
 			delete(r.running, name)
 			r.mu.Unlock()
 		}()
-		defer func() {
-			if rec := recover(); rec != nil {
-				report(errCh, name, fmt.Errorf("%v", rec))
-			}
-		}()
-		err := run(ctx)
-		if err != nil && ctx.Err() == nil {
-			report(errCh, name, err)
+		run()
+	})
+}
+
+// recovered returns a panic of run as an error.
+func recovered(ctx context.Context, run func(context.Context) error) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("panic: %v", rec)
 		}
 	}()
+	return run(ctx)
 }
 
 // encryptionConfig is the secrets encryption file when startup is allowed
@@ -455,6 +498,7 @@ func controllersListed(body []byte) bool {
 	return false
 }
 
+// waitPort returns once kube-controller-manager listens on port.
 func waitPort(ctx context.Context, port int, errCh <-chan error) error {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	deadline := time.NewTimer(2 * time.Minute)
@@ -475,7 +519,7 @@ func waitPort(ctx context.Context, port int, errCh <-chan error) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			return fmt.Errorf("port %d did not open: %w", port, last)
+			return fmt.Errorf("kube-controller-manager: port %d did not open: %w", port, last)
 		case <-ticker.C:
 		}
 	}

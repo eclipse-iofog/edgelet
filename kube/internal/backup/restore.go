@@ -38,6 +38,9 @@ type Restore struct {
 	RunDir string
 	// StopPods stops all pods. It fails when the server runs.
 	StopPods func(context.Context) error
+	// Label gives the restored files what the security module of the host
+	// needs. The restore stays in place when it can't, so it returns nothing.
+	Label func(context.Context)
 	// Log receives lines for the operator.
 	Log io.Writer
 }
@@ -104,6 +107,7 @@ func (r Restore) Run(ctx context.Context) error {
 	if !manifest.has(databaseName) {
 		_, _ = fmt.Fprintln(r.Log, "The backup has no database, because the node used an external one. Restore that with its own tools")
 	}
+	r.Label(ctx)
 	_, _ = fmt.Fprintln(r.Log, "Restored. Start the service to use it")
 	for _, item := range moves {
 		if kept, _ := exists(item.Old); kept {

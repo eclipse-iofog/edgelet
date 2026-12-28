@@ -107,7 +107,7 @@ func (cm *ContainerManager) UpdateContainer(ctx context.Context, ms *models.Micr
 
 // RestartContainerFromLocalImage replaces the container like UpdateContainer, but asks the
 // registry only when the image is not on this machine. An unreachable registry can take a
-// minute to fail, and the tasks of all microservices wait for each other.
+// minute to fail, and the tasks of other microservices can wait for this one.
 func (cm *ContainerManager) RestartContainerFromLocalImage(ctx context.Context, ms *models.Microservice, withCleanup bool) error {
 	return cm.updateContainer(ctx, ms, withCleanup, false)
 }
@@ -233,8 +233,8 @@ func (cm *ContainerManager) updateContainer(ctx context.Context, ms *models.Micr
 		Message: "update remove phase",
 	})
 	if err := cm.RemoveContainerByMicroserviceUUID(ctx, ms.MicroserviceUUID, withCleanup, withCleanup); err != nil {
-		cm.logger.Warnf("Error removing old container: %v", err)
-		// Continue anyway
+		// A new container next to the old one could write to the same files.
+		return fmt.Errorf("remove old container: %w", err)
 	}
 
 	// Step 3: Create and start from the image already on disk.

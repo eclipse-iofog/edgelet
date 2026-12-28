@@ -97,7 +97,7 @@ func BuildEnv(in BuildInput) []string {
 	if !hasTZ {
 		tz := strings.TrimSpace(in.TimeZone)
 		if tz == "" {
-			tz = "UTC"
+			tz = DefaultTimeZone
 		}
 		env = append(env, fmt.Sprintf("%s=%s", EnvTimeZone, tz))
 	}

@@ -47,11 +47,21 @@ var (
 // stopContainers ends the processes of Edgelet containers. A container keeps
 // running when its shim is killed, and the next containerd does not know it, so
 // Edgelet would start a second copy. Containers must therefore end before their
-// shims do. Call it only while containerd is stopped.
+// shims do. Call it only for containers that no running containerd controls.
 //
 // With a containerID only that container is stopped.
 func stopContainers(containerID string, budget time.Duration) error {
 	return stopMatchingContainers(containerID, budget, func(containerProcess) bool { return true })
+}
+
+// StopContainerProcesses ends what still runs of one container. When its shim is
+// killed, containerd reports the container as exited although its processes go
+// on. Call it only after containerd has stopped the container or lost it.
+func StopContainerProcesses(containerID string) error {
+	if containerID == "" {
+		return nil
+	}
+	return stopContainers(containerID, DefaultShimReapBudgetCap)
 }
 
 // stopUnknownContainers ends containers that have no task directory. The next
@@ -70,7 +80,7 @@ func stopMatchingContainers(containerID string, budget time.Duration, match func
 	if len(procs) == 0 {
 		return nil
 	}
-	shimReapLogger.Warnf("Stopping %d container process(es) left without containerd", len(procs))
+	shimReapLogger.Warnf("Stopping %d process(es) of containers that containerd does not control", len(procs))
 
 	// Signal only the main process, it ends the others. The stop signal of the
 	// image is known to containerd only, so every container gets SIGTERM.

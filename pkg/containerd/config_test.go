@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/eclipse-iofog/edgelet/internal/constants"
@@ -81,6 +82,10 @@ func TestGenerateConfigUsesCanonicalRuntimeEntries(t *testing.T) {
 	}
 	if got := crunOpts["BinaryName"]; got != filepath.Join(constants.EdgeletContainerdBinDir, "crun") {
 		t.Fatalf("crun BinaryName mismatch: got=%v want=%s", got, filepath.Join(constants.EdgeletContainerdBinDir, "crun"))
+	}
+	// Without this, containerd drops the annotation, and each microservice gets its own shim.
+	if got, ok := crun["pod_annotations"].([]string); !ok || !slices.Contains(got, "io.containerd.runc.v2.group") {
+		t.Fatalf("crun pod_annotations: %v", got)
 	}
 	if _, ok := runtimes["crun-local"]; ok {
 		t.Fatal("crun-local runtime should not be registered")

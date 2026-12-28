@@ -387,6 +387,15 @@ func (r *RestartStuckChecker) ConsecutiveFailures(microserviceUUID string) int {
 	return 0
 }
 
+// HasFailures reports whether an earlier failure still counts for the next restart. That
+// ends with ResetBackoff.
+func (r *RestartStuckChecker) HasFailures(microserviceUUID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.state[microserviceUUID]
+	return st != nil && (st.n > 0 || st.criSkipUsed || st.pullNextRestart)
+}
+
 // MarkCatalogWaiting notes that start is blocked on catalog becoming Ready.
 func (r *RestartStuckChecker) MarkCatalogWaiting(microserviceUUID string) {
 	r.mu.Lock()

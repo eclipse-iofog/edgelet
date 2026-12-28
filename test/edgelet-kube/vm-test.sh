@@ -2,8 +2,11 @@
 # Checks extract, the containerd socket, the bridge conflist, a Ready node,
 # the iptables family, and that the Mac can reach the API at the guest address
 # on lima0. After CoreDNS is Ready it checks placement, then restarts
-# edgelet-kube three times and requires CoreDNS to become Ready after each
-# restart.
+# edgelet-kube three times. Each time CoreDNS must become Ready, and a pod must
+# keep its process.
+#
+# Without a Ready node the script ends. After that, a failed check does not
+# stop the ones that follow, and a summary is printed at the end.
 #
 # Usage:
 #   ./test/edgelet-kube/vm-test.sh [--vm-name=edgelet-kube-test] [--ready-timeout=1200]
@@ -520,7 +523,8 @@ placement_eval() {
     guest_eval "${PLACEMENT_PRELUDE}"$'\n'"$1"
 }
 
-# Three restarts, each bounded by 90 tries of 2s. CoreDNS stays unready
+# Three restarts, each bounded by 90 tries of 2s. The pod place-free must keep
+# its process ID and start time. CoreDNS stays unready
 # until a pod can reach the API. The guest also dials the kubernetes
 # Service, which is the host-side check that ClusterIP forwarding is back.
 RESTART_CHECK='set -eu
@@ -532,6 +536,14 @@ portal_open() {
   test -n "$svc"
   timeout 3 bash -c "echo >/dev/tcp/${svc}/443" 2>/dev/null
 }
+pod_process() {
+  local id pid
+  id=$(edgelet-kube crictl ps --quiet --label io.kubernetes.pod.name=place-free)
+  pid=$(edgelet-kube crictl inspect --output go-template --template "{{.info.pid}}" "$id")
+  awk "{ print \$1, \$22 }" "/proc/${pid}/stat"
+}
+before=$(pod_process)
+test -n "$before"
 for i in 1 2 3; do
   echo "restart ${i}/3"
   systemctl restart edgelet-kube
@@ -548,6 +560,11 @@ for i in 1 2 3; do
     sleep 2
   done
   test "$ok" = 1
+  after=$(pod_process)
+  if [ "$after" != "$before" ]; then
+    echo "place-free was process ${before} and is now ${after}" >&2
+    exit 1
+  fi
   echo "ready after restart ${i}"
 done
 '
@@ -558,110 +575,71 @@ echo "  edgelet-kube Lima checks"
 echo "  VM: ${VM_NAME}"
 echo "======================================================================"
 
-log_step "Extracted runtime"
-if ! wait_guest "thin binary extracted the fat runtime and execs it" 180 "${EXTRACT_CHECK}"; then
+PASSED=0
+FAILED=()
+
+passed() {
+    PASSED=$((PASSED + 1))
+}
+
+failed() {
+    FAILED+=("$1")
+}
+
+# require TITLE DESCRIPTION TIMEOUT SCRIPT: nothing else can work without it.
+require() {
+    log_step "$1"
+    if ! wait_guest "$2" "$3" "$4"; then
+        show_diagnostics
+        exit 1
+    fi
+    passed
+}
+
+# check_guest TITLE DESCRIPTION TIMEOUT SCRIPT
+check_guest() {
+    log_step "$1"
+    if wait_guest "$2" "$3" "$4"; then passed; else failed "$2"; fi
+}
+
+# check_once TITLE DESCRIPTION COMMAND...
+check_once() {
+    local title="$1" desc="$2"
+    shift 2
+    log_step "${title}"
+    if "$@"; then
+        log_ok "${desc}"
+        passed
+    else
+        log_fail "${desc}"
+        failed "${desc}"
+    fi
+}
+
+require "Extracted runtime" "thin binary extracted the fat runtime and execs it" 180 "${EXTRACT_CHECK}"
+require "containerd socket" "containerd socket /run/edgelet-kube/containerd.sock" 180 "${SOCKET_CHECK}"
+require "Bridge conflist" "bridge conflist with hairpinMode true" "${READY_TIMEOUT}" "${CONFLIST_CHECK}"
+require "Node" "node Ready" "${READY_TIMEOUT}" "${NODE_CHECK}"
+
+check_once "API from the host" "the host reaches the API with a valid address on the certificate" check_host_api
+check_guest "iptables family" "iptables, iptables-save, and iptables-restore name xtables-nft-multi" 60 "${IPTABLES_CHECK}"
+check_guest "CoreDNS" "CoreDNS Ready" "${READY_TIMEOUT}" "${COREDNS_CHECK}"
+check_once "Scheduler" "no scheduler process and nothing listens on 10259" guest_eval "${SCHEDULER_CHECK}"
+check_once "Unconstrained pod" "unconstrained pod is Running on this node" placement_eval "${FREE_POD_CHECK}"
+check_once "Node selector" "node selector for another hostname stays Pending" placement_eval "${SELECTOR_CHECK}"
+check_once "Cordon" "cordon leaves a pod unbound and uncordon lets it run" placement_eval "${CORDON_CHECK}"
+check_once "Host port" "one host-port pod is Running and the other stays Pending" placement_eval "${HOST_PORT_CHECK}"
+check_once "Local path" "local-path pod is Running and the claim selects this node" placement_eval "${VOLUME_CHECK}"
+check_once "Other scheduler" "pod with another scheduler name stays unbound" placement_eval "${FOREIGN_SCHEDULER_CHECK}"
+check_once "Restart storm" "three restarts: CoreDNS Ready, and a pod keeps its process" guest_eval "${RESTART_CHECK}"
+
+echo ""
+if [[ "${#FAILED[@]}" -gt 0 ]]; then
     show_diagnostics
+    log_fail "${#FAILED[@]} of $((PASSED + ${#FAILED[@]})) edgelet-kube checks failed:"
+    for desc in "${FAILED[@]}"; do
+        log_fail "  ${desc}"
+    done
     exit 1
 fi
-
-log_step "containerd socket"
-if ! wait_guest "containerd socket /run/edgelet-kube/containerd.sock" 180 "${SOCKET_CHECK}"; then
-    show_diagnostics
-    exit 1
-fi
-
-log_step "Bridge conflist"
-if ! wait_guest "bridge conflist with hairpinMode true" "${READY_TIMEOUT}" "${CONFLIST_CHECK}"; then
-    show_diagnostics
-    exit 1
-fi
-
-log_step "Node"
-if ! wait_guest "node Ready" "${READY_TIMEOUT}" "${NODE_CHECK}"; then
-    show_diagnostics
-    exit 1
-fi
-
-log_step "API from the host"
-if ! check_host_api; then
-    show_diagnostics
-    exit 1
-fi
-
-log_step "iptables family"
-if ! wait_guest "iptables, iptables-save, and iptables-restore name xtables-nft-multi" 60 "${IPTABLES_CHECK}"; then
-    show_diagnostics
-    exit 1
-fi
-
-log_step "CoreDNS"
-if ! wait_guest "CoreDNS Ready" "${READY_TIMEOUT}" "${COREDNS_CHECK}"; then
-    show_diagnostics
-    exit 1
-fi
-
-log_step "Scheduler"
-if ! guest_eval "${SCHEDULER_CHECK}"; then
-    log_fail "a scheduler process is running or something listens on 10259"
-    show_diagnostics
-    exit 1
-fi
-log_ok "no scheduler process and nothing listens on 10259"
-
-log_step "Unconstrained pod"
-if ! placement_eval "${FREE_POD_CHECK}"; then
-    log_fail "unconstrained pod did not run on this node"
-    show_diagnostics
-    exit 1
-fi
-log_ok "unconstrained pod is Running on this node"
-
-log_step "Node selector"
-if ! placement_eval "${SELECTOR_CHECK}"; then
-    log_fail "node selector for another hostname did not stay Pending"
-    show_diagnostics
-    exit 1
-fi
-log_ok "node selector for another hostname stays Pending"
-
-log_step "Cordon"
-if ! placement_eval "${CORDON_CHECK}"; then
-    log_fail "cordon did not leave the pod unbound, or uncordon did not let it run"
-    show_diagnostics
-    exit 1
-fi
-log_ok "cordon leaves a pod unbound and uncordon lets it run"
-
-log_step "Host port"
-if ! placement_eval "${HOST_PORT_CHECK}"; then
-    log_fail "host port conflict did not leave one pod Running and the other Pending"
-    show_diagnostics
-    exit 1
-fi
-log_ok "one host-port pod is Running and the other stays Pending"
-
-log_step "Local path"
-if ! placement_eval "${VOLUME_CHECK}"; then
-    log_fail "local-path pod did not run with volume.kubernetes.io/selected-node set"
-    show_diagnostics
-    exit 1
-fi
-log_ok "local-path pod is Running and the claim selects this node"
-
-log_step "Other scheduler"
-if ! placement_eval "${FOREIGN_SCHEDULER_CHECK}"; then
-    log_fail "pod with another scheduler name did not stay unbound"
-    show_diagnostics
-    exit 1
-fi
-log_ok "pod with another scheduler name stays unbound"
-
-log_step "Restart storm"
-if ! guest_eval "${RESTART_CHECK}"; then
-    log_fail "CoreDNS was not Ready after three edgelet-kube restarts"
-    show_diagnostics
-    exit 1
-fi
-log_ok "CoreDNS Ready after three edgelet-kube restarts"
-
-log_success "edgelet-kube checks passed"
+log_success "All ${PASSED} edgelet-kube checks passed"

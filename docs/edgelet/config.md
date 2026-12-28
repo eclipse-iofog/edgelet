@@ -147,7 +147,7 @@ Columns:
 | `networkInterface` | `--network-interface` / `networkInterface` | Yes | Yes | `dynamic` | Host interface for status/IP, or `dynamic` / concrete name. Validated against Controller URL when patched via API. |
 | `arch` | `--arch` / `arch` | Yes | No | `auto` | Fog type: `auto`, `amd64`, `arm64`, `arm`, `riscv64`. Maps to Controller arch id for image selection. |
 | `namespace` | None | No | No | `default` | Local default namespace label context. YAML only (not in Controller config sync). |
-| `timeZone` | `--timezone` / `timezone` | Yes | No | `Europe/Istanbul` (loader default if empty in file) | Agent timezone string. |
+| `timeZone` | `--timezone` / `timezone` | Yes | No | `Etc/UTC` (also when empty in the file) | Agent timezone string. |
 
 ### Security and modes
 
@@ -194,7 +194,7 @@ These are computed at load time: no YAML keys:
 | Ping Controller | 30s | Connectivity |
 | Registry monitor | 60s | Registry health |
 | Healthcheck interval | 30s | Embedded engine healthchecks |
-| Reconcile full compare | ~60s | Spec/env drift sweep ([Process manager module](modules/processmanager.md)) |
+| Reconcile full compare | 5 min; 60s with Docker or Podman | Spec/env drift sweep ([Process manager module](modules/processmanager.md)) |
 
 Do not confuse with `statusFrequency` / `changeFrequency`: those are operator-tunable Controller poll intervals.
 

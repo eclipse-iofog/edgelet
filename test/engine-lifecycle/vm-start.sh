@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/lib/log.sh"
+source "${SCRIPT_DIR}/../lima/lib/log.sh"
 
 VM_NAME="edgelet-engine-lifecycle"
 TIMEOUT=300

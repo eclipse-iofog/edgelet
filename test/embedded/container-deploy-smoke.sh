@@ -11,7 +11,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/lib/log.sh"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# shellcheck source=test/lima/lib/log.sh
+source "${REPO_ROOT}/test/lima/lib/log.sh"
 
 IMAGE="${EDGELET_IMAGE:-edgelet:local}"
 NAME="${EDGELET_CONTAINER_NAME:-edgelet-nested-smoke}"
@@ -61,6 +63,22 @@ spec:
 EOF
 docker cp /tmp/smoke-ms.yaml "${NAME}:/tmp/smoke-ms.yaml"
 docker exec "${NAME}" edgelet deploy -f /tmp/smoke-ms.yaml
-docker exec "${NAME}" edgelet ms ls
 
-log_info "Nested privileged deploy smoke passed"
+# ms exec needs a live process, so it also catches a container that is only listed.
+microservice_works() {
+    local _i _uuid
+    for _i in $(seq 1 60); do
+        _uuid="$(docker exec "${NAME}" edgelet ms ls 2>/dev/null \
+            | awk '$3=="nested-smoke-ms" && tolower($4)=="running" {print $1}')"
+        if [[ -n "${_uuid}" ]] \
+            && docker exec "${NAME}" edgelet ms exec "${_uuid}" -- cat /etc/alpine-release | grep -q '^3\.19'; then
+            return 0
+        fi
+        sleep 2
+    done
+    docker exec "${NAME}" edgelet ms ls
+    return 1
+}
+assert_ok_verbose "the microservice runs, and a command in it works" microservice_works
+
+print_summary

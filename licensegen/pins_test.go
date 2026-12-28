@@ -63,19 +63,26 @@ func TestReadmeLicenseFallback(t *testing.T) {
 }
 
 func TestArtifactName(t *testing.T) {
-	osName, arch, err := artifactName("build/edgelet-windows-amd64.exe")
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		product product
+		path    string
+		os      string
+		arch    string
+	}{
+		{edgelet, "build/edgelet-windows-amd64.exe", "windows", "amd64"},
+		{edgelet, "edgelet-linux-arm", "linux", "arm"},
+		{edgeletKube, "dist/edgelet-kube-linux-riscv64", "linux", "riscv64"},
+		{edgeletKube, "dist/edgelet-linux-amd64", "", ""},
+		{edgeletKube, "dist/edgelet-kube-linux", "", ""},
 	}
-	if osName != "windows" || arch != "amd64" {
-		t.Fatalf("got %s %s", osName, arch)
-	}
-	osName, arch, err = artifactName("edgelet-linux-arm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if osName != "linux" || arch != "arm" {
-		t.Fatalf("got %s %s", osName, arch)
+	for _, tc := range cases {
+		osName, arch, err := artifactName(tc.product, tc.path)
+		if (err != nil) != (tc.os == "") {
+			t.Errorf("%s: error %v", tc.path, err)
+		}
+		if osName != tc.os || arch != tc.arch {
+			t.Errorf("%s: got %q %q, want %q %q", tc.path, osName, arch, tc.os, tc.arch)
+		}
 	}
 }
 

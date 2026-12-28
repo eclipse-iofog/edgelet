@@ -7,10 +7,18 @@ import (
 	"github.com/Datasance/license-gen/gomod"
 )
 
-// embedComponents are the binaries and images shipped inside the Linux zstd
-// bundle. They are not Go module requirements. Versions and k3s-root digests
-// come from scripts/version.sh.
-func embedComponents(pins Pins, containerdPath, containerdVersion, gpl string) []Component {
+// shim is the containerd module that containerd-shim-runc-v2 is built from.
+type shim struct {
+	path    string
+	version string
+	note    string
+}
+
+// embedComponents are the binaries shipped inside the Linux zstd bundle of
+// both products. They are not Go module requirements. Versions and k3s-root
+// digests come from scripts/version.sh. staged names the files that the bundle
+// takes from the k3s-root archive.
+func embedComponents(pins Pins, shimSource shim, staged, gpl string) []Component {
 	var out []Component
 	var parents []string
 	for _, arch := range []string{"amd64", "arm64", "arm", "riscv64"} {
@@ -33,7 +41,7 @@ func embedComponents(pins Pins, containerdPath, containerdVersion, gpl string) [
 			},
 			Relation:    relDepends,
 			LicenseText: k3sRootLicenseNote,
-			Note:        "Upstream tarball pin. The embed stages bin/busybox, bin/ip, and bin/aux from this archive. The hash is of the tarball, not of the staged subset. " + k3sRootLicenseNote,
+			Note:        "Upstream tarball pin. The embed stages " + staged + " from this archive. The hash is of the tarball, not of the staged subset. " + k3sRootLicenseNote,
 		})
 	}
 	out = append(out,
@@ -44,18 +52,18 @@ func embedComponents(pins Pins, containerdPath, containerdVersion, gpl string) [
 		containedProject("ebtables", "GPL-2.0-only", gpl, parents, "bin/aux/ebtables*. k3s-root enables BR2_PACKAGE_EBTABLES."),
 		containedProject("util-linux", "GPL-2.0-or-later", gpl, parents, "bin/aux/mount and other util-linux binaries staged with bin/aux. k3s-root enables BR2_PACKAGE_UTIL_LINUX_BINARIES."),
 	)
-	shimRef := gomod.PURL(containerdPath, containerdVersion) + "#cmd/containerd-shim-runc-v2"
+	shimRef := gomod.PURL(shimSource.path, shimSource.version) + "#cmd/containerd-shim-runc-v2"
 	out = append(out, Component{
 		Ref:      shimRef,
 		Type:     "application",
 		Name:     "containerd-shim-runc-v2",
-		Version:  containerdVersion,
+		Version:  shimSource.version,
 		PURL:     shimRef,
 		Scope:    scopeRequired,
 		License:  "Apache-2.0",
 		Closures: []string{"linux"},
 		Relation: relDepends,
-		Note:     "Separate ELF built from the same containerd module that is linked into the fat runtime. It is not a second copy of that module's version.",
+		Note:     shimSource.note,
 	})
 	out = append(out, Component{
 		Ref:         "pkg:github/containers/crun@" + pins.Crun,
@@ -83,7 +91,12 @@ func embedComponents(pins Pins, containerdPath, containerdVersion, gpl string) [
 		Relation: relDepends,
 		Note:     "Multicall binary plus bridge, host-local, loopback, and portmap symlinks.",
 	})
-	out = append(out, Component{
+	return out
+}
+
+// pauseComponent is the pause image that the Edgelet bundle carries.
+func pauseComponent(pins Pins) Component {
+	return Component{
 		Ref:      pins.pausePURL(),
 		Type:     "container",
 		Name:     pins.PauseRepo,
@@ -95,8 +108,7 @@ func embedComponents(pins Pins, containerdPath, containerdVersion, gpl string) [
 		Hashes:   []Hash{{Alg: "SHA-256", Content: pins.PauseDigest[len("sha256:"):]}},
 		Relation: relDepends,
 		Note:     "Multi-arch index digest. Each Linux build pulls this digest for its architecture and retags the archive portainer/pause:latest. portainer/kubesolo builds the image by compiling kubernetes/kubernetes build/pause/linux/pause.c. That source is Apache-2.0. The workflow checks out Kubernetes master and does not pin a commit. The MIT license of the kubesolo repository covers that repository, not this image.",
-	})
-	return out
+	}
 }
 
 func containedProject(name, license, text string, parents []string, note string) Component {

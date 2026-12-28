@@ -81,18 +81,25 @@ touch "${WORK}/two-services"
 check "two services to one" new new edgelet false kept
 grep -q 'stop edgelet-containerd' "${LOG}" || fail "the second service was not stopped"
 check "from a version without hand-over" old new edgelet false drained
+# The old daemon would start drained microservices again.
+[[ "$(grep -m1 -E 'stop edgelet |runtime drain' "${LOG}")" == "stop edgelet "* ]] || fail "microservices were drained while the old daemon ran"
 touch "${WORK}/unknown"
 check "microservices that containerd does not know" old new edgelet false drained
 grep -q 'reap-orphans --force' "${LOG}" || fail "unknown containers were not stopped"
 rm "${WORK}/unknown"
 touch "${WORK}/drain-fails"
-check "drain fails before the stop" old new edgelet false aborted
-! grep -q 'stop edgelet' "${LOG}" || fail "Edgelet was stopped although the drain failed"
+check "drain fails with two services" old new edgelet false aborted
+! grep -q 'stop edgelet-containerd' "${LOG}" || fail "containerd was stopped although the drain failed"
+grep -q 'start again' "${LOG}" || fail "Edgelet was not started again after the failed drain"
 check "drain fails at the stop" new old edgelet false aborted
 grep -q 'start again' "${LOG}" || fail "the services were not started again"
 
+rm "${WORK}/two-services"
+check "drain fails with one service" old new edgelet false aborted
+! grep -q 'stop edgelet' "${LOG}" || fail "Edgelet was stopped although the drain failed"
+
 # Rollback: which service files the previous version gets.
-rm -f "${WORK}/two-services" "${WORK}/drain-fails"
+rm "${WORK}/drain-fails"
 SHARE_DIR="${WORK}/share"
 SERVICE_FILE="${WORK}/edgelet.service"
 service_file_paths() { echo "${SERVICE_FILE}"; }

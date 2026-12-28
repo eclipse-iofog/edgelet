@@ -14,7 +14,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-source "${SCRIPT_DIR}/lib/log.sh"
+# shellcheck source=test/lima/lib/log.sh
+source "${REPO_ROOT}/test/lima/lib/log.sh"
 
 IMAGE="${EDGELET_IMAGE:-edgelet:local}"
 NAME="${EDGELET_CONTAINER_NAME:-edgelet-engine-switch-smoke}"
@@ -87,18 +88,22 @@ assert_contains "pendingRestart cleared" "false" \
 assert_contains "runtime.engine is docker" "docker" \
     sh -c "docker exec \"${NAME}\" edgelet system status -o json | jq -r '.[\"runtime.engine\"]'"
 
-log_step "Wait for MS reconcile on docker engine"
-for i in $(seq 1 30); do
-    if docker exec "${NAME}" edgelet ms ls 2>/dev/null | grep -q "${MS_NAME}.*running"; then
-        break
-    fi
-    sleep 2
-done
-assert_contains "MS running after switch" "running" \
+# microservice_on_host_docker — the container ID in `ms ls` is a running container of the host.
+microservice_on_host_docker() {
+    local _i _id
+    for _i in $(seq 1 30); do
+        _id="$(docker exec "${NAME}" edgelet ms ls 2>/dev/null \
+            | awk -v n="${MS_NAME}" '$3==n && tolower($4)=="running" {print $5}')"
+        if [[ -n "${_id}" && -n "$(docker ps -q --filter "id=${_id}")" ]]; then
+            return 0
+        fi
+        sleep 2
+    done
     docker exec "${NAME}" edgelet ms ls
-
-assert_ok "MS container visible on host docker" \
-    sh -c "docker ps --format '{{.Names}}' | grep -q ."
+    docker ps
+    return 1
+}
+assert_ok_verbose "the microservice runs in the Docker of the host" microservice_on_host_docker
 
 if (( TESTS_FAILED > 0 )); then
     die "${TESTS_FAILED} assertion(s) failed"

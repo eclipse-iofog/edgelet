@@ -1,97 +1,37 @@
-# Engine lifecycle integration tests
+# Engine change tests
+
+Change `containerEngine` on a running node, between the embedded engine and Docker. The tests run in a Lima VM that has Docker.
 
 ```bash
-./test/engine-lifecycle/run-all.sh
-```
-
-End-to-end integration tests for **cold `containerEngine` switches** (edgelet ↔ docker) inside a Lima Linux VM with **Docker preinstalled**. Complements `test/embedded/` (edgelet engine only).
-
----
-
-## Directory layout
-
-```
-test/engine-lifecycle/
-├── README.md                      # this file
-├── run-all.sh                     # setup → build → VM → install → test
-├── setup.sh                       # macOS prerequisites (reuse embedded toolchain)
-├── build.sh                       # unified linux edgelet binary (embed tar for edgelet leg)
-├── lima-ubuntu-docker.yaml        # Lima VM: Ubuntu 24.04 + docker.io + edgelet deps
-├── vm-start.sh                    # create/start Lima VM from lima-ubuntu-docker.yaml
-├── vm-stop.sh                     # stop / delete VM
-├── vm-install.sh                  # copy edgelet into VM; --start-engine=edgelet|docker
-├── vm-setup-inside.sh             # in-VM install (runs via vm-install.sh)
-├── engine-switch-test.sh          # main assertions (runs inside VM via lima shell)
-├── container-engine-url-reload-test.sh      # optional: warm containerEngineUrl reload (same engine)
-├── fixtures/
-│   └── engine-switch-ms.yaml      # single MS manifest for deploy step
-└── lib/
-    └── log.sh                     # source ../embedded/lib/log.sh
-```
-
-**Default Lima VM name:** `edgelet-engine-lifecycle` (separate from `test/embedded/` `iofog-test`).
-
----
-
-## Test flow (engine-switch-test.sh)
-
-Each switch case follows the same six steps:
-
-| Step | Action | Assert |
-|------|--------|--------|
-| 1 | Install edgelet with **start engine A** (`edgelet` or `docker`) | `runtime.engineReady`, deploy succeeds |
-| 2 | `edgelet deploy -f fixtures/engine-switch-ms.yaml` | MS listed as running |
-| 3 | Change engine: `edgelet config --ce B` (or API PATCH) | `runtime.pendingRestart == true`; reconcile quiesced |
-| 4 | Before service restart | MS **containers removed**; spec row still in DB |
-| 5 | `systemctl restart edgelet` | Daemon up with engine B |
-| 6 | After restart | MS **recreated from DB** on engine B; `pendingRestart == false` |
-
-**Required matrix (plan DoD):**
-
-| Case | Start engine | Switch to |
-|------|--------------|-----------|
-| `edgelet-to-docker` | `edgelet` | `docker` |
-| `docker-to-edgelet` | `docker` | `edgelet` |
-
-**Optional:** `container-engine-url-reload-test.sh` — same `containerEngine: docker`, change `containerEngineUrl` only; no restart; container stays reachable.
-
----
-
-## Lima VM (lima-ubuntu-docker.yaml)
-
-Based on `test/embedded/lima-ubuntu.yaml`, with these differences:
-
-- Install and enable **Docker** (`docker.io`, `docker.service` active)
-- Do **not** disable Docker when testing docker engine
-- Disable **host containerd** only (avoid clash with edgelet's private socket)
-- Slightly larger disk/RAM (embed extract + Docker images)
-- Same `vzNAT`, port-forward ignore, cgroup-friendly kernel modules as embedded IT
-
----
-
-## Usage
-
-```bash
-# Full pipeline (macOS + Lima)
+# Build, VM, install and both directions
 ./test/engine-lifecycle/run-all.sh
 
-# Single switch direction
+# One direction
 ./test/engine-lifecycle/run-all.sh --switch=edgelet-to-docker
 ./test/engine-lifecycle/run-all.sh --switch=docker-to-edgelet
 
-# Iteration (VM already running)
+# The VM is running and the binary is built
 ./test/engine-lifecycle/run-all.sh --skip-setup --skip-build --skip-start
-./test/engine-lifecycle/engine-switch-test.sh --vm-name=edgelet-engine-lifecycle --switch=edgelet-to-docker
 ```
 
----
+## What each direction checks
 
-## Relationship to other tests
+1. A clean install with `install.sh` and the first engine. The microservice runs there.
+2. After `edgelet config --container-engine`, Edgelet reports `runtime.pendingRestart: true` and removes the container.
+3. After a restart of `edgelet`, the microservice runs on the new engine, and only there.
+4. Docker beside Edgelet: `docker run` works, also after a restart of containerd and Docker, and the microservice still runs.
 
-| Suite | Engine | Purpose |
-|-------|--------|---------|
-| `test/embedded/` | `edgelet` only | Embedded containerd, CNI, RuntimeClass, chaos |
-| `test/engine-lifecycle/` | `edgelet` **and** `docker` | Cold engine switch + MS recreate |
-| `test/embedded/container-deploy-smoke.sh` | nested edgelet in Docker |
+## Files
 
- `./test/engine-lifecycle/run-all.sh` passes both required switch cases.
+| File | Purpose |
+|------|---------|
+| `run-all.sh` | Setup, build, VM and both directions |
+| `engine-switch-test.sh` | The checks for one direction |
+| `vm-install.sh` | Clean install with `install.sh`. Removes the Edgelet on the VM and its data |
+| `vm-start.sh`, `vm-stop.sh` | Lima VM `edgelet-engine-lifecycle` |
+| `setup.sh`, `build.sh` | The scripts of `test/embedded/` |
+| `lima-ubuntu-docker.yaml` | Ubuntu 24.04 with Docker. The containerd of the host stays on, because Docker uses it |
+
+## Related suites
+
+The suites `image-pull-failure`, `workload-continuity` and `control-plane` use the same VM. `workload-continuity` restarts Edgelet with the Docker engine. `test/embedded/engine-switch-container.sh` changes the engine of Edgelet in a container.

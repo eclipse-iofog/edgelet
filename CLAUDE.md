@@ -49,7 +49,7 @@ make cli-help-check
 - Unit tests never depend on a running Controller or cloud service. Prefer table-driven tests next to the code.
 - When Cobra commands change, run `make cli-docs` and commit the generated docs.
 - When install behaviour changes, update `install.sh` through `make install-scripts`, never by hand, and update `docs/edgelet/`.
-- When dependencies change, run `make sbom` and commit `SBOM.md`, `sbom.cdx.json`, `sbom.spdx.json` and `LICENSE-3RD-PARTY.md`.
+- When dependencies change, run `make sbom` and commit `SBOM.md`, `sbom.cdx.json`, `sbom.spdx.json` and `LICENSE-3RD-PARTY.md`. Edgelet has them in the root, edgelet-kube in `kube/`. The files in `kube/` also change with the Helm charts and the image list.
 - User-facing changes get a changelog entry under `[Unreleased]`, in Keep a Changelog style: `CHANGELOG.md` for Edgelet, `kube/CHANGELOG.md` for edgelet-kube, both files when both products change. Write each entry as plain sentences about behaviour: what happens now, in which case. Bold the area name (`**Image pull:**`).
 - The release page of a tag shows its changelog section (`scripts/release-notes.sh`). Before a final tag, rename `[Unreleased]` to its version, for example `[v1.2.0]` or `[v1.37.2+edgelet1]`, and add an empty `[Unreleased]` above it. Without that section, the release stops before it builds anything. A release candidate needs no section: it shows the section of its final version, or `[Unreleased]`.
 - Vulnerability bumps name the advisory IDs (GO-…, GHSA-…) in the changelog.

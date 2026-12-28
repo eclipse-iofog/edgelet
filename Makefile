@@ -273,13 +273,19 @@ fmt: ## Format code
 	@go fmt ./...
 	@gofmt -w licensegen/*.go
 
-.PHONY: sbom sbom-check
-sbom: ## Regenerate root SBOM documents
+.PHONY: sbom sbom-kube sbom-check sbom-check-kube
+sbom: sbom-kube ## Regenerate the SBOM documents of Edgelet and edgelet-kube
 	cd licensegen && go run . -root ..
 
-sbom-check: ## Fail if root SBOM documents are stale
-	cd licensegen && go test ./...
+sbom-kube: ## Regenerate the SBOM documents in kube/
+	cd licensegen && go run . -product edgelet-kube -root ..
+
+sbom-check: sbom-check-kube ## Fail if the SBOM documents of either product are stale
 	cd licensegen && go run . -root .. -check
+
+sbom-check-kube: ## Fail if the SBOM documents in kube/ are stale
+	cd licensegen && go test ./...
+	cd licensegen && go run . -product edgelet-kube -root .. -check
 
 vet: ## Run go vet
 	@echo "Running go vet..."

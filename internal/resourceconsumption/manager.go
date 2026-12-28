@@ -38,6 +38,9 @@ type Manager struct {
 	processReader    processMetricsReader
 	hostCPUReader    hostCPUReader
 	runtimePIDReader runtimePIDReader
+	// runtimePIDs is used by the usage worker only.
+	runtimePIDs   []int
+	runtimePIDsAt time.Time
 
 	cpuHistoryMu sync.Mutex
 	cpuHistory   map[string][]float64

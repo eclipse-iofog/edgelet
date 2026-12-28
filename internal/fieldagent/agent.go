@@ -58,11 +58,13 @@ type FieldAgent struct {
 	knowledgeLastUpdate   int64
 
 	// Microservice management (for MicroserviceManagerInterface)
-	latestMicroservices  []*models.Microservice
-	latestDesired        map[string]string
-	currentMicroservices []*models.Microservice
-	registries           []*models.Registry
-	microservicesMu      sync.RWMutex
+	latestMicroservices []*models.Microservice
+	// microserviceListLoaded is set once latestMicroservices came from the store or the Controller.
+	microserviceListLoaded atomic.Bool
+	latestDesired          map[string]string
+	currentMicroservices   []*models.Microservice
+	registries             []*models.Registry
+	microservicesMu        sync.RWMutex
 
 	// Edge resources
 

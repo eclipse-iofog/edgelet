@@ -18,9 +18,9 @@ type LocalJWTValidationResult struct {
 	Alg    string
 }
 
-// ValidateEdgeletAPIJWT validates EdgeletAPI JWTs according to agent state:
-// - unprovisioned: unsigned bootstrap JWTs are accepted
-// - provisioned: unsigned JWTs are rejected and signed JWT is required
+// ValidateEdgeletAPIJWT validates EdgeletAPI JWTs. Every token needs a signature:
+// - unprovisioned: from the bootstrap key of this process
+// - provisioned: from the provisioned private key
 func ValidateEdgeletAPIJWT(tokenString string) (*LocalJWTValidationResult, error) {
 	tokenString = strings.TrimSpace(tokenString)
 	if tokenString == "" {
@@ -31,6 +31,9 @@ func ValidateEdgeletAPIJWT(tokenString string) (*LocalJWTValidationResult, error
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse JWT: %w", err)
 	}
+	if strings.EqualFold(alg, "none") {
+		return nil, errors.New("unsigned JWT not allowed")
+	}
 	if err := validateRequiredTemporalClaims(claims); err != nil {
 		return nil, err
 	}
@@ -40,29 +43,34 @@ func ValidateEdgeletAPIJWT(tokenString string) (*LocalJWTValidationResult, error
 		return nil, fmt.Errorf("failed to resolve provisioning state: %w", err)
 	}
 	if provisioned {
-		if strings.EqualFold(alg, "none") {
-			return nil, errors.New("unsigned JWT not allowed in provisioned mode")
-		}
-		jm := GetJWTManager()
-		if _, err := jm.ValidateJWT(tokenString); err != nil {
-			return nil, fmt.Errorf("signed JWT validation failed: %w", err)
-		}
-		if err := validateEdgeletAPITokenClaims(claims); err != nil {
-			return nil, err
-		}
-		return &LocalJWTValidationResult{Claims: claims, Alg: alg}, nil
+		_, err = GetJWTManager().ValidateJWT(tokenString)
+	} else {
+		err = validateBootstrapSignature(tokenString)
 	}
-
-	if !strings.EqualFold(alg, "none") {
-		return nil, errors.New("only unsigned bootstrap JWT is allowed when unprovisioned")
+	if err != nil {
+		return nil, fmt.Errorf("signed JWT validation failed: %w", err)
 	}
 	if err := validateEdgeletAPITokenClaims(claims); err != nil {
 		return nil, err
 	}
-	if tokenUse, ok := claims["tokenUse"].(string); ok && tokenUse != tokenUseEdgeletAPI {
+	if tokenUse, ok := claims["tokenUse"].(string); !provisioned && ok && tokenUse != tokenUseEdgeletAPI {
 		return nil, errors.New("bootstrap mode only accepts edgeletapi tokenUse")
 	}
 	return &LocalJWTValidationResult{Claims: claims, Alg: alg}, nil
+}
+
+// validateBootstrapSignature checks the signature only. The clock of a new node can jump
+// at its first time synchronization, and a token that is expired for this reason must not
+// block the provisioning. The key, and with it every token, ends with this process.
+func validateBootstrapSignature(tokenString string) error {
+	key, err := bootstrapSigningKey()
+	if err != nil {
+		return err
+	}
+	_, err = jwt.Parse(tokenString, func(*jwt.Token) (any, error) {
+		return key.Public(), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}), jwt.WithoutClaimsValidation())
+	return err
 }
 
 func parseClaimsUnverified(tokenString string) (jwt.MapClaims, string, error) {

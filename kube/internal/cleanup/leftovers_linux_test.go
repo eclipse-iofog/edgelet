@@ -1,6 +1,8 @@
 package cleanup
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -8,7 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	containersv1 "github.com/containerd/containerd/api/services/containers/v1"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 func TestIsShimOnlyOurs(t *testing.T) {
@@ -173,5 +179,122 @@ func TestUnmountBelowLink(t *testing.T) {
 	}
 	if err := unmountBelow(filepath.Join(root, "missing")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUnmountEmpty(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	for name, used := range map[string]bool{"empty": false, "in use": true} {
+		t.Run(name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := unix.Mount(dir, dir, "", unix.MS_BIND, ""); err != nil {
+				t.Skipf("mount: %v", err)
+			}
+			t.Cleanup(func() { _ = unix.Unmount(dir, unix.MNT_DETACH) })
+			if used {
+				if err := os.WriteFile(filepath.Join(dir, "other"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unmountEmpty(dir)
+			info, err := os.ReadFile("/proc/self/mountinfo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if left := MountsBelow(string(info), dir); (len(left) > 0) != used {
+				t.Fatalf("mounts %v", left)
+			}
+		})
+	}
+}
+
+// iproute2 7.0 mounts the directory over itself and separates the two mounts.
+func TestRemoveNamespacesAfterIPNetnsAdd(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	mount := func(source, target string, flags uintptr) {
+		t.Helper()
+		if err := unix.Mount(source, target, "", flags, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	namespace := func(path string) string {
+		t.Helper()
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mount("/proc/self/ns/net", path, unix.MS_BIND)
+		return path
+	}
+	for name, other := range map[string]bool{"only pods": false, "another namespace": true} {
+		t.Run(name, func(t *testing.T) {
+			run, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := unix.Mount("tmpfs", run, "tmpfs", 0, ""); err != nil {
+				t.Skipf("mount: %v", err)
+			}
+			t.Cleanup(func() { _ = unmountBelow(run) })
+			mount("", run, unix.MS_SHARED)
+			dir := filepath.Join(run, "netns")
+			if err := os.Mkdir(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			pods := []string{namespace(filepath.Join(dir, "cni-1")), namespace(filepath.Join(dir, "cni-2"))}
+			mount(dir, dir, unix.MS_BIND|unix.MS_REC)
+			mount("", dir, unix.MS_PRIVATE|unix.MS_REC)
+			mount("", dir, unix.MS_SHARED|unix.MS_REC)
+			if other {
+				path := namespace(filepath.Join(dir, "other"))
+				if err := removeNamespaces(dir, pods); err == nil || !strings.Contains(err.Error(), path) {
+					t.Fatalf("error %v", err)
+				}
+				// The user deletes it and tries again.
+				if err := removeNamespace(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := removeNamespaces(dir, pods); err != nil {
+				t.Fatal(err)
+			}
+			if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+				t.Fatalf("left %v, %v", left, err)
+			}
+		})
+	}
+}
+
+type fakeContainers struct {
+	containersv1.ContainersClient
+
+	err error
+}
+
+func (f fakeContainers) List(ctx context.Context, _ *containersv1.ListContainersRequest, _ ...grpc.CallOption) (*containersv1.ListContainersResponse, error) {
+	if name, _ := namespaces.Namespace(ctx); name != "k8s.io" {
+		return nil, errors.New("wrong namespace")
+	}
+	return &containersv1.ListContainersResponse{Containers: []*containersv1.Container{
+		{ID: "pod", Spec: &anypb.Any{Value: []byte(`{"annotations":{"io.kubernetes.cri.sandbox-log-directory":"/var/log/pods/a"},"linux":{"namespaces":[{"type":"network","path":"/var/run/netns/cni-1"}]}}`)}},
+		{ID: "app", Spec: &anypb.Any{Value: []byte(`{"linux":{"namespaces":[{"type":"network","path":"/proc/7/ns/net"}]}}`)}},
+		{ID: "no spec"},
+	}}, f.err
+}
+
+func TestStoredTasks(t *testing.T) {
+	got, err := StoredTasks(t.Context(), fakeContainers{})
+	want := []Task{{id: "pod", netns: "/var/run/netns/cni-1", logs: "/var/log/pods/a"}, {id: "app"}, {id: "no spec"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if _, err := StoredTasks(t.Context(), fakeContainers{err: errors.New("containerd is gone")}); err == nil {
+		t.Fatal("no error")
 	}
 }

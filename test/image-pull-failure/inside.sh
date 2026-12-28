@@ -1,132 +1,99 @@
 #!/usr/bin/env bash
-# Runs inside the Lima VM as root.
-# A missing image leaves a new local workload queued, and does not replace a
+# test/image-pull-failure/inside.sh — runs on the node as root, with any container engine.
+#
+# A missing image leaves a new microservice queued, and does not replace a
 # controller container that is already running.
+#
+# Usage: inside.sh [DIR]    DIR has the manifests from fixtures/
 set -euo pipefail
 
-ROOT="${1:-/tmp/image-pull-failure}"
+FIXTURES="${1:-/tmp/image-pull-failure}"
 QUEUED_ID="edgelet.pull-miss-queued"
 CP_ID="default.pull-miss-cp"
-QUEUED_NAME="pull-miss-queued"
-CP_NAME="pull-miss-cp"
-MISSING_TAG="edgelet-pull-miss-absent"
 
 fail() {
     echo "[FAIL] $*" >&2
     exit 1
 }
-
-ok() {
-    echo "[ OK ] $*"
-}
+ok() { echo "[ OK ] $*"; }
 
 cleanup() {
-    local rc=$?
-    trap - EXIT
-    edgelet --no-color controlplane delete >/dev/null 2>&1 || true
-    edgelet --no-color ms rm "${QUEUED_ID}" >/dev/null 2>&1 || true
-    exit "${rc}"
-}
-trap cleanup EXIT
-
-edgelet --no-color controlplane delete >/dev/null 2>&1 || true
-edgelet --no-color ms rm "${QUEUED_ID}" >/dev/null 2>&1 || true
-
-systemctl is-active --quiet docker || fail "docker is not active"
-command -v jq >/dev/null || fail "jq is required"
-
-busy="$(ss -H -ltn 'sport = :80' 2>/dev/null || true; ss -H -ltn 'sport = :51121' 2>/dev/null || true)"
-if [[ -n "${busy}" ]]; then
-    echo "${busy}" >&2
-    fail "host port 80 or 51121 is in use"
-fi
-
-inspect_doc() {
-    edgelet --no-color --quiet -o json ms inspect "$1"
+    edgelet controlplane delete >/dev/null 2>&1 || true
+    edgelet ms rm "${QUEUED_ID}" >/dev/null 2>&1 || true
 }
 
-dump_inspect() {
-    local id="$1"
-    inspect_doc "${id}" 2>/dev/null | jq 'del(.raw, .manifestYAML)' || true
+# field ID NAME — one top-level text field of `edgelet ms inspect`.
+field() {
+    edgelet ms inspect "$1" 2>/dev/null | sed -n "s/^  \"$2\": \"\([^\"]*\)\".*/\1/p" | head -n1
 }
 
-wait_pull_miss() {
-    local id="$1" want_state="$2" i doc state pull err rc
-    for i in $(seq 1 60); do
-        if doc="$(inspect_doc "${id}" 2>/dev/null)"; then
-            state="$(jq -r '.state // empty' <<<"${doc}")"
-            pull="$(jq -r '.imagePullStatus // empty' <<<"${doc}")"
-            err="$(jq -r '.errorMessage // empty' <<<"${doc}")"
-            rc="$(jq -r '.restartCount // 0' <<<"${doc}")"
-            if [[ "${state}" == "${want_state}" && "${pull}" == "failed" && "${err}" == *"unable to pull"* && ( "${rc}" == "0" || "${rc}" == "null" ) ]]; then
-                printf '%s' "${doc}"
-                return 0
-            fi
-        fi
-        sleep 3
-    done
-    echo "timed out waiting for ${id}: state=${want_state} imagePullStatus=failed" >&2
-    dump_inspect "${id}" >&2
+# same_id A B — container IDs, where one can be the short form of the other.
+same_id() {
+    [[ -n "$1" && -n "$2" && ( "$1" == "$2"* || "$2" == "$1"* ) ]]
+}
+
+# container_runs ID — the container has a process, seen in its cgroup.
+container_runs() {
+    local _file
+    while read -r _file; do
+        [[ -z "$(cat "${_file}" 2>/dev/null)" ]] || return 0
+    done < <(find /sys/fs/cgroup -path "*$1*" -name cgroup.procs 2>/dev/null)
     return 1
 }
 
-echo "==> local workload with an image that is not in the registry"
-set +e
-edgelet --no-color --timeout 4m deploy -f "${ROOT}/fixtures/queued-missing.yaml"
-queued_rc=$?
-set -e
-echo "deploy exit ${queued_rc}"
+# pull_miss ID STATE — the microservice is in STATE and reports the failed download.
+pull_miss() {
+    [[ "$(field "$1" state)" == "$2" && "$(field "$1" imagePullStatus)" == failed ]] \
+        && edgelet ms inspect "$1" | grep -q 'unable to pull'
+}
 
-queued_doc="$(wait_pull_miss "${QUEUED_ID}" "queued")" || fail "queued workload did not report the pull miss"
-ok "local workload stayed queued with imagePullStatus failed"
+wait_pull_miss() {
+    local _i
+    for _i in $(seq 1 60); do
+        pull_miss "$1" "$2" && return 0
+        sleep 3
+    done
+    edgelet ms inspect "$1" >&2 || true
+    return 1
+}
 
-queued_containers="$(docker ps -aq --filter "label=app.kubernetes.io/name=${QUEUED_NAME}")"
-[[ -z "${queued_containers}" ]] || fail "queued workload created a container: ${queued_containers}"
-ok "no container exists for the workload that has not started"
+# controller_unchanged — the first controller container still runs, and it is the one in the status.
+controller_unchanged() {
+    same_id "$(field "${CP_ID}" containerId)" "${BEFORE}" \
+        || fail "the controller container changed: before=${BEFORE} after=$(field "${CP_ID}" containerId)"
+    container_runs "${BEFORE}" || fail "the controller container has stopped"
+}
 
-echo "==> controller container stays up when the new image is missing"
-docker pull docker.io/library/nginx:1.27-alpine >/dev/null
-edgelet --no-color --timeout 8m deploy -f "${ROOT}/fixtures/controlplane-cp.yaml"
-cp_doc="$(inspect_doc "${CP_ID}")"
-before_id="$(jq -r '.containerId // empty' <<<"${cp_doc}")"
-before_state="$(jq -r '.state // empty' <<<"${cp_doc}")"
-[[ -n "${before_id}" ]] || fail "controller container id is empty"
-[[ "${before_state}" == "running" ]] || fail "controller state is ${before_state}, expected running"
-running="$(docker inspect -f '{{.State.Running}}' "${before_id}")"
-image="$(docker inspect -f '{{.Config.Image}}' "${before_id}")"
-[[ "${running}" == "true" ]] || fail "controller container is not running"
-[[ "${image}" == *"nginx"* && "${image}" == *"1.27-alpine"* ]] || fail "controller image is ${image}"
-ok "controller is running ${before_id} (${image})"
+trap cleanup EXIT
+cleanup
+BUSY="$(ss -H -ltn 'sport = :80 or sport = :51121')"
+[[ -z "${BUSY}" ]] || fail "host port 80 or 51121 is in use: ${BUSY}"
 
-set +e
-edgelet --no-color --timeout 4m deploy -f "${ROOT}/fixtures/controlplane-missing.yaml"
-miss_rc=$?
-set -e
-echo "image change deploy exit ${miss_rc}"
+edgelet --timeout 4m deploy -f "${FIXTURES}/queued-missing.yaml" || true
+wait_pull_miss "${QUEUED_ID}" queued || fail "the queued microservice did not report the failed download"
+CONTAINER="$(field "${QUEUED_ID}" containerId)"
+[[ -z "${CONTAINER}" || "${CONTAINER}" == - ]] || fail "the queued microservice has a container: ${CONTAINER}"
+if edgelet ms inspect "${QUEUED_ID}" | grep -Eq '"restartCount": [1-9]'; then
+    fail "the failed download counted as a restart"
+fi
+ok "a new microservice with a missing image stays queued, without a container"
 
-cp_doc="$(wait_pull_miss "${CP_ID}" "running")" || fail "running controller did not keep imagePullStatus failed"
-after_id="$(jq -r '.containerId // empty' <<<"${cp_doc}")"
-[[ "${after_id}" == "${before_id}" || "${after_id}" == "${before_id}"* || "${before_id}" == "${after_id}"* ]] \
-    || fail "controller container changed: before=${before_id} after=${after_id}"
-running="$(docker inspect -f '{{.State.Running}}' "${before_id}")"
-image="$(docker inspect -f '{{.Config.Image}}' "${before_id}")"
-[[ "${running}" == "true" ]] || fail "controller container stopped after the missing image"
-[[ "${image}" == *"1.27-alpine"* ]] || fail "controller image changed to ${image}"
-[[ "${image}" != *"${MISSING_TAG}"* ]] || fail "controller is running the missing tag"
-ok "controller stayed on ${before_id} with imagePullStatus failed"
+edgelet --timeout 8m deploy -f "${FIXTURES}/controlplane-cp.yaml"
+for _ in $(seq 1 30); do
+    [[ "$(field "${CP_ID}" state)" != running ]] || break
+    sleep 2
+done
+BEFORE="$(field "${CP_ID}" containerId)"
+[[ "$(field "${CP_ID}" state)" == running ]] || fail "the controller is not running"
+container_runs "${BEFORE}" || fail "the controller container has no process"
+ok "the controller runs in ${BEFORE}"
 
-echo "==> a later retry still leaves that container running"
+edgelet --timeout 4m deploy -f "${FIXTURES}/controlplane-missing.yaml" || true
+wait_pull_miss "${CP_ID}" running || fail "the running controller did not report the failed download"
+controller_unchanged
+ok "a missing controller image leaves that container running"
+
 sleep 25
-cp_doc="$(inspect_doc "${CP_ID}")"
-later_id="$(jq -r '.containerId // empty' <<<"${cp_doc}")"
-later_pull="$(jq -r '.imagePullStatus // empty' <<<"${cp_doc}")"
-later_state="$(jq -r '.state // empty' <<<"${cp_doc}")"
-[[ "${later_id}" == "${before_id}" || "${later_id}" == "${before_id}"* || "${before_id}" == "${later_id}"* ]] \
-    || fail "retry replaced the controller: before=${before_id} later=${later_id}"
-running="$(docker inspect -f '{{.State.Running}}' "${before_id}")"
-[[ "${running}" == "true" ]] || fail "controller container stopped during retry"
-[[ "${later_state}" == "running" && "${later_pull}" == "failed" ]] \
-    || fail "after retry state=${later_state} imagePullStatus=${later_pull}"
-ok "retry left the controller running"
-
-echo "image pull failure checks passed"
+pull_miss "${CP_ID}" running || fail "after the next try: state=$(field "${CP_ID}" state), imagePullStatus=$(field "${CP_ID}" imagePullStatus)"
+controller_unchanged
+ok "the next try leaves it running too"

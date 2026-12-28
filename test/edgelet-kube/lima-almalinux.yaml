@@ -1,0 +1,45 @@
+# Lima VM for the edgelet-kube lifecycle suite: AlmaLinux with systemd and SELinux enforcing.
+# vm-start.sh --node=almalinux chooses the guest arch and the VM type.
+
+os: Linux
+
+cpus: 4
+memory: "4GiB"
+disk: "20GiB"
+
+containerd:
+  system: false
+  user: false
+
+images:
+  - location: "https://repo.almalinux.org/almalinux/10/cloud/aarch64/images/AlmaLinux-10-GenericCloud-latest.aarch64.qcow2"
+    arch: "aarch64"
+  - location: "https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/AlmaLinux-10-GenericCloud-latest.x86_64.qcow2"
+    arch: "x86_64"
+
+mountTypesUnsupported: [9p]
+
+mounts:
+  - location: "~"
+    writable: false
+
+# install.sh adds container-selinux itself, so it is not installed here. It
+# doesn't add br_netfilter, which the cloud image lacks.
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      test "$(getenforce)" = Enforcing
+      dnf install -y "kernel-modules-extra-$(uname -r)"
+      echo ready >/var/tmp/edgelet-kube-vm-ready
+
+networks:
+  - vzNAT: true
+
+portForwards:
+  - guestPortRange: [1, 65535]
+    ignore: true
+
+message: |
+  The edgelet-kube AlmaLinux VM is ready.

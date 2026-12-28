@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Creates and starts the edgelet-kube-test Lima VM.
+# Creates and starts a Lima VM for edgelet-kube.
 #
 # Usage:
-#   ./test/edgelet-kube/vm-start.sh [--vm-name=edgelet-kube-test] [--arch=arm64|amd64] [--timeout=300]
+#   ./test/edgelet-kube/vm-start.sh [--node=ubuntu|alpine|almalinux] [--vm-name=edgelet-kube-test] [--arch=arm64|amd64] [--timeout=300]
 
 set -euo pipefail
 
@@ -13,10 +13,11 @@ source "${SCRIPT_DIR}/lib/log.sh"
 VM_NAME="edgelet-kube-test"
 TIMEOUT=300
 TARGET_ARCH="$(go_arch "$(native_arch)")"
-LIMA_YAML="${SCRIPT_DIR}/lima.yaml"
+NODE="ubuntu"
 
 for arg in "$@"; do
     case "${arg}" in
+        --node=*)    NODE="${arg#*=}" ;;
         --vm-name=*) VM_NAME="${arg#*=}" ;;
         --arch=*)    TARGET_ARCH="$(go_arch "${arg#*=}")" ;;
         --timeout=*) TIMEOUT="${arg#*=}" ;;
@@ -27,6 +28,12 @@ for arg in "$@"; do
         *) die "unknown option: ${arg}" ;;
     esac
 done
+
+case "${NODE}" in
+    ubuntu)           LIMA_YAML="${SCRIPT_DIR}/lima.yaml" ;;
+    alpine|almalinux) LIMA_YAML="${SCRIPT_DIR}/lima-${NODE}.yaml" ;;
+    *) die "unknown node: ${NODE}. Use ubuntu, alpine or almalinux" ;;
+esac
 
 refuse_agent_vm "${VM_NAME}"
 command -v limactl >/dev/null 2>&1 || die "limactl not found. Run ./test/edgelet-kube/setup.sh first."

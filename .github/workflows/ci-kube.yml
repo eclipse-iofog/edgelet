@@ -56,6 +56,9 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           make vulncheck-kube
 
+      - name: SBOM drift gate
+        run: make sbom-check-kube
+
   build:
     name: Build linux/amd64
     runs-on: ubuntu-latest

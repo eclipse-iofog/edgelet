@@ -220,3 +220,11 @@ popd >/dev/null
 cp -f "${CRUN_SRC}/crun" "${OUT}"
 chmod +x "${OUT}"
 verify_crun_static "${OUT}"
+
+# The release SBOM names the packages of the C libraries. A development build on
+# a host without dpkg goes on without the list; a release stops.
+rm -f build/c-libraries.txt
+if ! CC="${_CRUN_CC}" ./scripts/c-library-versions "${ARCH}" > build/c-libraries.txt; then
+  rm -f build/c-libraries.txt
+  echo "No list of C library packages: a release SBOM can't be made from this build." >&2
+fi

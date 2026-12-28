@@ -1,0 +1,41 @@
+# Lima VM for the edgelet-kube lifecycle suite: Alpine with OpenRC.
+# vm-start.sh --node=alpine chooses the guest arch and the VM type.
+
+os: Linux
+
+cpus: 4
+memory: "4GiB"
+disk: "20GiB"
+
+containerd:
+  system: false
+  user: false
+
+images:
+  - location: "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-aarch64-uefi-cloudinit-r0.qcow2"
+    arch: "aarch64"
+  - location: "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/cloud/nocloud_alpine-3.23.4-x86_64-uefi-cloudinit-r0.qcow2"
+    arch: "x86_64"
+
+mounts:
+  - location: "~"
+    writable: false
+
+# No packages are added: edgelet-kube has to run on a plain Alpine.
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      mkdir -p /var/tmp
+      echo ready >/var/tmp/edgelet-kube-vm-ready
+
+networks:
+  - vzNAT: true
+
+portForwards:
+  - guestPortRange: [1, 65535]
+    ignore: true
+
+message: |
+  The edgelet-kube Alpine VM is ready.

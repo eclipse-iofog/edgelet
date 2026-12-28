@@ -129,5 +129,5 @@ Operator matrix: `docs/edgelet/init-systems.md` (Plan 10). IT: `test/init/README
 |--------|---------|
 | `scripts/ci` | Linux embed → build → test → size gate (≤55 MB thin) |
 | `.github/workflows/ci.yml` | Unit tests + embed job |
-| `test/install/*.sh` | Install / OTA script smoke (linux root) |
+| `test/install/install-linux.sh` | Ways to install with `install.sh`, wrong checksum, rollback (Linux, root) |
 | `test/embedded/run-all.sh` | Lima VM embedded engine IT |

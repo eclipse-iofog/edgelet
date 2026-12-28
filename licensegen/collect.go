@@ -11,7 +11,7 @@ import (
 
 const mainModule = "github.com/eclipse-iofog/edgelet"
 
-func buildInventory(repo string) ([]Component, Component, error) {
+func edgeletInventory(repo string, _ []string) ([]Component, Component, error) {
 	pins, err := parsePins(repo + "/scripts/version.sh")
 	if err != nil {
 		return nil, Component{}, err
@@ -64,21 +64,23 @@ func buildInventory(repo string) ([]Component, Component, error) {
 	if containerdVersion == "" {
 		return nil, Component{}, fmt.Errorf("containerd module is not in the build list")
 	}
-	for _, c := range embedComponents(pins, containerdPath, containerdVersion, gpl) {
+	shimSource := shim{
+		path:    containerdPath,
+		version: containerdVersion,
+		note:    "Separate ELF built from the same containerd module that is linked into the fat runtime. It is not a second copy of that module's version.",
+	}
+	for _, c := range embedComponents(pins, shimSource, "bin/busybox, bin/ip, and bin/aux", gpl) {
 		add(c)
 	}
-	add(Component{
-		Ref:         "pkg:generic/go@" + pins.Go,
-		Type:        "library",
-		Name:        "Go",
-		Version:     pins.Go,
-		PURL:        "pkg:generic/go@" + pins.Go,
-		Scope:       scopeRequired,
-		License:     "BSD-3-Clause",
-		LicenseText: goLicense,
-		Relation:    relDepends,
-		Note:        "Toolchain pin from scripts/version.sh. The SBOM does not record the patch level of the machine that generated it.",
-	})
+	clibs, err := cLibraryComponents(repo, pins)
+	if err != nil {
+		return nil, Component{}, err
+	}
+	for _, c := range clibs {
+		add(c)
+	}
+	add(pauseComponent(pins))
+	add(goComponent(pins, goLicense))
 
 	comps := make([]Component, 0, len(order))
 	for _, ref := range order {
@@ -93,9 +95,24 @@ func buildInventory(repo string) ([]Component, Component, error) {
 		PURL:    "pkg:golang/github.com/eclipse-iofog/edgelet",
 		Scope:   scopeRequired,
 		License: "NOASSERTION",
-		Note:    "Source tree. This document does not describe one built binary.",
+		Note:    "Source tree of Edgelet. This document does not describe one built binary. edgelet-kube has its own SBOM in kube/.",
 	}
 	return comps, subject, nil
+}
+
+func goComponent(pins Pins, text string) Component {
+	return Component{
+		Ref:         "pkg:generic/go@" + pins.Go,
+		Type:        "library",
+		Name:        "Go",
+		Version:     pins.Go,
+		PURL:        "pkg:generic/go@" + pins.Go,
+		Scope:       scopeRequired,
+		License:     "BSD-3-Clause",
+		LicenseText: text,
+		Relation:    relDepends,
+		Note:        "Toolchain pin from scripts/version.sh. The SBOM does not record the patch level of the machine that generated it.",
+	}
 }
 
 func sqliteComponent(mod gomod.Module, parent, parentScope string, closures []string) (Component, error) {

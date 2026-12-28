@@ -23,7 +23,7 @@ command -v limactl >/dev/null || die "limactl required"
 
 R() { wc_remote "${VM_NAME}" "$*"; }
 
-log_step "docker-restart docker control restart leaves MS running"
+log_step "docker-restart: three restarts of edgelet leave the microservice running"
 
 assert_ok "edgelet active before restart" \
     R "systemctl is-active --quiet edgelet"
@@ -33,27 +33,14 @@ CONTAINER_ID="$(wc_docker_ms_container_id "${VM_NAME}" "${MS_NAME}")"
 
 log_info "MS container before restart: ${CONTAINER_ID}"
 
-R "systemctl restart edgelet"
+for cycle in 1 2 3; do
+    R "systemctl restart edgelet"
+    wc_wait_edgelet_api "${VM_NAME}" 120 || die "edgelet API not ready after restart ${cycle}"
 
-for i in $(seq 1 30); do
-    if R "systemctl is-active --quiet edgelet"; then
-        break
-    fi
-    sleep 2
+    AFTER_ID="$(wc_wait_docker_ms_container_id "${VM_NAME}" "${MS_NAME}" "${CONTAINER_ID}" 120 || true)"
+    assert_ok "same Docker container after restart ${cycle}" \
+        test "${CONTAINER_ID}" = "${AFTER_ID}"
+    [[ "${CONTAINER_ID}" == "${AFTER_ID}" ]] || log_info "container after the restart: ${AFTER_ID:-none}"
 done
-
-assert_ok "edgelet active after restart" \
-    R "systemctl is-active --quiet edgelet"
-
-wc_wait_edgelet_api "${VM_NAME}" 120 || die "edgelet API not ready after restart"
-
-AFTER_ID="$(wc_wait_docker_ms_container_id "${VM_NAME}" "${MS_NAME}" "${CONTAINER_ID}" 120 || true)"
-if [[ "${CONTAINER_ID}" == "${AFTER_ID}" && -n "${AFTER_ID}" ]]; then
-    log_ok "same Docker container ID after control restart (${CONTAINER_ID})"
-    (( TESTS_PASSED++ )) || true
-else
-    log_fail "container ID changed: before=${CONTAINER_ID} after=${AFTER_ID:-<none>}"
-    (( TESTS_FAILED++ )) || true
-fi
 
 print_summary

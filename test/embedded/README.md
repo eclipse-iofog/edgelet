@@ -13,7 +13,8 @@ test/embedded/
 ├── build.sh                # Embed pipeline + cross-compile unified linux/arm64 (or amd64) binary
 ├── vm-start.sh             # Create / start the Lima Ubuntu VM
 ├── vm-install.sh           # install.sh with the embedded engine; skipped when the VM runs this build
-├── vm-test.sh              # Run all test assertions inside VM
+├── vm-test.sh              # Runs the cases against the VM; --case=NAME runs one
+├── cases/                  # One file per case
 ├── vm-test-cgroup-v1.sh    # Hybrid v1 gate: host probe, status, deploy smoke
 ├── volume-drain.sh         # Drain with a locked persistent volume; upgrade with --drain
 ├── vm-stop.sh              # Stop (and optionally delete) the VM
@@ -21,6 +22,7 @@ test/embedded/
 ├── lima-ubuntu-v1.yaml     # Lima VM definition (hybrid cgroup v1)
 └── lib/
     ├── log.sh              # Shared colour logging + assert helpers
+    ├── dns-workloads.sh    # Two microservices for the network and restart cases
     └── cgroup-v1-host.sh   # cgroup_v1_hybrid_host_ready (shared with vm-test-cgroup-v1.sh)
 ```
 
@@ -34,8 +36,9 @@ test/embedded/
 
 # On subsequent runs (VM already running, binaries already built):
 ./test/embedded/run-all.sh --skip-setup --skip-build --skip-start
-# or just rerun the test script directly:
+# or just rerun the test script directly, with all cases or some:
 ./test/embedded/vm-test.sh
+./test/embedded/vm-test.sh --case=network,restart
 
 # Hybrid cgroup v1 suite (separate VM):
 ./test/embedded/run-all-cgroup-v1.sh
@@ -84,7 +87,7 @@ Separate from the default v2 embedded matrix. Uses **`iofog-test-v1`** and
 |------|-------------------|-----------------------------|
 | VM | `iofog-test` | `iofog-test-v1` |
 | Lima YAML | `lima-ubuntu.yaml` | `lima-ubuntu-v1.yaml` |
-| Test script | `vm-test.sh` (full matrix) | `vm-test-cgroup-v1.sh` (bootstrap + deploy) |
+| Test script | `vm-test.sh` (all cases) | `vm-test-cgroup-v1.sh` (bootstrap + deploy) |
 
 Both embedded suites install with `install.sh` through `test/lima/lib/install-embedded.sh`.
 See [docs/edgelet/workload-continuity.md](../../docs/edgelet/workload-continuity.md).
@@ -128,27 +131,27 @@ Runs on the **Mac host** with Docker (no Lima). Builds root `Dockerfile`, then d
 
 Output: **`build/edgelet-linux-<arch>`** — unified linux thin binary (CLI + embed + `daemon` dispatch). Systemd `edgelet daemon` lazy-extracts and execs the fat runtime from `/var/lib/edgelet/data/current/bin/edgelet`.
 
-## Test Phases
+## Test cases
 
-| Phase | What is tested |
+`vm-test.sh` runs these in this order. Each case is a file in `cases/` and can run on its own with `--case`.
+
+| Case | What is tested |
 |---|---|
-| 1 | Extracted embedded binaries (shims, crun, CNI plugins) |
-| 2 | containerd socket, health check, `k8s.io` namespace |
-| 3 | Managed + local CNI conflists written, network names, bridge names, system symlinks |
-| 4 | EdgeletAPI v1 and CLI checks (`ms ls` table output, `auth whoami`, local `deploy -f`) |
-| 5 | Container run, IP forwarding, crun version |
-| 6 | CLI: `version`, `info` shows engine=edgelet |
-| 7 | Ten restarts and a containerd crash: same containers and processes afterwards, DNS still works |
-| 8 | RuntimeClass dual-shim flow (Spin + Edgelet), restart convergence, availableRuntimes, runtime-pinned workloads |
-| 9 | Built-in registries (ids 1–3 immutable); tiny HF pull (`hf-internal-testing/tiny-random-gpt2`); tiny OCI pull (`ai/smollm2` 135m, ~101 MiB) |
-| 10 | Catalog bind (`{bindPath}/{name}/`); unknown-name apply reject; `model rm` refuse while bound; in-place add item; bindPath recreate; container fields (cpus, memory, shm, tmpfs, sysctls, ulimits, devices, runAsGroup, supplementalGroups, read-only root) |
-| 11 | Persistent `VOLUME` retain: private vs shared vs BIND; restart + `pruningFrequency` + `system prune`; `ms rm` keep; in-use `volume rm` abort; explicit reclaim |
-| 12 | Knowledge HF dataset pull (`hf-internal-testing/dataset_with_data_files`); catalog bind (`{bindPath}/{name}/`); `knowledge rm` refuse while bound; in-place add; bindPath recreate; unknown-name reject; both catalogs Ready; `system prune` leaves Knowledge trees |
-| 13 | Image pull failure: queued when nothing is running; a running controller stays up |
+| `engine` | One service with containerd as its child, the service cgroup, engine ready, cgroup status, IP forwarding, `version` and `info` |
+| `network` | Local `deploy -f`, `ms ls`, `auth whoami`, bridge addresses, DNS between microservices, DNS status and metrics, DNS without an upstream server |
+| `restart` | Ten restarts and a containerd crash: same containers and processes afterwards, DNS still works |
+| `webassembly` | RuntimeClass with the Spin and Edgelet shims, workloads pinned to a runtime, three restarts, `availableRuntimes`. Needs github.com and ghcr.io |
+| `registries` | Built-in registries (ids 1–3) can't be changed or removed; a user registry can |
+| `models` | Tiny models from Hugging Face (`hf-internal-testing/tiny-random-gpt2`) and Docker Hub (`ai/smollm2`, about 101 MiB); models in a microservice (`{bindPath}/{name}/`): unknown name refused, `model rm` refused while in use, a new item without a new container, a new container after a `bindPath` change; container fields (CPU, memory, shm, tmpfs, sysctls, ulimits, devices, user and groups, read-only root) |
+| `volumes` | Private, shared and bind volumes: kept after a restart, prune and `ms rm`; removal refused while in use; removed on request |
+| `knowledge` | Tiny datasets from Hugging Face (`hf-internal-testing/dataset_with_data_files`): the same checks as for models, both catalogs in one microservice, `system prune` keeps knowledge |
+| `image-pull` | A missing image: a new microservice stays queued, a running controller stays up. Shared with [`test/image-pull-failure`](../image-pull-failure/README.md) |
+
+The cases check what a user sees, not which files Edgelet unpacks or writes. `volumes` removes the microservices of the other cases.
 
 ## RuntimeClass dual-shim coverage
 
-`vm-test.sh` validates external shim activation through RuntimeClass using these artifacts (`<cpu>` is `aarch64` or `x86_64`, from the VM):
+The `webassembly` case validates external shim activation through RuntimeClass using these artifacts (`<cpu>` is `aarch64` or `x86_64`, from the VM):
 
 - Spin shim:
   - `https://github.com/spinframework/containerd-shim-spin/releases/download/v0.24.0/containerd-shim-spin-v2-linux-<cpu>.tar.gz`
@@ -160,7 +163,7 @@ Coverage includes:
 - shim binary install into `/usr/local/bin`, found after a restart of `edgelet`
 - RuntimeClass validate/apply via CLI/API (sync success or async accepted + poll to terminal)
 - three restarts of `edgelet` with both workloads running: the runtimes stay listed and the workloads serve again
-- `availableRuntimes` visibility for class and class-local entries
+- `availableRuntimes` lists both runtimes
 - runtime-pinned local workloads running for each RuntimeClass
 - RuntimeClass delete guard rejection while runtime-pinned workload exists
 - RuntimeClass delete success after removing dependent workloads (sync success or async accepted + poll to terminal)

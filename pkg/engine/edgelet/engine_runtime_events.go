@@ -177,6 +177,7 @@ func (e *Engine) handleTaskExitRuntimeEvent(ctx context.Context, ev *eventtypes.
 	}
 	msUUID, ok := e.resolveManagedMicroservice(ctx, containerID)
 	if !ok {
+		go e.handleSandboxExit(ctx, containerID)
 		return
 	}
 	e.deliverRuntimeWake(msUUID, runtimeWakeExit)
