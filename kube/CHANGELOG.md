@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+This is the first release of Edgelet Kube, a Kubernetes distribution for one server. "Before" in an entry means a build of the source code from before this release. To install it, see [Install Edgelet Kube](../docs/edgelet-kube/installation.md).
+
 ### Added
 
 - **Hosts without systemd:** the server picks the cgroup driver once at start: `systemd` where systemd is the init system, `cgroupfs` elsewhere. Kubelet, containerd and every runc-type runtime get the same driver, and the log names it. There is no setting for it, and a `kubelet-arg` with another `cgroup-driver` stops the start. Hosts with systemd keep their driver and cgroup paths. The server also checks at start that cgroup v2 is mounted and that the cpu, cpuset, memory and pids controllers are available. If not, it stops with an error that says how to fix it.
@@ -24,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Swap:** a node starts on a host with swap on. Before, kubelet refused to run there, and the node never became Ready. Containers still get no swap. To refuse a host with swap, set `fail-swap-on=true` in `kubelet-arg`. On a kernel older than 6.4, mounted Secrets and other volumes in memory can be written to the swap device.
 - **A component that ends:** when the API server, kube-controller-manager, kubelet, kube-proxy or another component that has to keep running ends after the start, the server logs the reason and stops with an error, so that the init system can start it again. Before, nothing was logged, and the server went on without that component. Running pods keep running. If the cluster issuers cannot be applied, the server logs that and keeps running.
-- **Building an image archive:** `scripts/package-airgap` no longer stops with `content digest ... not found` when `ctr` and containerd are version 2. It needs containerd 1.7 or later.
+- **Building an image archive:** `scripts/package-airgap` no longer stops with `content digest ... not found` when `ctr` and containerd are version 2. It needs containerd 1.7 or later. The archive for 32-bit ARM can be built too. Before, the build stopped at Traefik, which has an ARMv6 variant only.
 - **`ip netns` on the host:** pods can be stopped after `ip netns add` ran on the host with iproute2 7.0 or later, as on AlmaLinux 10. Before, pods that ran at that time stayed in `Terminating`, and an uninstall stopped with `device or resource busy`. The server now makes `/run/netns` a shared mount at its start. If network namespaces are there already, for example those of running pods, it leaves the directory as it is until the next reboot, and logs that. An uninstall now also works in that case. If `ip netns` namespaces are left on the host, it names one to delete first, and the next try removes the rest.
 - **Missing `br_netfilter`:** the installer stops before it changes anything when the running kernel has no `br_netfilter` module, and names the package to install on RHEL and its derivatives. Cloud images of AlmaLinux 10 lack this module. Before, the installer started a server that could not run, and gave up after its waiting time. A module that is loaded or built into the kernel passes. With `protect-kernel-defaults: true` the installer does not check, because the server does not load the module either.
 - **Restore with SELinux:** `edgelet-kube restore` sets the labels of the restored files when the policy module is loaded. Before, the server did not start after a restore into a missing data directory, until `edgelet-kube selinux install` ran.
@@ -53,3 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Startup:** images are imported while the datastore and API server start, and kubelet starts when the import is done. An archive that has not changed since its last import is not read again.
 - **Image downloads:** with an empty images directory, a node downloads only the images its enabled addons need, plus the pause image, and skips those it already has. Downloads run in the background. A failed download is logged and does not stop the node, so a node restarts without registry access. The pause image is fetched by its pinned digest.
 - **Hosts without glibc:** the server is linked statically, so edgelet-kube also starts on Linux systems without glibc, such as Alpine. The build fails if a bundled binary needs a shared library. The server now looks up host names in Go. `/etc/hosts` and DNS work as before. Names that only a glibc NSS module can resolve, such as mDNS or LDAP names, no longer resolve in the server.
+
+### Known limitations
+
+- **Vulnerability scan:** three advisories have no fixed version and are listed as exceptions in [SECURITY.md](../SECURITY.md): GO-2025-3521 and GO-2025-3547 in Kubernetes, and GO-2026-5354 in kube-router. The file says for each one why it is accepted.

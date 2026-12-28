@@ -16,7 +16,7 @@ This repository has two products for hosts outside the data center. Each is one 
 | Choose it for | Devices and gateways, alone or as a fleet under one Controller | One server at a branch or site that should run Kubernetes workloads |
 | You deploy with | Edgelet manifests, or the Controller | `kubectl`, Helm charts, Kubernetes manifests |
 | Runs on | Linux. macOS and Windows for development, with Docker or Podman | Linux |
-| Status | Released | In development, no release yet |
+| Status | Released | Release candidate, no final release yet |
 | Release tags | `v*` | `edgelet-kube-v*` |
 | Changes | [CHANGELOG.md](CHANGELOG.md) | [kube/CHANGELOG.md](kube/CHANGELOG.md) |
 

@@ -12,7 +12,7 @@ This page shows how to prepare a host and how to install, upgrade, roll back and
 
 One script does the work. It checks the host, installs the binary and the service, starts it, and waits up to two minutes until the node is ready.
 
-> **Note:** Edgelet Kube has no release yet, so the downloads in the steps below don't exist. For now, [install a binary you built](#install-a-binary-you-built). To upgrade or roll back, use `kube/scripts/install.sh` in place of `edgelet-kube-install.sh`.
+> **Note:** Edgelet Kube has a release candidate for tests, and no final release yet. For now, [install the release candidate](#install-a-release-candidate). The commands without `--version` need a final release.
 
 ## Requirements
 
@@ -82,6 +82,15 @@ sudo sh edgelet-kube-install.sh --version=edgelet-kube-v{{EDGELET_KUBE_VERSION}}
 ```
 
 Two repositories publish releases from the same code: `eclipse-iofog/edgelet` and `Datasance/edgelet`. The script downloads from the one that published it.
+
+### Install a release candidate
+
+Release candidates are for tests. The script installs one only when you name its tag:
+
+```bash
+curl -fsSL "https://github.com/eclipse-iofog/edgelet/releases/download/edgelet-kube-v1.37.2-rc.1%2Bedgelet1/edgelet-kube-install.sh" -o edgelet-kube-install.sh
+sudo sh edgelet-kube-install.sh --version=edgelet-kube-v1.37.2-rc.1+edgelet1
+```
 
 ### Install without internet access
 

@@ -12,7 +12,7 @@ These pages are for operators who run the server, and for developers who deploy 
 
 Start with [Install Edgelet Kube](installation.md) to set up a server, or with [Deploy applications on Edgelet Kube](deploy-applications.md) if someone else runs it for you.
 
-> **Note:** Edgelet Kube is in development and has no release yet. For now, [install a binary you built](installation.md#install-a-binary-you-built).
+> **Note:** Edgelet Kube has a release candidate for tests, and no final release yet. To try it, [install the release candidate](installation.md#install-a-release-candidate).
 
 ## Limits
 
