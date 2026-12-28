@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,6 +28,38 @@ microservice_pids() { [ ! -f "$ROOT/running" ] || echo 1; }
 umount() { echo "umount $2"; [ -f "$ROOT/busy" ] || : >/proc/mounts; }
 `
 
+// engineStub is docker and podman. The containers are the lines "ID LABELS" in the
+// file named after the engine. "rm" has no effect while the file "stuck" exists.
+const engineStub = `#!/bin/sh
+name=${0##*/}
+case "$name $1 $2" in
+	"docker --host unix:///var/run/docker.sock") shift 2 ;;
+	docker*) exit 1 ;; # another host
+	podman*) [ -z "$CONTAINER_HOST" ] || exit 1 ;;
+esac
+echo "$name $*" >>"$ROOT/calls"
+[ -f "$ROOT/$name" ] || exit 1
+case "$1" in
+	ps)
+		shift 2
+		[ "$2" != network=edgelet ] || exec cat "$ROOT/attached"
+		cp "$ROOT/$name" "$ROOT/found"
+		while [ "$1" = --filter ]; do
+			grep -E "[ ,]${2#label=}(=|,|\$)" "$ROOT/found" >"$ROOT/next" || :
+			mv "$ROOT/next" "$ROOT/found"
+			shift 2
+		done
+		cut -d' ' -f1 "$ROOT/found"
+		;;
+	rm)
+		[ ! -f "$ROOT/stuck" ] || exit 1
+		shift 2
+		for id in "$@"; do sed -i "/^$id /d" "$ROOT/$name"; done
+		;;
+	network) [ "$2" != ls ] || echo net1 ;;
+esac
+`
+
 // runUninstall runs uninstall.sh on a directory that it sees as the file system of a node.
 func runUninstall(t *testing.T, root string, args ...string) (string, error) {
 	t.Helper()
@@ -45,6 +78,10 @@ func runUninstall(t *testing.T, root string, args ...string) (string, error) {
 	}
 	path := filepath.Join(root, "uninstall.sh")
 	writeAt(t, path, script)
+	// The script must never reach the engines of the machine that runs the test.
+	for _, engine := range []string{"docker", "podman"} {
+		writeAt(t, filepath.Join(root, "bin", engine), engineStub)
+	}
 	cmd := exec.Command("sh", append([]string{path}, args...)...) // #nosec G204 -- fixed script and arguments
 	cmd.Env = append(os.Environ(), "ROOT="+root, "PATH="+root+"/bin:"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
@@ -258,5 +295,59 @@ func TestUninstallStopsEveryService(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Docker and Podman keep running when Edgelet stops, and so do its microservices.
+func TestUninstallRemovesMicroservicesOfHostEngine(t *testing.T) {
+	const managed = "app.kubernetes.io/managed-by=edgelet"
+	const containers = "ms1 " + managed + ",edgelet.iofog.org/microservice-uid=1\n" +
+		"ms2 edgelet.iofog.org/microservice-uid=2," + managed + "\n"
+	const others = "other name=web\nother2 " + managed + "\n"
+	t.Setenv("CONTAINER_HOST", "ssh://other-host")
+	for _, engine := range []string{"docker", "podman"} {
+		for _, stuck := range []bool{false, true} {
+			t.Run(engine+" stuck="+strconv.FormatBool(stuck), func(t *testing.T) {
+				root := t.TempDir()
+				data := filepath.Join(root, "var/lib/edgelet/volumes/data/db/file")
+				writeAt(t, data, "data")
+				writeAt(t, filepath.Join(root, "proc/mounts"), "")
+				writeAt(t, filepath.Join(root, engine), containers+others)
+				writeAt(t, filepath.Join(root, "attached"), "")
+				if stuck {
+					writeAt(t, filepath.Join(root, "stuck"), "")
+				}
+				out, err := runUninstall(t, root, "--remove-data")
+				if (err != nil) != stuck || exists(data) != stuck {
+					t.Errorf("err = %v, data kept = %v\n%s", err, exists(data), out)
+				}
+				left, _ := os.ReadFile(filepath.Join(root, engine)) // #nosec G304 -- file of the test
+				if !stuck && string(left) != others {
+					t.Errorf("containers left:\n%s", left)
+				}
+				calls, _ := os.ReadFile(filepath.Join(root, "calls")) // #nosec G304 -- file of the test
+				for _, call := range []string{" stop ms1 ms2\n", " rm -f ms1 ms2\n"} {
+					if !strings.Contains(string(calls), engine+call) {
+						t.Errorf("no call %q in:\n%s", call, calls)
+					}
+				}
+				if strings.Contains(string(calls), engine+" network rm net1") == stuck {
+					t.Errorf("network calls:\n%s", calls)
+				}
+			})
+		}
+	}
+}
+
+// Docker also removes a network that only a stopped container uses.
+func TestUninstallKeepsNetworkInUse(t *testing.T) {
+	root := t.TempDir()
+	writeAt(t, filepath.Join(root, "proc/mounts"), "")
+	writeAt(t, filepath.Join(root, "docker"), "other name=web\n")
+	writeAt(t, filepath.Join(root, "attached"), "other\n")
+	out, err := runUninstall(t, root)
+	calls, _ := os.ReadFile(filepath.Join(root, "calls")) // #nosec G304 -- file of the test
+	if err != nil || strings.Contains(string(calls), "network rm") || !strings.Contains(out, "podman does not answer") {
+		t.Errorf("err = %v\n%s\n%s", err, out, calls)
 	}
 }

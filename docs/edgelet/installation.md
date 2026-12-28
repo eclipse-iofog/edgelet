@@ -552,7 +552,7 @@ sudo sh uninstall.sh
 sudo sh uninstall.sh --remove-data   # also deletes the configuration, data and backup directories
 ```
 
-On Linux, `uninstall.sh` stops the microservices of the embedded engine and removes their network. If they run while the service is stopped, it starts Edgelet once more to stop them. With `--remove-data`, it deletes no data and ends with an error when Edgelet or a microservice cannot be stopped, or something below the data directories stays mounted. A disk mounted at `/var/lib/edgelet` or `/var/lib/edgelet-containerd` is emptied and stays mounted.
+On Linux, `uninstall.sh` stops the microservices of the embedded engine and removes their network. If they run while the service is stopped, it starts Edgelet once more to stop them. In Docker and Podman, it stops and removes the containers that Edgelet created, and the network `edgelet` if no other container uses it. For this it needs the `docker` or `podman` command, and it looks only at `/var/run/docker.sock` and at Podman of the root user. If the engine doesn't answer, the script says so and continues. Remove the containers yourself then, and also when `containerEngineUrl` names another socket. With `--remove-data`, it deletes no data and ends with an error when Edgelet or a microservice cannot be stopped, or something below the data directories stays mounted. A disk mounted at `/var/lib/edgelet` or `/var/lib/edgelet-containerd` is emptied and stays mounted.
 
 Each platform keeps a copy of the script:
 
