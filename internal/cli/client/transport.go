@@ -17,96 +17,107 @@ import (
 	"golang.org/x/term"
 )
 
+// StdinIsTerminal reports whether the command runs with a terminal on stdin.
+func StdinIsTerminal() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
 // AttachExecSession attaches to an exec WebSocket session and streams stdin/stdout/stderr.
+// tty says whether the session was created with a terminal.
 // Returns the remote command exit code when the session ends cleanly.
-func AttachExecSession(c *Client, selector, sessionID string) (int, error) {
+func AttachExecSession(c *Client, selector, sessionID string, tty bool) (int, error) {
 	conn, err := DialWS(c, "/v1/ms/"+selector+"/exec/sessions/"+sessionID+":attach")
 	if err != nil {
 		return 0, fmt.Errorf("attach exec session: %w", err)
 	}
 	defer conn.Close()
 
-	done := make(chan struct{})
-	var doneOnce sync.Once
-	exitCode := 0
-	if term.IsTerminal(int(os.Stdin.Fd())) {
+	if tty {
 		if oldState, rawErr := term.MakeRaw(int(os.Stdin.Fd())); rawErr == nil {
 			defer func() {
 				_ = term.Restore(int(os.Stdin.Fd()), oldState)
 			}()
 		}
 	}
-	sendResize := func() {
-		cols, rows, err := terminalSize()
-		if err != nil {
-			return
+	return streamExec(conn, tty, os.Stdin, os.Stdout, os.Stderr)
+}
+
+// streamExec copies the streams of an exec session until the server reports its
+// end. The end of stdin does not end the session: a command in a script often has
+// no input, and its output and exit code arrive later.
+func streamExec(conn *websocket.Conn, tty bool, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	var writeMu sync.Mutex
+	if tty {
+		sendResize := func() {
+			cols, rows, err := terminalSize()
+			if err != nil {
+				return
+			}
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.WriteJSON(map[string]any{
+				"type": "resize",
+				"cols": cols,
+				"rows": rows,
+			})
 		}
-		_ = conn.WriteJSON(map[string]any{
-			"type": "resize",
-			"cols": cols,
-			"rows": rows,
-		})
+		sendResize()
+		stopResize := watchExecResize(sendResize)
+		defer stopResize()
 	}
-	sendResize()
-	stopResize := watchExecResize(sendResize)
 	go func() {
 		buf := make([]byte, 1024)
 		for {
-			n, readErr := os.Stdin.Read(buf)
-			data := buf[:0]
+			n, readErr := stdin.Read(buf)
+			writeMu.Lock()
 			if n > 0 {
-				data = buf[:n]
-			}
-			if len(data) > 0 {
-				_ = conn.WriteMessage(websocket.BinaryMessage, data)
+				_ = conn.WriteMessage(websocket.BinaryMessage, buf[:n])
 			}
 			if readErr != nil {
-				_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-				doneOnce.Do(func() { close(done) })
+				if tty {
+					// The terminal is gone.
+					_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+				} else {
+					_ = conn.WriteJSON(map[string]any{"type": "closeStdin"})
+				}
+			}
+			writeMu.Unlock()
+			if readErr != nil {
 				return
 			}
 		}
 	}()
 
 	for {
-		select {
-		case <-done:
-			stopResize()
-			return exitCode, nil
-		default:
-		}
 		var event map[string]any
 		if err := conn.ReadJSON(&event); err != nil {
-			stopResize()
-			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				return exitCode, nil
-			}
-			return exitCode, nil
+			return 0, fmt.Errorf("the connection to Edgelet ended before the command did: %w", err)
 		}
-		stream := output.MapValueAsString(event, "stream")
 		line := output.MapValueAsRawString(event, "line")
-		if stream == "control" {
-			if rawCode, ok := event["exitCode"]; ok {
-				switch typed := rawCode.(type) {
-				case float64:
-					exitCode = int(typed)
-				case int:
-					exitCode = typed
-				case string:
-					if parsed, parseErr := strconv.Atoi(strings.TrimSpace(typed)); parseErr == nil {
-						exitCode = parsed
-					}
-				}
-			}
-			continue
-		}
-		switch stream {
+		switch output.MapValueAsString(event, "stream") {
 		case "stderr":
-			_, _ = io.WriteString(os.Stderr, line)
+			_, _ = io.WriteString(stderr, line)
 		case "stdout":
-			_, _ = io.WriteString(os.Stdout, line)
+			_, _ = io.WriteString(stdout, line)
+		case "control":
+			if message, ok := event["error"].(string); ok && message != "" {
+				return 0, errors.New(message)
+			}
+			return execExitCode(event["exitCode"])
 		}
 	}
+}
+
+func execExitCode(raw any) (int, error) {
+	switch typed := raw.(type) {
+	case float64:
+		return int(typed), nil
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil {
+			return parsed, nil
+		}
+	}
+	return 0, errors.New("no exit code for the command from Edgelet")
 }
 
 // StreamMSLogs follows microservice logs over WebSocket.

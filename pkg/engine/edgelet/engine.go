@@ -2219,7 +2219,7 @@ func (e *Engine) removeExecSession(execID string) {
 // CreateExecSession validates the container, builds the exec process spec, and stores
 // it as a pending exec. runtimeExecID must be unique per container (e.g. {cid[:12]}-exec-{session[:8]}).
 // The process is NOT started yet — call StartExecSession to attach I/O and launch.
-func (e *Engine) CreateExecSession(containerID string, runtimeExecID string, cmd []string) (string, error) {
+func (e *Engine) CreateExecSession(containerID string, runtimeExecID string, cmd []string, tty bool) (string, error) {
 	execID := strings.TrimSpace(runtimeExecID)
 	if execID == "" {
 		return "", errors.New("runtime exec id is required")
@@ -2238,8 +2238,11 @@ func (e *Engine) CreateExecSession(containerID string, runtimeExecID string, cmd
 	execSpec := &specs.Process{
 		Args:     cmd,
 		Cwd:      "/",
-		Env:      containerexec.ExecEnvForTTY(spec.Process.Env, ""),
-		Terminal: true,
+		Env:      spec.Process.Env,
+		Terminal: tty,
+	}
+	if tty {
+		execSpec.Env = containerexec.ExecEnvForTTY(spec.Process.Env, "")
 	}
 	if spec.Process.Cwd != "" {
 		execSpec.Cwd = spec.Process.Cwd
@@ -2285,14 +2288,38 @@ func (e *Engine) StartExecSession(execID string, stdin io.Reader, stdout, stderr
 	if err := os.MkdirAll(fifoDir, 0700); err != nil {
 		return fmt.Errorf("create exec fifo dir: %w", err)
 	}
-	// For TTY: stdout and stderr are combined
-	creator := cio.NewCreator(
-		cio.WithFIFODir(fifoDir),
-		cio.WithStreams(stdin, stdout, stdout), // stderr → stdout for TTY
-		cio.WithTerminal,
-	)
+	// output tracks the copy from the process to the caller, see execOutput.drain.
+	output := &execOutput{}
+	opts := []cio.Opt{cio.WithFIFODir(fifoDir)}
+	started := make(chan struct{})
+	ioCtx, cancelIO := context.WithCancel(ctx)
+	defer cancelIO()
+	var proc client.Process
+	if pending.spec.Terminal {
+		// For TTY: stdout and stderr are combined
+		combined := output.writer(stdout)
+		opts = append(opts, cio.WithStreams(stdin, combined, combined), cio.WithTerminal)
+	} else {
+		// The shim holds the stdin FIFO open too, so the process sees the end of
+		// stdin only after CloseIO.
+		closeStdin := func() {
+			select {
+			case <-started:
+			case <-ioCtx.Done():
+				return
+			}
+			if err := proc.CloseIO(ioCtx, client.WithStdinCloser); err != nil && !errdefs.IsNotFound(err) && ioCtx.Err() == nil {
+				log.Warnf("exec %s close stdin: %v", execID, err)
+			}
+		}
+		if stdin != nil {
+			stdin = &eofNotifyReader{r: stdin, onEOF: func() { go closeStdin() }}
+		}
+		opts = append(opts, cio.WithStreams(stdin, output.writer(stdout), output.writer(stderr)))
+	}
+	creator := cio.NewCreator(opts...)
 
-	proc, err := task.Exec(ctx, execID, pending.spec, creator)
+	proc, err = task.Exec(ctx, execID, pending.spec, creator)
 	if err != nil && errdefs.IsAlreadyExists(err) {
 		if sweepErr := e.stopAndDeleteExecProcess(execID, pending.containerID); sweepErr != nil {
 			return fmt.Errorf("exec in %s: %w (orphan sweep: %w)", pending.containerID, err, sweepErr)
@@ -2305,6 +2332,7 @@ func (e *Engine) StartExecSession(execID string, stdin io.Reader, stdout, stderr
 	if err := proc.Start(ctx); err != nil {
 		return fmt.Errorf("start exec process %s: %w", execID, err)
 	}
+	close(started)
 
 	e.addExecSession(pending.containerID, execID)
 
@@ -2315,24 +2343,45 @@ func (e *Engine) StartExecSession(execID string, stdin io.Reader, stdout, stderr
 	// Block until the exec process exits so the caller (ProcessManager goroutine)
 	// only fires OnComplete() when the shell actually ends, not immediately after Start().
 	exitCode := 0
-	exitCh, err := proc.Wait(ctx)
-	if err == nil {
+	exitCh, waitErr := proc.Wait(ctx)
+	if waitErr == nil {
 		status := <-exitCh
-		exitCode = int(status.ExitCode())
+		exitCode, waitErr = int(status.ExitCode()), status.Error()
+	}
+	drained := true
+	if waitErr == nil {
+		// Delete closes the pipes at once, so the rest of the output is read first.
+		if pio := proc.IO(); pio != nil {
+			drained = output.drain(pio.Wait, execOutputIdleTimeout)
+		}
 	}
 
 	e.removeExecSession(execID)
 
 	// Deregister the exec from containerd so the exec ID can be reused.
-	if _, delErr := proc.Delete(ctx); delErr != nil {
-		log.Warnf("exec %s delete after exit: %v", execID, delErr)
+	deregister := func() {
+		if _, delErr := proc.Delete(ctx); delErr != nil {
+			log.Warnf("exec %s delete after exit: %v", execID, delErr)
+		}
+	}
+	if drained {
+		deregister()
+	} else {
+		// A process that the command left in the container keeps the output open,
+		// and the shim waits 10 seconds for it.
+		go deregister()
 	}
 
 	e.execMu.Lock()
 	delete(e.runningProcs, execID)
-	e.execExitCode[execID] = exitCode
+	if waitErr == nil {
+		e.execExitCode[execID] = exitCode
+	}
 	e.execMu.Unlock()
 
+	if waitErr != nil {
+		return fmt.Errorf("wait for exec process %s: %w", execID, waitErr)
+	}
 	return nil
 }
 
@@ -2503,6 +2552,10 @@ func (e *Engine) stopAndDeleteExecProcess(execID, containerIDHint string) error 
 			}
 		}
 		if containerIDHint == "" {
+			// The process has ended already.
+			e.execMu.Lock()
+			delete(e.execExitCode, execID)
+			e.execMu.Unlock()
 			return nil
 		}
 		c, err := e.client.LoadContainer(ctx, containerIDHint)

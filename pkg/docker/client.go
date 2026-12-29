@@ -21,6 +21,8 @@ type Client struct {
 	dockerURL  string
 	apiVersion string
 	logger     *logging.ModuleLogger
+	execNoTTY  sync.Map // IDs of exec sessions created without a terminal and not started yet
+	execConns  sync.Map // exec ID -> func() that closes the connection of a running session
 }
 
 var (

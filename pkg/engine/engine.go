@@ -117,10 +117,13 @@ type ContainerEngine interface {
 	// Exec session
 	// CreateExecSession registers an exec spec for the given container using runtimeExecID
 	// (edgelet engine) or returns a daemon-assigned id (docker/podman). The process is NOT
-	// started yet; call StartExecSession to attach I/O and launch it.
-	CreateExecSession(containerID string, runtimeExecID string, cmd []string) (string, error)
+	// started yet; call StartExecSession to attach I/O and launch it. With tty, the process
+	// gets a terminal and its stderr arrives on stdout.
+	CreateExecSession(containerID string, runtimeExecID string, cmd []string, tty bool) (string, error)
 	// StartExecSession attaches the given stdin/stdout/stderr pipes to the exec process
 	// identified by execID and starts it. Must be called after CreateExecSession.
+	// It returns when the process has ended and all its output is written. Without a
+	// terminal, the process sees the end of stdin when the reader ends.
 	StartExecSession(execID string, stdin io.Reader, stdout, stderr io.Writer) error
 	// GetExecSessionStatus reports whether the exec process identified by execID is still running.
 	GetExecSessionStatus(execID string) (running bool, err error)

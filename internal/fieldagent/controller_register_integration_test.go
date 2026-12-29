@@ -469,7 +469,7 @@ func (e *controllerRegisterTestEngine) AreMicroserviceAndContainerEqual(string, 
 	return false
 }
 func (e *controllerRegisterTestEngine) EnsureNetwork(string) error { return nil }
-func (e *controllerRegisterTestEngine) CreateExecSession(string, string, []string) (string, error) {
+func (e *controllerRegisterTestEngine) CreateExecSession(string, string, []string, bool) (string, error) {
 	return "", nil
 }
 func (e *controllerRegisterTestEngine) StartExecSession(string, io.Reader, io.Writer, io.Writer) error {

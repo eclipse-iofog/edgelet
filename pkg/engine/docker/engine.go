@@ -322,8 +322,8 @@ func (e *Engine) EnsureNetwork(_ string) error {
 
 // --- Exec ---
 
-func (e *Engine) CreateExecSession(containerID string, runtimeExecID string, cmd []string) (string, error) {
-	return e.client.CreateExecSession(containerID, runtimeExecID, cmd)
+func (e *Engine) CreateExecSession(containerID string, runtimeExecID string, cmd []string, tty bool) (string, error) {
+	return e.client.CreateExecSession(containerID, runtimeExecID, cmd, tty)
 }
 
 // StartExecSession attaches stdin/stdout/stderr to a previously created Docker exec session
