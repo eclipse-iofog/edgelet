@@ -1615,6 +1615,17 @@ func (f *Facade) ApplyLocalManifest(manifest, sourceName string, dryRun bool, pr
 		registry = reg
 		localMS.RegistryID = reg.ID
 	}
+	unlock, err := processmanager.GetInstance().LockReplacement(deploymentID)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+	if existing != nil {
+		// A restart that has just ended can have replaced the container.
+		if stored, storeErr := f.db.GetLocalWorkload(deploymentID); storeErr == nil && stored != nil {
+			existing = stored
+		}
+	}
 	keepContainer := existing != nil && strings.TrimSpace(existing.ContainerID) != "" &&
 		!localDeployNeedsContainerRecreate(existing, localMS, deploymentID)
 	nextGeneration := int64(1)

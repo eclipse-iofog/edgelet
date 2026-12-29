@@ -24,6 +24,8 @@ type ContainerTask struct {
 	ExecID           string
 	image            string // image of the microservice when the task ran
 	restart          bool   // replaces a stopped container that nobody asked to change
+	rebuild          bool   // the Controller asked for a rebuild when the task was planned
+	replaces         string // container that an UPDATE was planned for
 	// Callback for exec sessions (will be implemented when we add exec support)
 	// Callback ExecSessionCallback
 }

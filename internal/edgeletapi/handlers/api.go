@@ -43,6 +43,9 @@ const (
 	// controlPlaneDeleteResponseTimeout covers the wait for a controller that is just
 	// starting plus the stop of its container.
 	controlPlaneDeleteResponseTimeout = 2 * time.Minute
+	// microserviceStartResponseTimeout covers the wait for a replacement of the container
+	// that already runs. The CLI waits for one minute.
+	microserviceStartResponseTimeout = 2 * time.Minute
 )
 
 // EdgeletAPIHandler handles Edgelet API v1 endpoint groups.
@@ -1160,6 +1163,7 @@ func (h *EdgeletAPIHandler) HandleMicroservices(w http.ResponseWriter, r *http.R
 			writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed", nil)
 			return
 		}
+		extendMicroserviceStartDeadline(w)
 		uuid, err := h.facade.StartRuntimeMicroservice(id)
 		if err != nil {
 			writeMicroserviceLifecycleError(w, err)
@@ -1190,6 +1194,7 @@ func (h *EdgeletAPIHandler) HandleMicroservices(w http.ResponseWriter, r *http.R
 			writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed", nil)
 			return
 		}
+		extendMicroserviceStartDeadline(w)
 		uuid, err := h.facade.RestartRuntimeMicroservice(id)
 		if err != nil {
 			writeMicroserviceLifecycleError(w, err)
@@ -2692,4 +2697,12 @@ func claimMicroserviceUUID(claims map[string]any) (string, bool) {
 	}
 	uuid = strings.TrimSpace(uuid)
 	return uuid, uuid != ""
+}
+
+// extendMicroserviceStartDeadline allows a start or a restart to take longer than the
+// server's write timeout.
+func extendMicroserviceStartDeadline(w http.ResponseWriter) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(microserviceStartResponseTimeout)); err != nil {
+		logging.LogDebug(apiHandlerModuleName, fmt.Sprintf("microservice start: write deadline not extended: %v", err))
+	}
 }
