@@ -134,7 +134,7 @@ func TestAssignBindsAfterAnnotation(t *testing.T) {
 	})
 	pod := plainPod()
 	pod.Spec.Volumes = []corev1.Volume{pvcVolume("data", "data")}
-	if err := assign(context.Background(), client, "node-a", readyNode(), nil, pod); err != nil {
+	if _, err := assign(context.Background(), client, "node-a", readyNode(), nil, pod); err != nil {
 		t.Fatal(err)
 	}
 	if len(order) != 2 || order[0] != "patch" || order[1] != "bind" {
@@ -161,7 +161,7 @@ func TestAssignLeavesSelectorUnbound(t *testing.T) {
 	pod := plainPod()
 	pod.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": "other"}
 	pod.Spec.Volumes = []corev1.Volume{pvcVolume("data", "data")}
-	if err := assign(context.Background(), client, "node-a", readyNode(), nil, pod); err != nil {
+	if _, err := assign(context.Background(), client, "node-a", readyNode(), nil, pod); err != nil {
 		t.Fatal(err)
 	}
 	if got := annotation(t, client, "data"); got != "" {
