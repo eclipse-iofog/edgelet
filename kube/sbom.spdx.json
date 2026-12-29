@@ -7,7 +7,7 @@
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://github.com/eclipse-iofog/edgelet/kube/sbom/49714b4acf8d75907603cda502aa98fbca4d28ac696e731ad6bdf9556a1ffcb2",
+  "documentNamespace": "https://github.com/eclipse-iofog/edgelet/kube/sbom/89b829869d20863c2e9295d844d673a559f9d80a7134d1b3ada6d28b241a4d9f",
   "hasExtractedLicensingInfos": [
     {
       "extractedText": "SQLite Is Public Domain\n\nThe author disclaims copyright to this source code.  In place of\na legal notice, here is a blessing:\n\n   May you do good and not evil.\n   May you find forgiveness for yourself and forgive others.\n   May you share freely, never taking more than you give.\n",
@@ -1030,13 +1030,13 @@
       "versionInfo": "v0.1.0"
     },
     {
-      "SPDXID": "SPDXRef-pkg-golang-github.com-containerd-nri-v0.12.2",
+      "SPDXID": "SPDXRef-pkg-golang-github.com-containerd-nri-v0.12.5",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:golang/github.com/containerd/nri@v0.12.2",
+          "referenceLocator": "pkg:golang/github.com/containerd/nri@v0.12.5",
           "referenceType": "purl"
         }
       ],
@@ -1044,7 +1044,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "github.com/containerd/nri",
-      "versionInfo": "v0.12.2"
+      "versionInfo": "v0.12.5"
     },
     {
       "SPDXID": "SPDXRef-pkg-golang-github.com-containerd-otelttrpc-v0.1.0",
@@ -1574,13 +1574,13 @@
       "versionInfo": "v1.4.2"
     },
     {
-      "SPDXID": "SPDXRef-pkg-golang-github.com-go-jose-go-jose-v4-v4.1.6",
+      "SPDXID": "SPDXRef-pkg-golang-github.com-go-jose-go-jose-v4-v4.1.7",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.6",
+          "referenceLocator": "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.7",
           "referenceType": "purl"
         }
       ],
@@ -1588,7 +1588,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "github.com/go-jose/go-jose/v4",
-      "versionInfo": "v4.1.6"
+      "versionInfo": "v4.1.7"
     },
     {
       "SPDXID": "SPDXRef-pkg-golang-github.com-go-logr-logr-v1.4.4",
@@ -2339,13 +2339,13 @@
       "versionInfo": "v1.1.12"
     },
     {
-      "SPDXID": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.7-k3s1",
+      "SPDXID": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.8-k3s1",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1",
+          "referenceLocator": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1",
           "referenceType": "purl"
         }
       ],
@@ -2353,17 +2353,17 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "github.com/k3s-io/containerd/v2",
-      "versionInfo": "v2.3.7-k3s1"
+      "versionInfo": "v2.3.8-k3s1"
     },
     {
-      "SPDXID": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.7-k3s1-cmd-containerd-shim-runc-v2",
+      "SPDXID": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.8-k3s1-cmd-containerd-shim-runc-v2",
       "copyrightText": "NOASSERTION",
       "description": "Separate ELF. Its containerd version comes from the go.mod in the repository root, not from kube/go.mod.",
       "downloadLocation": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1#cmd/containerd-shim-runc-v2",
+          "referenceLocator": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1#cmd/containerd-shim-runc-v2",
           "referenceType": "purl"
         }
       ],
@@ -2371,7 +2371,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "containerd-shim-runc-v2",
-      "versionInfo": "v2.3.7-k3s1"
+      "versionInfo": "v2.3.8-k3s1"
     },
     {
       "SPDXID": "SPDXRef-pkg-golang-github.com-k3s-io-cri-tools-v1.37.0-k3s1",
@@ -2884,13 +2884,13 @@
       "versionInfo": "v0.3.0"
     },
     {
-      "SPDXID": "SPDXRef-pkg-golang-github.com-moby-sys-user-v0.4.1",
+      "SPDXID": "SPDXRef-pkg-golang-github.com-moby-sys-user-v0.5.1",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:golang/github.com/moby/sys/user@v0.4.1",
+          "referenceLocator": "pkg:golang/github.com/moby/sys/user@v0.5.1",
           "referenceType": "purl"
         }
       ],
@@ -2898,7 +2898,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "github.com/moby/sys/user",
-      "versionInfo": "v0.4.1"
+      "versionInfo": "v0.5.1"
     },
     {
       "SPDXID": "SPDXRef-pkg-golang-github.com-moby-sys-userns-v0.1.0",
@@ -4159,13 +4159,13 @@
       "versionInfo": "v0.69.0"
     },
     {
-      "SPDXID": "SPDXRef-pkg-golang-go.opentelemetry.io-contrib-instrumentation-google.golang.org-grpc-otelgrpc-v0.71.0",
+      "SPDXID": "SPDXRef-pkg-golang-go.opentelemetry.io-contrib-instrumentation-google.golang.org-grpc-otelgrpc-v0.72.0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
-          "referenceLocator": "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.71.0",
+          "referenceLocator": "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.72.0",
           "referenceType": "purl"
         }
       ],
@@ -4173,7 +4173,7 @@
       "licenseConcluded": "Apache-2.0 OR BSD-3-Clause",
       "licenseDeclared": "Apache-2.0 OR BSD-3-Clause",
       "name": "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
-      "versionInfo": "v0.71.0"
+      "versionInfo": "v0.72.0"
     },
     {
       "SPDXID": "SPDXRef-pkg-golang-go.opentelemetry.io-contrib-instrumentation-net-http-otelhttp-v0.72.0",
@@ -6162,7 +6162,7 @@
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
     {
-      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-containerd-nri-v0.12.2",
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-containerd-nri-v0.12.5",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
@@ -6317,7 +6317,7 @@
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
     {
-      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-go-jose-go-jose-v4-v4.1.6",
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-go-jose-go-jose-v4-v4.1.7",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
@@ -6542,12 +6542,12 @@
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
     {
-      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.7-k3s1",
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.8-k3s1",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
     {
-      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.7-k3s1-cmd-containerd-shim-runc-v2",
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-k3s-io-containerd-v2-v2.3.8-k3s1-cmd-containerd-shim-runc-v2",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
@@ -6702,7 +6702,7 @@
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
     {
-      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-moby-sys-user-v0.4.1",
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-moby-sys-user-v0.5.1",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
@@ -7067,7 +7067,7 @@
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },
     {
-      "relatedSpdxElement": "SPDXRef-pkg-golang-go.opentelemetry.io-contrib-instrumentation-google.golang.org-grpc-otelgrpc-v0.71.0",
+      "relatedSpdxElement": "SPDXRef-pkg-golang-go.opentelemetry.io-contrib-instrumentation-google.golang.org-grpc-otelgrpc-v0.72.0",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-edgelet-kube"
     },

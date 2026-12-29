@@ -143,6 +143,7 @@ save_logs() {
 		kubectl -n sonobuoy logs sonobuoy --tail=500
 		kubectl -n kube-system logs deployment/coredns --tail=1000
 		tail -n +1 /etc/resolv.conf /run/systemd/resolve/resolv.conf
+		dmesg | grep 'apparmor="DENIED"' | tail -n 100
 		cat /var/log/edgelet-kube.log || journalctl --no-pager -u edgelet-kube
 	} >"$logs" 2>&1 || true
 	rm -rf "$tmp"

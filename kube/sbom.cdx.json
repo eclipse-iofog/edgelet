@@ -1141,7 +1141,7 @@
       "version": "v0.1.0"
     },
     {
-      "bom-ref": "pkg:golang/github.com/containerd/nri@v0.12.2",
+      "bom-ref": "pkg:golang/github.com/containerd/nri@v0.12.5",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -1154,10 +1154,10 @@
           "value": "linux-fat"
         }
       ],
-      "purl": "pkg:golang/github.com/containerd/nri@v0.12.2",
+      "purl": "pkg:golang/github.com/containerd/nri@v0.12.5",
       "scope": "required",
       "type": "library",
-      "version": "v0.12.2"
+      "version": "v0.12.5"
     },
     {
       "bom-ref": "pkg:golang/github.com/containerd/otelttrpc@v0.1.0",
@@ -1749,7 +1749,7 @@
       "version": "v1.4.2"
     },
     {
-      "bom-ref": "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.6",
+      "bom-ref": "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.7",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -1762,10 +1762,10 @@
           "value": "linux-fat"
         }
       ],
-      "purl": "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.6",
+      "purl": "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.7",
       "scope": "required",
       "type": "library",
-      "version": "v4.1.6"
+      "version": "v4.1.7"
     },
     {
       "bom-ref": "pkg:golang/github.com/go-logr/logr@v1.4.4",
@@ -2604,7 +2604,7 @@
       "version": "v1.1.12"
     },
     {
-      "bom-ref": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1",
+      "bom-ref": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -2621,13 +2621,13 @@
           "value": "github.com/containerd/containerd/v2"
         }
       ],
-      "purl": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1",
+      "purl": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1",
       "scope": "required",
       "type": "library",
-      "version": "v2.3.7-k3s1"
+      "version": "v2.3.8-k3s1"
     },
     {
-      "bom-ref": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1#cmd/containerd-shim-runc-v2",
+      "bom-ref": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1#cmd/containerd-shim-runc-v2",
       "description": "Separate ELF. Its containerd version comes from the go.mod in the repository root, not from kube/go.mod.",
       "licenses": [
         {
@@ -2641,10 +2641,10 @@
           "value": "linux"
         }
       ],
-      "purl": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1#cmd/containerd-shim-runc-v2",
+      "purl": "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1#cmd/containerd-shim-runc-v2",
       "scope": "required",
       "type": "application",
-      "version": "v2.3.7-k3s1"
+      "version": "v2.3.8-k3s1"
     },
     {
       "bom-ref": "pkg:golang/github.com/k3s-io/cri-tools@v1.37.0-k3s1",
@@ -3225,7 +3225,7 @@
       "version": "v0.3.0"
     },
     {
-      "bom-ref": "pkg:golang/github.com/moby/sys/user@v0.4.1",
+      "bom-ref": "pkg:golang/github.com/moby/sys/user@v0.5.1",
       "licenses": [
         {
           "expression": "Apache-2.0"
@@ -3238,10 +3238,10 @@
           "value": "linux-fat"
         }
       ],
-      "purl": "pkg:golang/github.com/moby/sys/user@v0.4.1",
+      "purl": "pkg:golang/github.com/moby/sys/user@v0.5.1",
       "scope": "required",
       "type": "library",
-      "version": "v0.4.1"
+      "version": "v0.5.1"
     },
     {
       "bom-ref": "pkg:golang/github.com/moby/sys/userns@v0.1.0",
@@ -4650,7 +4650,7 @@
       "version": "v0.69.0"
     },
     {
-      "bom-ref": "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.71.0",
+      "bom-ref": "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.72.0",
       "licenses": [
         {
           "expression": "Apache-2.0 OR BSD-3-Clause"
@@ -4663,10 +4663,10 @@
           "value": "linux-fat"
         }
       ],
-      "purl": "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.71.0",
+      "purl": "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.72.0",
       "scope": "required",
       "type": "library",
-      "version": "v0.71.0"
+      "version": "v0.72.0"
     },
     {
       "bom-ref": "pkg:golang/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.72.0",
@@ -6663,7 +6663,7 @@
         "pkg:golang/github.com/containerd/go-runc@v1.1.0",
         "pkg:golang/github.com/containerd/imgcrypt/v2@v2.0.3",
         "pkg:golang/github.com/containerd/log@v0.1.0",
-        "pkg:golang/github.com/containerd/nri@v0.12.2",
+        "pkg:golang/github.com/containerd/nri@v0.12.5",
         "pkg:golang/github.com/containerd/otelttrpc@v0.1.0",
         "pkg:golang/github.com/containerd/platforms@v1.0.0-rc.5",
         "pkg:golang/github.com/containerd/plugin@v1.1.0",
@@ -6694,7 +6694,7 @@
         "pkg:golang/github.com/getsentry/sentry-go@v0.27.0",
         "pkg:golang/github.com/ghodss/yaml@v1.0.0",
         "pkg:golang/github.com/go-errors/errors@v1.4.2",
-        "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.6",
+        "pkg:golang/github.com/go-jose/go-jose/v4@v4.1.7",
         "pkg:golang/github.com/go-logr/logr@v1.4.4",
         "pkg:golang/github.com/go-logr/stdr@v1.2.2",
         "pkg:golang/github.com/go-openapi/jsonpointer@v1.0.2",
@@ -6739,8 +6739,8 @@
         "pkg:golang/github.com/jackc/puddle/v2@v2.2.3",
         "pkg:golang/github.com/jonboulle/clockwork@v0.5.0",
         "pkg:golang/github.com/json-iterator/go@v1.1.12",
-        "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1",
-        "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.7-k3s1#cmd/containerd-shim-runc-v2",
+        "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1",
+        "pkg:golang/github.com/k3s-io/containerd/v2@v2.3.8-k3s1#cmd/containerd-shim-runc-v2",
         "pkg:golang/github.com/k3s-io/cri-tools@v1.37.0-k3s1",
         "pkg:golang/github.com/k3s-io/helm-controller@v0.17.9",
         "pkg:golang/github.com/k3s-io/kine@v0.17.5",
@@ -6771,7 +6771,7 @@
         "pkg:golang/github.com/moby/sys/mountinfo@v0.7.2",
         "pkg:golang/github.com/moby/sys/signal@v0.7.1",
         "pkg:golang/github.com/moby/sys/symlink@v0.3.0",
-        "pkg:golang/github.com/moby/sys/user@v0.4.1",
+        "pkg:golang/github.com/moby/sys/user@v0.5.1",
         "pkg:golang/github.com/moby/sys/userns@v0.1.0",
         "pkg:golang/github.com/moby/term@v0.5.2",
         "pkg:golang/github.com/modern-go/concurrent@v0.0.0-20180306012644-bacd9c7ef1dd",
@@ -6844,7 +6844,7 @@
         "pkg:golang/go.etcd.io/raft/v3@v3.7.0",
         "pkg:golang/go.opentelemetry.io/auto/sdk@v1.2.1",
         "pkg:golang/go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful@v0.69.0",
-        "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.71.0",
+        "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.72.0",
         "pkg:golang/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.72.0",
         "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0",
         "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.47.0",
@@ -6972,7 +6972,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:1ffe24e7-c877-51a3-b8da-69ef6aa1102b",
+  "serialNumber": "urn:uuid:8eaeae98-bba3-5422-8ef7-d59a5266a018",
   "specVersion": "1.6",
   "version": 1
 }

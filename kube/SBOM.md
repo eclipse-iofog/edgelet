@@ -94,7 +94,7 @@ Required 343, optional 8, excluded 487.
 | github.com/containerd/go-runc | v1.1.0 | Apache-2.0 | linux-fat |
 | github.com/containerd/imgcrypt/v2 | v2.0.3 | Apache-2.0 | linux-fat |
 | github.com/containerd/log | v0.1.0 | Apache-2.0 | linux-fat |
-| github.com/containerd/nri | v0.12.2 | Apache-2.0 | linux-fat |
+| github.com/containerd/nri | v0.12.5 | Apache-2.0 | linux-fat |
 | github.com/containerd/otelttrpc | v0.1.0 | Apache-2.0 | linux-fat |
 | github.com/containerd/platforms | v1.0.0-rc.5 | Apache-2.0 | linux-fat |
 | github.com/containerd/plugin | v1.1.0 | Apache-2.0 | linux-fat |
@@ -125,7 +125,7 @@ Required 343, optional 8, excluded 487.
 | github.com/getsentry/sentry-go | v0.27.0 | MIT | linux-fat |
 | github.com/ghodss/yaml | v1.0.0 | BSD-3-Clause OR MIT | linux-fat |
 | github.com/go-errors/errors | v1.4.2 | MIT | linux-fat |
-| github.com/go-jose/go-jose/v4 | v4.1.6 | Apache-2.0 | linux-fat |
+| github.com/go-jose/go-jose/v4 | v4.1.7 | Apache-2.0 | linux-fat |
 | github.com/go-logr/logr | v1.4.4 | Apache-2.0 | linux-fat |
 | github.com/go-logr/stdr | v1.2.2 | Apache-2.0 | linux-fat |
 | github.com/go-openapi/jsonpointer | v1.0.2 | Apache-2.0 | linux-fat |
@@ -170,8 +170,8 @@ Required 343, optional 8, excluded 487.
 | github.com/jackc/puddle/v2 | v2.2.3 | MIT | linux-fat |
 | github.com/jonboulle/clockwork | v0.5.0 | Apache-2.0 | linux-fat |
 | github.com/json-iterator/go | v1.1.12 | MIT | linux-fat |
-| github.com/k3s-io/containerd/v2 | v2.3.7-k3s1 | Apache-2.0 | linux-fat |
-| containerd-shim-runc-v2 | v2.3.7-k3s1 | Apache-2.0 | linux |
+| github.com/k3s-io/containerd/v2 | v2.3.8-k3s1 | Apache-2.0 | linux-fat |
+| containerd-shim-runc-v2 | v2.3.8-k3s1 | Apache-2.0 | linux |
 | github.com/k3s-io/cri-tools | v1.37.0-k3s1 | Apache-2.0 | linux-fat |
 | github.com/k3s-io/helm-controller | v0.17.9 | Apache-2.0 | linux-fat |
 | github.com/k3s-io/kine | v0.17.5 | Apache-2.0 | linux-fat |
@@ -202,7 +202,7 @@ Required 343, optional 8, excluded 487.
 | github.com/moby/sys/mountinfo | v0.7.2 | Apache-2.0 | linux-fat |
 | github.com/moby/sys/signal | v0.7.1 | Apache-2.0 | linux-fat |
 | github.com/moby/sys/symlink | v0.3.0 | Apache-2.0 | linux-fat |
-| github.com/moby/sys/user | v0.4.1 | Apache-2.0 | linux-fat |
+| github.com/moby/sys/user | v0.5.1 | Apache-2.0 | linux-fat |
 | github.com/moby/sys/userns | v0.1.0 | Apache-2.0 | linux-fat |
 | github.com/moby/term | v0.5.2 | Apache-2.0 | linux-fat |
 | github.com/modern-go/concurrent | v0.0.0-20180306012644-bacd9c7ef1dd | Apache-2.0 | linux-fat |
@@ -275,7 +275,7 @@ Required 343, optional 8, excluded 487.
 | go.etcd.io/raft/v3 | v3.7.0 | Apache-2.0 | linux-fat |
 | go.opentelemetry.io/auto/sdk | v1.2.1 | Apache-2.0 | linux-fat |
 | go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful | v0.69.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
-| go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc | v0.71.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
+| go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc | v0.72.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
 | go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp | v0.72.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
 | go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc | v1.47.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
 | go.opentelemetry.io/otel/exporters/otlp/otlptrace | v1.47.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
@@ -827,7 +827,7 @@ Required 343, optional 8, excluded 487.
 | go.opentelemetry.io/contrib/propagators/b3 | v1.44.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc | v1.42.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp | v1.42.0 | Apache-2.0 OR BSD-3-Clause | — |
-| go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp | v1.43.0 | Apache-2.0 OR BSD-3-Clause | — |
+| go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp | v1.47.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/prometheus | v0.60.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/stdout/stdoutmetric | v1.42.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/stdout/stdouttrace | v1.45.0 | Apache-2.0 OR BSD-3-Clause | — |

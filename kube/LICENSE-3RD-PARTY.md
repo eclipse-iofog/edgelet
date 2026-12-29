@@ -708,7 +708,7 @@ Components:
 
 - cert-manager (Helm chart)@v1.21.3 (Apache-2.0)
 - cni-plugins@v1.9.1-k3s1 (Apache-2.0)
-- containerd-shim-runc-v2@v2.3.7-k3s1 (Apache-2.0)
+- containerd-shim-runc-v2@v2.3.8-k3s1 (Apache-2.0)
 - gateway-api-crd (Helm chart)@1.6.301 (Apache-2.0)
 - traefik-crd (Helm chart)@41.6.101+up41.6.1 (Apache-2.0)
 
@@ -4514,7 +4514,7 @@ Components:
 - github.com/containerd/stargz-snapshotter/estargz@v0.18.2 (Apache-2.0)
 - github.com/containerd/zfs/v2@v2.0.0 (Apache-2.0)
 - github.com/envoyproxy/protoc-gen-validate@v1.3.3 (Apache-2.0)
-- github.com/go-jose/go-jose/v4@v4.1.6 (Apache-2.0)
+- github.com/go-jose/go-jose/v4@v4.1.7 (Apache-2.0)
 - github.com/go-openapi/analysis@v0.25.5 (Apache-2.0)
 - github.com/go-openapi/errors@v0.22.8 (Apache-2.0)
 - github.com/go-openapi/loads@v0.25.0 (Apache-2.0)
@@ -4557,7 +4557,7 @@ Components:
 - github.com/moby/sys/sequential@v0.6.0 (Apache-2.0)
 - github.com/moby/sys/signal@v0.7.1 (Apache-2.0)
 - github.com/moby/sys/symlink@v0.3.0 (Apache-2.0)
-- github.com/moby/sys/user@v0.4.1 (Apache-2.0)
+- github.com/moby/sys/user@v0.5.1 (Apache-2.0)
 - github.com/moby/sys/userns@v0.1.0 (Apache-2.0)
 - github.com/pquerna/cachecontrol@v0.1.0 (Apache-2.0)
 - github.com/soheilhy/cmux@v0.1.5 (Apache-2.0)
@@ -5491,7 +5491,7 @@ Components:
 - github.com/containerd/go-cni@v1.1.13 (Apache-2.0)
 - github.com/containerd/go-dmverity@v0.1.0 (Apache-2.0)
 - github.com/containerd/go-runc@v1.1.0 (Apache-2.0)
-- github.com/containerd/nri@v0.12.2 (Apache-2.0)
+- github.com/containerd/nri@v0.12.5 (Apache-2.0)
 - github.com/containerd/otelttrpc@v0.1.0 (Apache-2.0)
 - github.com/containerd/ttrpc@v1.2.9 (Apache-2.0)
 - github.com/coredns/corefile-migration@v1.0.34 (Apache-2.0)
@@ -24855,7 +24855,7 @@ SOFTWARE.
 
 Components:
 
-- github.com/k3s-io/containerd/v2@v2.3.7-k3s1 (Apache-2.0)
+- github.com/k3s-io/containerd/v2@v2.3.8-k3s1 (Apache-2.0)
 
 ```
 --- LICENSE ---
@@ -37776,13 +37776,13 @@ Components:
 
 - go.opentelemetry.io/contrib/detectors/gcp@v1.45.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful@v0.69.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.71.0 (Apache-2.0 OR BSD-3-Clause)
+- go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.72.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.72.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/contrib/propagators/b3@v1.44.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.42.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.42.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.43.0 (Apache-2.0 OR BSD-3-Clause)
+- go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/prometheus@v0.60.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/stdout/stdoutmetric@v1.42.0 (Apache-2.0 OR BSD-3-Clause)
