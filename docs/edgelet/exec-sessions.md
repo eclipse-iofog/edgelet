@@ -37,6 +37,41 @@ Flow:
 
 Multiple local sessions on the same microservice can run concurrently. Each session gets a unique runtime exec id (`{containerID[:12]}-local-{uuid[:8]}`) so local CLI exec does not collide with controller sessions.
 
+### Scripts and pipes
+
+When stdin of `edgelet ms exec` is not a terminal, as in a script, a cron job or a pipe, the command gets no terminal either:
+
+```bash
+version=$(edgelet ms exec <uuid> -- cat /etc/alpine-release)
+edgelet ms exec <uuid> -- sh -c 'cat > /data/import.sql' < import.sql
+```
+
+- `edgelet ms exec` waits for the command, also when stdin is empty or closed, and ends with the exit code of the command.
+- stdout and stderr of the command stay separate, and lines end with `\n`.
+- The command sees the end of its input when stdin ends.
+- When the command can't start, or the connection to Edgelet ends first, `edgelet ms exec` ends with an error and a code other than 0.
+
+With a terminal on stdin, the command gets a terminal, and its stderr arrives on stdout.
+
+An attached session runs for up to 10 minutes. Then Edgelet stops it, and `edgelet ms exec` ends with an error. When the client leaves and the command still writes output, Edgelet stops the session at once. With the embedded engine, this also ends the command, but not processes that the command started itself. With Docker and Podman, only the session ends, and the command can keep running.
+
+The output is sent as text. Bytes that are not valid UTF-8, as in a binary file, are replaced. Encode such data, for example with `base64`.
+
+A process that the command leaves in the container, such as `sh -c 'server &'`, does not hold the session open. The session ends when there is no output for 2 seconds after the end of the command, and after about 10 seconds when the process keeps writing.
+
+### Attach messages
+
+Over the WebSocket, binary messages from the client are input for the command. These JSON text messages control the session:
+
+| Message | Effect |
+| --- | --- |
+| `{"type": "resize", "cols": 120, "rows": 40}` | Sets the size of the terminal |
+| `{"type": "closeStdin"}` | Ends the input of a command without a terminal |
+
+Edgelet sends output as `{"stream": "stdout", "line": "..."}` or with `"stream": "stderr"`. The last message has `"stream": "control"` and the `exitCode`. When the command could not start or was stopped by Edgelet, it also has `error`, and `exitCode` is 1.
+
+A session has a terminal unless the create request has `"tty": false`.
+
 ### Start timeout
 
 If the shell does not become ready within 15 seconds, the API returns HTTP 504 with code `EXEC_START_TIMEOUT`. The CLI surfaces:

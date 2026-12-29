@@ -144,7 +144,7 @@ func (e *execTestEngine) AreMicroserviceAndContainerEqual(_ string, _ *models.Mi
 	return false
 }
 func (e *execTestEngine) EnsureNetwork(_ string) error { return nil }
-func (e *execTestEngine) CreateExecSession(_ string, runtimeExecID string, _ []string) (string, error) {
+func (e *execTestEngine) CreateExecSession(_ string, runtimeExecID string, _ []string, _ bool) (string, error) {
 	e.createCalls.Add(1)
 	if runtimeExecID == "" {
 		return "", errors.New("runtime exec id required")
@@ -240,7 +240,7 @@ func TestCreateLocalExecSession_SyncStartGate(t *testing.T) {
 	pm := newExecTestProcessManager(eng)
 
 	start := time.Now()
-	if err := pm.CreateLocalExecSession("local-session-1", "ms-1", containerexec.ShellCommandInteractive(), &mockExecCallback{}); err != nil {
+	if err := pm.CreateLocalExecSession("local-session-1", "ms-1", containerexec.ShellCommandInteractive(), true, &mockExecCallback{}); err != nil {
 		t.Fatalf("create local exec: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
@@ -260,7 +260,7 @@ func TestCreateLocalExecSession_OneShotSkipsStartGate(t *testing.T) {
 	pm := newExecTestProcessManager(eng)
 
 	start := time.Now()
-	err := pm.CreateLocalExecSession("local-oneshot", "ms-1", []string{"nslookup", "edgelet.local-dns-b"}, &mockExecCallback{})
+	err := pm.CreateLocalExecSession("local-oneshot", "ms-1", []string{"nslookup", "edgelet.local-dns-b"}, true, &mockExecCallback{})
 	if err != nil {
 		t.Fatalf("one-shot exec should skip running gate: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestCreateLocalExecSession_InteractiveStillUsesStartGate(t *testing.T) {
 	eng := &execTestEngine{startNeverRunning: true}
 	pm := newExecTestProcessManager(eng)
 
-	err := pm.CreateLocalExecSession("local-interactive", "ms-1", containerexec.ShellCommandInteractive(), &mockExecCallback{})
+	err := pm.CreateLocalExecSession("local-interactive", "ms-1", containerexec.ShellCommandInteractive(), true, &mockExecCallback{})
 	if !errors.Is(err, ErrExecStartTimeout) {
 		t.Fatalf("expected start timeout for interactive shell, got %v", err)
 	}
@@ -401,7 +401,7 @@ func TestHealthcheckNotInExecRegistry(t *testing.T) {
 func TestCreateExecSessionOrphanSweep(t *testing.T) {
 	eng := &execTestEngine{}
 	pm := newExecTestProcessManager(eng)
-	if _, err := pm.prepareAndCreateExec(eng.container.ID, runtimeExecIDLocal(eng.container.ID, "sess-a"), []string{"sh"}); err != nil {
+	if _, err := pm.prepareAndCreateExec(eng.container.ID, runtimeExecIDLocal(eng.container.ID, "sess-a"), []string{"sh"}, true); err != nil {
 		t.Fatalf("prepareAndCreateExec: %v", err)
 	}
 	if eng.sweepCalls.Load() != 1 {

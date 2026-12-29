@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/eclipse-iofog/edgelet/internal/auth"
 	"github.com/eclipse-iofog/edgelet/internal/config"
@@ -95,6 +96,13 @@ var edgeletAPIUpgrader = websocket.Upgrader{
 		return true
 	},
 }
+
+// execCloseWait is how long the end of an exec session waits for the client to
+// close the connection.
+const execCloseWait = 5 * time.Second
+
+// localExecMaxDuration is the longest time an attached local exec session runs.
+var localExecMaxDuration = 10 * time.Minute
 
 type localExecSession struct {
 	SessionID        string
@@ -223,6 +231,11 @@ func (c *localExecCallback) IsRunning() bool {
 func (c *localExecCallback) OnComplete() { c.close(nil) }
 func (c *localExecCallback) OnError(err error) {
 	c.close(err)
+}
+func (c *localExecCallback) error() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
 }
 func (c *localExecCallback) close(err error) {
 	c.mu.Lock()
@@ -2150,6 +2163,7 @@ func (h *EdgeletAPIHandler) HandleAuthTokensRevoke(w http.ResponseWriter, r *htt
 func (h *EdgeletAPIHandler) handleCreateExecSession(w http.ResponseWriter, r *http.Request, selector string) {
 	var req struct {
 		Command []string `json:"command"`
+		TTY     *bool    `json:"tty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeInvalidArgument, "invalid JSON body", nil)
@@ -2169,7 +2183,7 @@ func (h *EdgeletAPIHandler) handleCreateExecSession(w http.ResponseWriter, r *ht
 	sessionID := uuid.NewString()
 	callback := newLocalExecCallback()
 	pm := processmanager.GetInstance()
-	if err := pm.CreateLocalExecSession(sessionID, msUUID, req.Command, callback); err != nil {
+	if err := pm.CreateLocalExecSession(sessionID, msUUID, req.Command, req.TTY == nil || *req.TTY, callback); err != nil {
 		if errors.Is(err, processmanager.ErrExecStartTimeout) {
 			writeAPIError(w, http.StatusGatewayTimeout, ErrCodeExecStartTimeout, err.Error(), nil)
 			return
@@ -2236,6 +2250,13 @@ func (h *EdgeletAPIHandler) handleStopExecSession(w http.ResponseWriter, selecto
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "exec session not found", nil)
 		return
 	}
+	h.execMu.RLock()
+	session, ok := h.execSessions[sessionID]
+	h.execMu.RUnlock()
+	if ok {
+		// Release waits for the output, which nobody may read.
+		session.callback.close(errors.New("the exec session was stopped"))
+	}
 	if err := processmanager.GetInstance().ReleaseExecSession(sessionID, processmanager.ExecOwnerLocal); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternal, err.Error(), nil)
 		return
@@ -2254,15 +2275,24 @@ func (h *EdgeletAPIHandler) lookupLocalExecSession(msUUID, sessionID string) (*p
 	return rec, true
 }
 
+// incompleteUTF8Suffix returns how many bytes at the end of p start a UTF-8
+// character that needs more bytes.
+func incompleteUTF8Suffix(p []byte) int {
+	for i := 1; i < utf8.UTFMax && i <= len(p); i++ {
+		if tail := p[len(p)-i:]; utf8.RuneStart(tail[0]) {
+			if utf8.FullRune(tail) {
+				return 0
+			}
+			return i
+		}
+	}
+	return 0
+}
+
 func (h *EdgeletAPIHandler) handleAttachExecSessionWS(w http.ResponseWriter, r *http.Request, selector, sessionID string) {
 	uuid, err := h.facade.ResolveMicroserviceID(selector)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeInvalidArgument, err.Error(), nil)
-		return
-	}
-	rec, ok := h.lookupLocalExecSession(uuid, sessionID)
-	if !ok {
-		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "exec session not found", nil)
 		return
 	}
 	h.execMu.RLock()
@@ -2272,55 +2302,64 @@ func (h *EdgeletAPIHandler) handleAttachExecSessionWS(w http.ResponseWriter, r *
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "exec session not found", nil)
 		return
 	}
+	rec, ok := h.lookupLocalExecSession(uuid, sessionID)
+	if !ok && session.callback.error() != nil {
+		// The command failed before the client attached. The client gets the error.
+		rec, ok = &processmanager.ExecSessionRecord{}, true
+	}
+	if !ok {
+		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "exec session not found", nil)
+		return
+	}
 	conn, err := edgeletAPIUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 
 	pm := processmanager.GetInstance()
-	var wg sync.WaitGroup
 	var writeMu sync.Mutex
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
+	send := func(message map[string]any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteJSON(message)
+	}
+	var output sync.WaitGroup
+	var lostOnce sync.Once
+	outputLost := make(chan struct{})
+	copyOutput := func(stream string, r io.Reader) {
+		defer output.Done()
 		buf := make([]byte, 4096)
+		kept := 0 // bytes at the start of buf from a character that is not complete yet
 		for {
-			n, readErr := session.callback.stdoutR.Read(buf)
-			if n > 0 {
-				writeMu.Lock()
-				writeErr := conn.WriteJSON(map[string]any{"stream": "stdout", "line": string(buf[:n])})
-				writeMu.Unlock()
-				if writeErr != nil {
+			n, readErr := r.Read(buf[kept:])
+			n += kept
+			kept = 0
+			if readErr == nil {
+				kept = incompleteUTF8Suffix(buf[:n])
+			}
+			if n > kept {
+				if send(map[string]any{"stream": stream, "line": string(buf[:n-kept])}) != nil {
+					// The client has left. End the session, as a broken pipe would,
+					// and read on so that the command does not block until then.
+					lostOnce.Do(func() { close(outputLost) })
+					_, _ = io.Copy(io.Discard, r)
 					return
 				}
+				copy(buf, buf[n-kept:n])
 			}
 			if readErr != nil {
 				return
 			}
 		}
-	}()
+	}
+	output.Add(2)
+	go copyOutput("stdout", session.callback.stdoutR)
+	go copyOutput("stderr", session.callback.stderrR)
+	clientGone := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		buf := make([]byte, 4096)
+		defer close(clientGone)
 		for {
-			n, readErr := session.callback.stderrR.Read(buf)
-			if n > 0 {
-				writeMu.Lock()
-				writeErr := conn.WriteJSON(map[string]any{"stream": "stderr", "line": string(buf[:n])})
-				writeMu.Unlock()
-				if writeErr != nil {
-					return
-				}
-			}
-			if readErr != nil {
-				return
-			}
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for {
-			_, msg, readErr := conn.ReadMessage()
+			messageType, msg, readErr := conn.ReadMessage()
 			if readErr != nil {
 				_ = session.callback.stdinW.Close()
 				return
@@ -2330,31 +2369,66 @@ func (h *EdgeletAPIHandler) handleAttachExecSessionWS(w http.ResponseWriter, r *
 				Cols uint32 `json:"cols"`
 				Rows uint32 `json:"rows"`
 			}
-			if json.Unmarshal(msg, &ctrl) == nil && strings.EqualFold(strings.TrimSpace(ctrl.Type), "resize") {
-				_ = pm.ResizeExecSession(rec.RuntimeExecID, ctrl.Cols, ctrl.Rows)
-				continue
+			if json.Unmarshal(msg, &ctrl) == nil {
+				controlType := strings.TrimSpace(ctrl.Type)
+				if strings.EqualFold(controlType, "resize") {
+					_ = pm.ResizeExecSession(rec.RuntimeExecID, ctrl.Cols, ctrl.Rows)
+					continue
+				}
+				if messageType == websocket.TextMessage && strings.EqualFold(controlType, "closeStdin") {
+					_ = session.callback.stdinW.Close()
+					continue
+				}
 			}
 			_, _ = session.callback.stdinW.Write(msg)
 		}
 	}()
+
+	timeout := time.NewTimer(localExecMaxDuration)
+	defer timeout.Stop()
+	var exitCode int
+	var execErr error
 	select {
 	case <-session.callback.done:
-	case <-time.After(10 * time.Minute):
+		if execErr = session.callback.error(); execErr == nil {
+			exitCode, execErr = pm.GetExecSessionExitCode(rec.RuntimeExecID)
+		}
+	case <-outputLost:
+		execErr = errors.New("the client left the exec session")
+	case <-timeout.C:
+		execErr = fmt.Errorf("the exec session reached its limit of %s and was stopped", localExecMaxDuration)
+		// The client may have stopped reading.
+		_ = conn.NetConn().SetWriteDeadline(time.Now().Add(execCloseWait))
 	}
-	exitCode, _ := pm.GetExecSessionExitCode(rec.RuntimeExecID)
+	// Close first: release waits for the output, and a blocked write would hold it.
+	session.callback.close(execErr)
 	_ = pm.ReleaseExecSession(sessionID, processmanager.ExecOwnerLocal)
 	h.execMu.Lock()
 	delete(h.execSessions, sessionID)
 	h.execMu.Unlock()
-	writeMu.Lock()
-	_ = conn.WriteJSON(map[string]any{
+
+	// The exit code goes last: the client leaves when it gets it.
+	output.Wait()
+	result := map[string]any{
 		"stream":   "control",
 		"line":     "session closed",
 		"exitCode": exitCode,
-	})
-	writeMu.Unlock()
+	}
+	if execErr != nil {
+		result["exitCode"] = 1
+		result["error"] = execErr.Error()
+	}
+	if send(result) == nil {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		// A close with unread input resets the connection, and the client could
+		// lose the last messages. Let the client close first.
+		select {
+		case <-clientGone:
+		case <-time.After(execCloseWait):
+		}
+	}
 	_ = conn.Close()
-	wg.Wait()
+	<-clientGone
 }
 
 func (h *EdgeletAPIHandler) handleLogsStreamWS(w http.ResponseWriter, r *http.Request, selector string) {

@@ -2939,6 +2939,7 @@ components:
         tty:
           type: boolean
           default: true
+          description: Whether the command gets a terminal. Without one, stderr is a stream of its own and the command sees the end of stdin.
         stdin:
           type: boolean
           default: true

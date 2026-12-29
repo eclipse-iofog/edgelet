@@ -119,7 +119,7 @@ func (e *cpRestartTestEngine) AreMicroserviceAndContainerEqual(string, *models.M
 	return false
 }
 func (e *cpRestartTestEngine) EnsureNetwork(string) error { return nil }
-func (e *cpRestartTestEngine) CreateExecSession(string, string, []string) (string, error) {
+func (e *cpRestartTestEngine) CreateExecSession(string, string, []string, bool) (string, error) {
 	return "", nil
 }
 func (e *cpRestartTestEngine) StartExecSession(string, io.Reader, io.Writer, io.Writer) error {
