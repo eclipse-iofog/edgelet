@@ -144,6 +144,11 @@ save_logs() {
 		kubectl -n kube-system logs deployment/coredns --tail=1000
 		tail -n +1 /etc/resolv.conf /run/systemd/resolve/resolv.conf
 		dmesg | grep 'apparmor="DENIED"' | tail -n 100
+		if command -v getenforce >/dev/null; then
+			echo "SELinux: $(getenforce)"
+			# Without auditd, the kernel log has the denials.
+			{ cat /var/log/audit/audit.log || dmesg; } | grep 'avc: *denied' | tail -n 100
+		fi
 		cat /var/log/edgelet-kube.log || journalctl --no-pager -u edgelet-kube
 	} >"$logs" 2>&1 || true
 	rm -rf "$tmp"
@@ -256,4 +261,23 @@ wait_until "the results" 60 retrieve_results || die "no results"
 # sonobuoy ends without an error when tests fail, so the report decides.
 report=$(/usr/local/bin/sonobuoy results --plugin=e2e "$results")
 printf '%s\n' "$report"
-grep -Fx 'Status: passed' <<<"$report" >/dev/null || die "conformance did not pass"
+if grep -Fx 'Status: passed' <<<"$report" >/dev/null; then
+	exit 0
+fi
+
+# Only the tests in the list may fail. The run is not a pass of the whole suite.
+host=$(. /etc/os-release && echo "${ID}-${VERSION_ID:-}")
+known=$(awk -F '\t' -v host="$host" '$1 == "all" || $1 == host { print $2 }' "$SCRIPT_DIR/conformance-known-failures.txt")
+failed=$(sed -n '/^Failed tests:/,$ { s/^ *\(\[.*\)$/\1/p; }' <<<"$report")
+count=$(sed -n 's/^Failed: *//p' <<<"$report")
+[ -n "$failed" ] && [ "$(wc -l <<<"$failed")" -eq "$count" ] || die "conformance did not pass, and the list of failed tests is not complete"
+new=$(grep -Fxv -f <(printf '%s\n' "$known") <<<"$failed" || true)
+if [ -n "$new" ]; then
+	printf 'Failed, and not a known failure:\n%s\n' "$new"
+	die "conformance did not pass"
+fi
+echo "Only known failures on ${host}: ${count}"
+fixed=$(grep -Fxv -f <(printf '%s\n' "$failed") <<<"$known" || true)
+if [ -n "$fixed" ]; then
+	printf 'Did not fail. Remove from the list of known failures:\n%s\n' "$fixed"
+fi

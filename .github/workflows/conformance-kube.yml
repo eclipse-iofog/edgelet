@@ -16,7 +16,8 @@ on:
         default: all
         options:
           - all
-          - ubuntu
+          - ubuntu-26.04
+          - ubuntu-24.04
           - alpine
           - almalinux
 
@@ -29,14 +30,15 @@ env:
 jobs:
   conformance:
     name: certified-conformance (${{ matrix.node }})
-    runs-on: ubuntu-latest
+    # The Ubuntu nodes run on the runner itself, the others in a VM on it.
+    runs-on: ${{ startsWith(matrix.node, 'ubuntu-') && matrix.node || 'ubuntu-latest' }}
     timeout-minutes: 350
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        node: ${{ fromJSON(inputs.node == 'all' && '["ubuntu","alpine","almalinux"]' || format('["{0}"]', inputs.node)) }}
+        node: ${{ fromJSON(inputs.node == 'all' && '["ubuntu-26.04","ubuntu-24.04","alpine","almalinux"]' || format('["{0}"]', inputs.node)) }}
     env:
       RELEASE_NAME: ${{ inputs.tag }}
       NODE: ${{ matrix.node }}
@@ -71,7 +73,7 @@ jobs:
           sha256sum --ignore-missing -c SHA256SUMS
 
       - name: Install Lima
-        if: matrix.node != 'ubuntu'
+        if: ${{ !startsWith(matrix.node, 'ubuntu-') }}
         run: |
           set -euo pipefail
           test -e /dev/kvm
@@ -93,12 +95,15 @@ jobs:
             --images=dist/edgelet-kube-airgap-images-amd64.tar.zst
             --installer=dist/edgelet-kube-install.sh
           )
-          if [ "$NODE" = ubuntu ]; then
-            sudo --preserve-env=CONFORMANCE_TIMEOUT_MINUTES,RELEASE_NAME,CONFORMANCE_RESULTS \
-              bash kube/scripts/conformance.sh "${files[@]}"
-          else
-            bash kube/scripts/conformance-vm.sh --node="$NODE" "${files[@]}"
-          fi
+          case "$NODE" in
+            ubuntu-*)
+              sudo --preserve-env=CONFORMANCE_TIMEOUT_MINUTES,RELEASE_NAME,CONFORMANCE_RESULTS \
+                bash kube/scripts/conformance.sh "${files[@]}"
+              ;;
+            *)
+              bash kube/scripts/conformance-vm.sh --node="$NODE" "${files[@]}"
+              ;;
+          esac
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
