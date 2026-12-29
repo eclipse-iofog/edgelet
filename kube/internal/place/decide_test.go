@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/kubernetes/pkg/apis/scheduling"
 )
 
 func TestDecide(t *testing.T) {
@@ -270,6 +271,138 @@ func TestDecide(t *testing.T) {
 			},
 			assign: true,
 		},
+		{
+			name:    "no execute taint",
+			pod:     plainPod(),
+			node:    taintedNode(corev1.TaintEffectNoExecute),
+			reason:  reasonTaint,
+			message: "dedicated=db:NoExecute",
+		},
+		{
+			name: "tolerated no execute taint",
+			pod: func() *corev1.Pod {
+				pod := plainPod()
+				seconds := int64(300)
+				pod.Spec.Tolerations = []corev1.Toleration{{
+					Key: "dedicated", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: &seconds,
+				}}
+				return pod
+			}(),
+			node:   taintedNode(corev1.TaintEffectNoExecute),
+			assign: true,
+		},
+		{
+			name:   "extended resource fits",
+			pod:    resourcePod("app", gpu, "1"),
+			node:   resourceNode(gpu, "1"),
+			assign: true,
+		},
+		{
+			name:    "extended resource in use",
+			pod:     resourcePod("app", gpu, "1"),
+			node:    resourceNode(gpu, "1"),
+			others:  []*corev1.Pod{onNode(resourcePod("neighbor", gpu, "1"))},
+			reason:  reasonInsufficientResources,
+			message: "insufficient example.com/gpu",
+		},
+		{
+			name:    "extended resource the node does not have",
+			pod:     resourcePod("app", gpu, "1"),
+			node:    readyNode(),
+			reason:  reasonInsufficientResources,
+			message: "insufficient example.com/gpu",
+		},
+		{
+			name:   "extended resource in use by another pod only",
+			pod:    plainPod(),
+			node:   resourceNode(gpu, "1"),
+			others: []*corev1.Pod{onNode(resourcePod("neighbor", gpu, "1"))},
+			assign: true,
+		},
+		{
+			name:    "huge pages in use",
+			pod:     resourcePod("app", "hugepages-2Mi", "4Mi"),
+			node:    resourceNode("hugepages-2Mi", "4Mi"),
+			others:  []*corev1.Pod{onNode(resourcePod("neighbor", "hugepages-2Mi", "2Mi"))},
+			reason:  reasonInsufficientResources,
+			message: "insufficient hugepages-2Mi",
+		},
+		{
+			name:    "ephemeral storage in use",
+			pod:     resourcePod("app", corev1.ResourceEphemeralStorage, "6Gi"),
+			node:    resourceNode(corev1.ResourceEphemeralStorage, "10Gi"),
+			others:  []*corev1.Pod{onNode(resourcePod("neighbor", corev1.ResourceEphemeralStorage, "5Gi"))},
+			reason:  reasonInsufficientResources,
+			message: "insufficient ephemeral-storage",
+		},
+		{
+			name:    "pod limit reached",
+			pod:     plainPod(),
+			node:    resourceNode(corev1.ResourcePods, "2"),
+			others:  []*corev1.Pod{placedPod("one", "", 0), placedPod("two", "", 0)},
+			reason:  reasonInsufficientResources,
+			message: "too many pods",
+		},
+		{
+			name: "finished pod does not count for the pod limit",
+			pod:  plainPod(),
+			node: resourceNode(corev1.ResourcePods, "2"),
+			others: []*corev1.Pod{
+				placedPod("one", "", 0),
+				func() *corev1.Pod {
+					pod := placedPod("done", "", 0)
+					pod.Status.Phase = corev1.PodFailed
+					return pod
+				}(),
+			},
+			assign: true,
+		},
+		{
+			name: "pod that still has the cpu from before a resize",
+			pod:  requestedPod("600m", ""),
+			node: readyNode(),
+			others: []*corev1.Pod{func() *corev1.Pod {
+				pod := placedPod("resized", "100m", 0)
+				had := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+					Name:               "app",
+					AllocatedResources: had,
+					Resources:          &corev1.ResourceRequirements{Requests: had},
+				}}
+				return pod
+			}()},
+			reason:  reasonInsufficientResources,
+			message: "insufficient cpu",
+		},
+		{
+			name:   "critical pod over the pod limit",
+			pod:    criticalPod(plainPod()),
+			node:   resourceNode(corev1.ResourcePods, "1"),
+			others: []*corev1.Pod{placedPod("one", "", 0)},
+			assign: true,
+		},
+		{
+			name:    "critical pod without free cpu",
+			pod:     criticalPod(requestedPod("600m", "")),
+			node:    readyNode(),
+			others:  []*corev1.Pod{placedPod("one", "500m", 0)},
+			reason:  reasonInsufficientResources,
+			message: "insufficient cpu",
+		},
+		{
+			name:    "all missing resources are named",
+			pod:     requestedPod("2", "2Gi"),
+			node:    readyNode(),
+			reason:  reasonInsufficientResources,
+			message: "insufficient cpu, insufficient memory",
+		},
+		{
+			name:   "no cpu request on an overcommitted node",
+			pod:    plainPod(),
+			node:   readyNode(),
+			others: []*corev1.Pod{placedPod("neighbor", "2", 0)},
+			assign: true,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,9 +430,43 @@ func readyNode() *corev1.Node {
 			Allocatable: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("1"),
 				corev1.ResourceMemory: resource.MustParse("1Gi"),
+				corev1.ResourcePods:   resource.MustParse("110"),
 			},
 		},
 	}
+}
+
+const gpu corev1.ResourceName = "example.com/gpu"
+
+func resourceNode(name corev1.ResourceName, quantity string) *corev1.Node {
+	node := readyNode()
+	node.Status.Allocatable[name] = resource.MustParse(quantity)
+	return node
+}
+
+func resourcePod(podName string, name corev1.ResourceName, quantity string) *corev1.Pod {
+	pod := plainPod()
+	pod.Name = podName
+	pod.UID = types.UID(podName)
+	pod.Spec.Containers[0].Resources.Requests = corev1.ResourceList{name: resource.MustParse(quantity)}
+	return pod
+}
+
+func criticalPod(pod *corev1.Pod) *corev1.Pod {
+	priority := scheduling.SystemCriticalPriority
+	pod.Spec.Priority = &priority
+	return pod
+}
+
+func onNode(pod *corev1.Pod) *corev1.Pod {
+	pod.Spec.NodeName = "node-a"
+	return pod
+}
+
+func taintedNode(effect corev1.TaintEffect) *corev1.Node {
+	node := readyNode()
+	node.Spec.Taints = []corev1.Taint{{Key: "dedicated", Value: "db", Effect: effect}}
+	return node
 }
 
 func pressured(cond corev1.NodeConditionType) *corev1.Node {

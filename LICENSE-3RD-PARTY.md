@@ -3776,7 +3776,7 @@ uncontaminated with licensed code from other projects.
 Components:
 
 - cni-plugins@v1.9.1-k3s1 (Apache-2.0)
-- containerd-shim-runc-v2@v2.3.7-k3s1 (Apache-2.0)
+- containerd-shim-runc-v2@v2.3.8-k3s1 (Apache-2.0)
 - portainer/pause@sha256:df6d2fb5cff97c4070a12953a34a56422879f1e02b43400f1caf1cbd530458b1 (Apache-2.0)
 
 Standard SPDX identifier. Module copies of this license are included under their own text when the module ships a LICENSE file.
@@ -4006,19 +4006,19 @@ Components:
 - github.com/containerd/stargz-snapshotter/estargz@v0.18.2 (Apache-2.0)
 - github.com/containerd/zfs/v2@v2.0.0 (Apache-2.0)
 - github.com/envoyproxy/protoc-gen-validate@v1.3.3 (Apache-2.0)
-- github.com/go-jose/go-jose/v4@v4.1.6 (Apache-2.0)
-- github.com/go-openapi/swag/cmdutils@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/conv@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/fileutils@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/jsonutils@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/loading@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/mangling@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/netutils@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/pools@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/stringutils@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/typeutils@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag/yamlutils@v0.27.1 (Apache-2.0)
-- github.com/go-openapi/swag@v0.27.1 (Apache-2.0)
+- github.com/go-jose/go-jose/v4@v4.1.7 (Apache-2.0)
+- github.com/go-openapi/swag/cmdutils@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/conv@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/fileutils@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/jsonutils@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/loading@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/mangling@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/netutils@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/pools@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/stringutils@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/typeutils@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag/yamlutils@v0.28.0 (Apache-2.0)
+- github.com/go-openapi/swag@v0.28.0 (Apache-2.0)
 - github.com/golang/mock@v1.1.1 (Apache-2.0)
 - github.com/google/btree@v1.1.3 (Apache-2.0)
 - github.com/google/certtostore@v1.0.6 (Apache-2.0)
@@ -4035,23 +4035,23 @@ Components:
 - github.com/moby/sys/sequential@v0.6.0 (Apache-2.0)
 - github.com/moby/sys/signal@v0.7.1 (Apache-2.0)
 - github.com/moby/sys/symlink@v0.3.0 (Apache-2.0)
-- github.com/moby/sys/user@v0.4.1 (Apache-2.0)
+- github.com/moby/sys/user@v0.5.1 (Apache-2.0)
 - github.com/moby/sys/userns@v0.1.0 (Apache-2.0)
 - github.com/tklauser/numcpus@v0.12.0 (Apache-2.0)
 - go.opencensus.io@v0.24.0 (Apache-2.0)
 - go.uber.org/mock@v0.6.0 (Apache-2.0)
 - google.golang.org/appengine@v1.6.8 (Apache-2.0)
-- google.golang.org/genproto/googleapis/api@v0.0.0-20260526163538-3dc84a4a5aaa (Apache-2.0)
-- google.golang.org/genproto/googleapis/rpc@v0.0.0-20260706201446-f0a921348800 (Apache-2.0)
+- google.golang.org/genproto/googleapis/api@v0.0.0-20260928230214-8a89bd6388cc (Apache-2.0)
+- google.golang.org/genproto/googleapis/rpc@v0.0.0-20260928230214-8a89bd6388cc (Apache-2.0)
 - google.golang.org/genproto@v0.0.0-20200526211855-cb27e3aa2013 (Apache-2.0)
 - google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1 (Apache-2.0)
-- k8s.io/api@v0.37.1 (Apache-2.0)
-- k8s.io/apimachinery@v0.37.1 (Apache-2.0)
-- k8s.io/client-go@v0.37.1 (Apache-2.0)
-- k8s.io/component-base@v0.37.1 (Apache-2.0)
-- k8s.io/cri-streaming@v0.37.1 (Apache-2.0)
+- k8s.io/api@v0.37.3 (Apache-2.0)
+- k8s.io/apimachinery@v0.37.3 (Apache-2.0)
+- k8s.io/client-go@v0.37.3 (Apache-2.0)
+- k8s.io/component-base@v0.37.3 (Apache-2.0)
+- k8s.io/cri-streaming@v0.37.3 (Apache-2.0)
 - k8s.io/kube-openapi@v0.0.0-20260721132016-d427ff9ee9ad (Apache-2.0)
-- k8s.io/streaming@v0.37.1 (Apache-2.0)
+- k8s.io/streaming@v0.37.3 (Apache-2.0)
 - k8s.io/utils@v0.0.0-20260626114624-be93311217bd (Apache-2.0)
 
 ```
@@ -4691,7 +4691,7 @@ Components:
 - github.com/containerd/go-cni@v1.1.13 (Apache-2.0)
 - github.com/containerd/go-dmverity@v0.1.0 (Apache-2.0)
 - github.com/containerd/go-runc@v1.1.0 (Apache-2.0)
-- github.com/containerd/nri@v0.12.0 (Apache-2.0)
+- github.com/containerd/nri@v0.12.5 (Apache-2.0)
 - github.com/containerd/otelttrpc@v0.1.0 (Apache-2.0)
 - github.com/containerd/ttrpc@v1.2.8 (Apache-2.0)
 - github.com/go-logr/stdr@v1.2.2 (Apache-2.0)
@@ -4703,7 +4703,7 @@ Components:
 - github.com/prometheus/otlptranslator@v0.0.2 (Apache-2.0)
 - github.com/spiffe/go-spiffe/v2@v2.7.0 (Apache-2.0)
 - go.opentelemetry.io/auto/sdk@v1.2.1 (Apache-2.0)
-- go.opentelemetry.io/proto/otlp@v1.10.0 (Apache-2.0)
+- go.opentelemetry.io/proto/otlp@v1.11.0 (Apache-2.0)
 - sigs.k8s.io/knftables@v0.0.18 (Apache-2.0)
 - tags.cncf.io/container-device-interface/specs-go@v1.1.0 (Apache-2.0)
 - tags.cncf.io/container-device-interface@v1.1.0 (Apache-2.0)
@@ -6032,7 +6032,7 @@ Components:
 - github.com/opencontainers/selinux@v1.13.1 (Apache-2.0)
 - github.com/sasha-s/go-deadlock@v0.3.5 (Apache-2.0)
 - github.com/yashtewari/glob-intersection@v0.2.0 (Apache-2.0)
-- k8s.io/cri-client@v0.37.1 (Apache-2.0)
+- k8s.io/cri-client@v0.37.3 (Apache-2.0)
 - sigs.k8s.io/structured-merge-diff/v6@v6.4.2 (Apache-2.0)
 
 ```
@@ -12090,7 +12090,7 @@ Components:
 
 Components:
 
-- github.com/grpc-ecosystem/grpc-gateway/v2@v2.29.0 (BSD-3-Clause)
+- github.com/grpc-ecosystem/grpc-gateway/v2@v2.30.0 (BSD-3-Clause)
 
 ```
 Copyright (c) 2015, Gengo, Inc.
@@ -14420,7 +14420,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Components:
 
-- github.com/k3s-io/containerd/v2@v2.3.7-k3s1 (Apache-2.0)
+- github.com/k3s-io/containerd/v2@v2.3.8-k3s1 (Apache-2.0)
 
 ```
 --- LICENSE ---
@@ -19331,7 +19331,7 @@ official policies, either expressed or implied, of Richard Crowley.
 Components:
 
 - github.com/rogpeppe/go-internal@v1.14.1 (BSD-3-Clause)
-- google.golang.org/protobuf@v1.36.12-0.20260120151049-f2248ac996af (BSD-3-Clause)
+- google.golang.org/protobuf@v1.36.12 (BSD-3-Clause)
 
 ```
 Copyright (c) 2018 The Go Authors. All rights reserved.
@@ -22212,17 +22212,16 @@ This product includes software developed at CoreOS, Inc.
 Components:
 
 - go.opentelemetry.io/contrib/detectors/gcp@v1.44.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.68.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.69.0 (Apache-2.0 OR BSD-3-Clause)
+- go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.72.0 (Apache-2.0 OR BSD-3-Clause)
+- go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.72.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.42.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.42.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.44.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.43.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.44.0 (Apache-2.0 OR BSD-3-Clause)
+- go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
+- go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
+- go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/prometheus@v0.60.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/exporters/stdout/stdoutmetric@v1.42.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/log@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
-- go.opentelemetry.io/otel/metric/x@v0.69.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/metric@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/sdk/metric@v1.47.0 (Apache-2.0 OR BSD-3-Clause)
 - go.opentelemetry.io/otel/sdk@v1.47.0 (Apache-2.0 OR BSD-3-Clause)

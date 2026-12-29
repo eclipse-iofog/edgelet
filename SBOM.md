@@ -18,7 +18,7 @@ Container image attestations are not in this document.
 | optional | Compiled into tests only |
 | excluded | Present in `go list -m all` and compiled into nothing here |
 
-Required 179, optional 0, excluded 233.
+Required 179, optional 0, excluded 232.
 
 ## Inventory
 
@@ -72,7 +72,7 @@ Required 179, optional 0, excluded 233.
 | github.com/containerd/go-runc | v1.1.0 | Apache-2.0 | linux-fat |
 | github.com/containerd/imgcrypt/v2 | v2.0.3 | Apache-2.0 | linux-fat |
 | github.com/containerd/log | v0.1.0 | Apache-2.0 | linux-fat |
-| github.com/containerd/nri | v0.12.0 | Apache-2.0 | linux-fat |
+| github.com/containerd/nri | v0.12.5 | Apache-2.0 | linux-fat |
 | github.com/containerd/otelttrpc | v0.1.0 | Apache-2.0 | linux-fat |
 | github.com/containerd/platforms | v1.0.0-rc.5 | Apache-2.0 | linux-fat |
 | github.com/containerd/plugin | v1.1.0 | Apache-2.0 | linux-fat |
@@ -97,7 +97,7 @@ Required 179, optional 0, excluded 233.
 | github.com/felixge/httpsnoop | v1.1.0 | MIT | darwin, linux-fat, windows |
 | github.com/fsnotify/fsnotify | v1.10.1 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
 | github.com/fxamacker/cbor/v2 | v2.9.1 | MIT | linux-fat |
-| github.com/go-jose/go-jose/v4 | v4.1.6 | Apache-2.0 | linux-fat |
+| github.com/go-jose/go-jose/v4 | v4.1.7 | Apache-2.0 | linux-fat |
 | github.com/go-logr/logr | v1.4.4 | Apache-2.0 | darwin, linux-fat, windows |
 | github.com/go-logr/stdr | v1.2.2 | Apache-2.0 | darwin, linux-fat, windows |
 | github.com/go-ole/go-ole | v1.2.6 | MIT | windows |
@@ -109,8 +109,8 @@ Required 179, optional 0, excluded 233.
 | github.com/grpc-ecosystem/go-grpc-middleware/v2 | v2.1.0 | Apache-2.0 | linux-fat |
 | github.com/inconshreveable/mousetrap | v1.1.0 | Apache-2.0 | windows |
 | github.com/intel/goresctrl | v0.12.0 | Apache-2.0 | linux-fat |
-| github.com/k3s-io/containerd/v2 | v2.3.7-k3s1 | Apache-2.0 | linux-fat |
-| containerd-shim-runc-v2 | v2.3.7-k3s1 | Apache-2.0 | linux |
+| github.com/k3s-io/containerd/v2 | v2.3.8-k3s1 | Apache-2.0 | linux-fat |
+| containerd-shim-runc-v2 | v2.3.8-k3s1 | Apache-2.0 | linux |
 | github.com/k3s-io/kubernetes/staging/src/k8s.io/cri-api | v1.37.2-k3s1 | Apache-2.0 | linux-fat |
 | github.com/klauspost/compress | v1.20.3 | Apache-2.0 OR BSD-3-Clause OR MIT | darwin, linux-fat, linux-thin, windows |
 | github.com/knqyf263/go-plugin | v0.9.0 | MIT | linux-fat |
@@ -129,7 +129,7 @@ Required 179, optional 0, excluded 233.
 | github.com/moby/sys/mountinfo | v0.7.2 | Apache-2.0 | linux-fat |
 | github.com/moby/sys/signal | v0.7.1 | Apache-2.0 | linux-fat |
 | github.com/moby/sys/symlink | v0.3.0 | Apache-2.0 | linux-fat |
-| github.com/moby/sys/user | v0.4.1 | Apache-2.0 | linux-fat |
+| github.com/moby/sys/user | v0.5.1 | Apache-2.0 | linux-fat |
 | github.com/moby/sys/userns | v0.1.0 | Apache-2.0 | linux-fat |
 | github.com/munnerz/goautoneg | v0.0.0-20191010083416-a7dc8b61c822 | BSD-3-Clause | linux-fat |
 | github.com/ncruces/go-strftime | v1.1.0 | MIT | darwin, windows |
@@ -167,8 +167,8 @@ Required 179, optional 0, excluded 233.
 | github.com/yusufpapurcu/wmi | v1.2.4 | MIT | windows |
 | go.etcd.io/bbolt | v1.4.3 | MIT | linux-fat |
 | go.opentelemetry.io/auto/sdk | v1.2.1 | Apache-2.0 | darwin, linux-fat, windows |
-| go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc | v0.68.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
-| go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp | v0.69.0 | Apache-2.0 OR BSD-3-Clause | darwin, linux-fat, windows |
+| go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc | v0.72.0 | Apache-2.0 OR BSD-3-Clause | linux-fat |
+| go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp | v0.72.0 | Apache-2.0 OR BSD-3-Clause | darwin, linux-fat, windows |
 | go.opentelemetry.io/otel/log | v1.47.0 | Apache-2.0 OR BSD-3-Clause | darwin, linux-fat, windows |
 | go.opentelemetry.io/otel/metric | v1.47.0 | Apache-2.0 OR BSD-3-Clause | darwin, linux-fat, windows |
 | go.opentelemetry.io/otel/trace | v1.47.0 | Apache-2.0 OR BSD-3-Clause | darwin, linux-fat, windows |
@@ -183,17 +183,17 @@ Required 179, optional 0, excluded 233.
 | golang.org/x/term | v0.48.0 | BSD-3-Clause | darwin, linux-fat, linux-thin, windows |
 | golang.org/x/text | v0.44.0 | BSD-3-Clause | linux-fat |
 | golang.org/x/time | v0.15.0 | BSD-3-Clause | linux-fat |
-| google.golang.org/genproto/googleapis/rpc | v0.0.0-20260706201446-f0a921348800 | Apache-2.0 | linux-fat |
+| google.golang.org/genproto/googleapis/rpc | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 | linux-fat |
 | google.golang.org/grpc | v1.83.2 | Apache-2.0 | linux-fat |
-| google.golang.org/protobuf | v1.36.12-0.20260120151049-f2248ac996af | BSD-3-Clause | linux-fat |
+| google.golang.org/protobuf | v1.36.12 | BSD-3-Clause | linux-fat |
 | gopkg.in/inf.v0 | v0.9.1 | BSD-3-Clause | linux-fat |
 | gopkg.in/tomb.v1 | v1.0.0-20141024135613-dd632973f1e7 | BSD-3-Clause | linux-fat |
 | gopkg.in/yaml.v3 | v3.0.1 | Apache-2.0 OR MIT | darwin, linux-fat, linux-thin, windows |
-| k8s.io/apimachinery | v0.37.1 | Apache-2.0 | linux-fat |
-| k8s.io/client-go | v0.37.1 | Apache-2.0 | linux-fat |
-| k8s.io/cri-streaming | v0.37.1 | Apache-2.0 | linux-fat |
+| k8s.io/apimachinery | v0.37.3 | Apache-2.0 | linux-fat |
+| k8s.io/client-go | v0.37.3 | Apache-2.0 | linux-fat |
+| k8s.io/cri-streaming | v0.37.3 | Apache-2.0 | linux-fat |
 | k8s.io/klog/v2 | v2.140.0 | Apache-2.0 | linux-fat |
-| k8s.io/streaming | v0.37.1 | Apache-2.0 | linux-fat |
+| k8s.io/streaming | v0.37.3 | Apache-2.0 | linux-fat |
 | k8s.io/utils | v0.0.0-20260626114624-be93311217bd | Apache-2.0 | linux-fat |
 | modernc.org/libc | v1.79.0 | BSD-3-Clause | darwin, linux-fat, windows |
 | modernc.org/mathutil | v1.7.1 | BSD-3-Clause | darwin, linux-fat, windows |
@@ -273,18 +273,18 @@ Required 179, optional 0, excluded 233.
 | github.com/go-logfmt/logfmt | v0.4.0 | MIT | — |
 | github.com/go-openapi/jsonpointer | v1.0.0 | Apache-2.0 | — |
 | github.com/go-openapi/jsonreference | v1.0.0 | Apache-2.0 | — |
-| github.com/go-openapi/swag/cmdutils | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/conv | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/fileutils | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/jsonutils | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/loading | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/mangling | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/netutils | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/pools | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/stringutils | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/typeutils | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag/yamlutils | v0.27.1 | Apache-2.0 | — |
-| github.com/go-openapi/swag | v0.27.1 | Apache-2.0 | — |
+| github.com/go-openapi/swag/cmdutils | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/conv | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/fileutils | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/jsonutils | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/loading | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/mangling | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/netutils | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/pools | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/stringutils | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/typeutils | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag/yamlutils | v0.28.0 | Apache-2.0 | — |
+| github.com/go-openapi/swag | v0.28.0 | Apache-2.0 | — |
 | github.com/go-quicktest/qt | v1.101.1-0.20240301121107-c6c8733fa1e6 | MIT | — |
 | github.com/go-stack/stack | v1.8.0 | MIT | — |
 | github.com/go-task/slim-sprig/v3 | v3.0.0 | MIT | — |
@@ -309,7 +309,7 @@ Required 179, optional 0, excluded 233.
 | github.com/googleapis/gax-go/v2 | v2.17.0 | BSD-3-Clause | — |
 | github.com/gorilla/mux | v1.8.1 | BSD-3-Clause | — |
 | github.com/grafana/regexp | v0.0.0-20240518133315-a468a5bfb3bc | BSD-3-Clause | — |
-| github.com/grpc-ecosystem/grpc-gateway/v2 | v2.29.0 | BSD-3-Clause | — |
+| github.com/grpc-ecosystem/grpc-gateway/v2 | v2.30.0 | BSD-3-Clause | — |
 | github.com/hanwen/go-fuse/v2 | v2.9.0 | BSD-3-Clause | — |
 | github.com/hashicorp/errwrap | v1.1.0 | MPL-2.0 | — |
 | github.com/hashicorp/go-cleanhttp | v0.5.2 | MPL-2.0 | — |
@@ -395,15 +395,14 @@ Required 179, optional 0, excluded 233.
 | go.opentelemetry.io/contrib/detectors/gcp | v1.44.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc | v1.42.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp | v1.42.0 | Apache-2.0 OR BSD-3-Clause | — |
-| go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc | v1.44.0 | Apache-2.0 OR BSD-3-Clause | — |
-| go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp | v1.43.0 | Apache-2.0 OR BSD-3-Clause | — |
-| go.opentelemetry.io/otel/exporters/otlp/otlptrace | v1.44.0 | Apache-2.0 OR BSD-3-Clause | — |
+| go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc | v1.47.0 | Apache-2.0 OR BSD-3-Clause | — |
+| go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp | v1.47.0 | Apache-2.0 OR BSD-3-Clause | — |
+| go.opentelemetry.io/otel/exporters/otlp/otlptrace | v1.47.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/prometheus | v0.60.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/exporters/stdout/stdoutmetric | v1.42.0 | Apache-2.0 OR BSD-3-Clause | — |
-| go.opentelemetry.io/otel/metric/x | v0.69.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/sdk/metric | v1.47.0 | Apache-2.0 OR BSD-3-Clause | — |
 | go.opentelemetry.io/otel/sdk | v1.47.0 | Apache-2.0 OR BSD-3-Clause | — |
-| go.opentelemetry.io/proto/otlp | v1.10.0 | Apache-2.0 | — |
+| go.opentelemetry.io/proto/otlp | v1.11.0 | Apache-2.0 | — |
 | go.uber.org/automaxprocs | v1.6.0 | MIT | — |
 | go.uber.org/goleak | v1.3.0 | MIT | — |
 | go.uber.org/mock | v0.6.0 | Apache-2.0 | — |
@@ -416,7 +415,7 @@ Required 179, optional 0, excluded 233.
 | golang.org/x/xerrors | v0.0.0-20200804184101-5ec99f83aff1 | BSD-3-Clause | — |
 | gonum.org/v1/gonum | v0.17.0 | BSD-3-Clause | — |
 | google.golang.org/appengine | v1.6.8 | Apache-2.0 | — |
-| google.golang.org/genproto/googleapis/api | v0.0.0-20260526163538-3dc84a4a5aaa | Apache-2.0 | — |
+| google.golang.org/genproto/googleapis/api | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 | — |
 | google.golang.org/genproto | v0.0.0-20200526211855-cb27e3aa2013 | Apache-2.0 | — |
 | google.golang.org/grpc/cmd/protoc-gen-go-grpc | v1.5.1 | Apache-2.0 | — |
 | gopkg.in/alecthomas/kingpin.v2 | v2.2.6 | MIT | — |
@@ -425,9 +424,9 @@ Required 179, optional 0, excluded 233.
 | gopkg.in/yaml.v2 | v2.4.0 | Apache-2.0 | — |
 | gotest.tools/v3 | v3.5.2 | Apache-2.0 | — |
 | honnef.co/go/tools | v0.7.0 | BSD-3-Clause OR MIT | — |
-| k8s.io/api | v0.37.1 | Apache-2.0 | — |
-| k8s.io/component-base | v0.37.1 | Apache-2.0 | — |
-| k8s.io/cri-client | v0.37.1 | Apache-2.0 | — |
+| k8s.io/api | v0.37.3 | Apache-2.0 | — |
+| k8s.io/component-base | v0.37.3 | Apache-2.0 | — |
+| k8s.io/cri-client | v0.37.3 | Apache-2.0 | — |
 | k8s.io/kube-openapi | v0.0.0-20260721132016-d427ff9ee9ad | Apache-2.0 | — |
 | modernc.org/cc/v4 | v4.30.3 | BSD-3-Clause | — |
 | modernc.org/ccgo/v4 | v4.37.0 | BSD-3-Clause | — |

@@ -2,6 +2,7 @@
 # Lists the pages that publish to docs.datasance.com under /reference/edgelet/.
 # Order here is the sidebar order. Pages not listed (for example
 # edgelet/deadlock-audit.md and FEATURE-PARITY.md) stay in the repo only.
+# Edgelet Kube has its own manifest in docs/docs.edgelet-kube.yaml.
 # The contract is in .claude/skills/datasance-docs/references/contract.md.
 contract: 1
 component: edgelet
@@ -38,6 +39,7 @@ sections:
       - edgelet/oci-artifacts.md
   - title: Security
     pages:
+      - edgelet/container-security.md
       - edgelet/edgeguard.md
       - edgelet/edgelet-api-v1-rbac-resources.md
   - title: EdgeletAPI

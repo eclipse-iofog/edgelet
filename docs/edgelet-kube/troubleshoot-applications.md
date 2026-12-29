@@ -19,7 +19,7 @@ kubectl logs POD_NAME
 kubectl logs POD_NAME --previous
 ```
 
-`describe` shows the events at the end. `--previous` shows the log of the container before the last restart.
+`describe` shows the events at the end. For a pod that waits for a place, the event is `FailedScheduling`, and its message starts with the cause. `--previous` shows the log of the container before the last restart.
 
 To look inside a running container:
 
@@ -31,10 +31,11 @@ kubectl exec -it POD_NAME -- sh
 
 | What you see | Cause | What to do |
 | --- | --- | --- |
-| `Pending`, event `InsufficientResources` | The requests don't fit on the server. | Lower the requests, or stop something else. |
-| `Pending`, event `HostPort` | Another pod has this host port. | Use a Service instead of a host port. |
-| `Pending`, event `NodeSelector`, `NodeAffinity` or `Taint` | The pod asks for another kind of server. | Remove the rule from the pod. |
-| `Pending`, event `Cordoned` or `Pressure` | The server takes no more pods, or has no memory or disk left. | Ask the operator. |
+| `Pending`, `InsufficientResources` | The requests don't fit on the server, or it has its maximum number of pods. The message names what is missing, such as `cpu` or a GPU. | Lower the requests, or stop something else. |
+| `Pending`, `HostPort` | Another pod has this host port. | Use a Service instead of a host port. |
+| `Pending`, `NodeSelector`, `NodeAffinity` or `Taint` | The pod asks for another kind of server. | Remove the rule from the pod. |
+| `Pending`, `Cordoned` or `Pressure` | The server takes no more pods, or has no memory or disk left. | Ask the operator. |
+| `Pending` without an event | The pod names a volume claim or a storage class that does not exist. | Create the claim, or correct its name or its storage class. |
 | `ErrImagePull`, `ImagePullBackOff` | The image name or the login is wrong, or there is no internet access. | Check the name. Ask the operator about the registry. |
 | `exec format error` in the log | The image is for another processor. | Build the image for the processor of the server, such as arm64. |
 | `CrashLoopBackOff` | The program ends again and again. | Read the log with `--previous`. |

@@ -2,15 +2,19 @@ package place
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	resourcehelper "k8s.io/component-helpers/resource"
 	schedcorev1 "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/klog/v2"
+	"k8s.io/kubernetes/pkg/features"
+	kubelettypes "k8s.io/kubernetes/pkg/kubelet/types"
 )
 
 const (
@@ -49,7 +53,7 @@ func decide(nodeName string, pod *corev1.Pod, node *corev1.Node, scheduled []*co
 	if node.Spec.Unschedulable {
 		return verdict{reason: reasonCordoned, message: fmt.Sprintf("node %s is unschedulable", node.Name)}
 	}
-	if taint, blocked := untoleratedNoSchedule(pod, node); blocked {
+	if taint, blocked := untoleratedTaint(pod, node); blocked {
 		return verdict{reason: reasonTaint, message: "taint " + formatTaint(taint)}
 	}
 	if cond, blocked := underPressure(node); blocked {
@@ -64,8 +68,8 @@ func decide(nodeName string, pod *corev1.Pod, node *corev1.Node, scheduled []*co
 	if port, proto, blocked := hostPortTaken(pod, node.Name, scheduled); blocked {
 		return verdict{reason: reasonHostPort, message: fmt.Sprintf("host port %d/%s", port, proto)}
 	}
-	if name, blocked := resourcesExceed(pod, node, scheduled); blocked {
-		return verdict{reason: reasonInsufficientResources, message: "insufficient " + string(name)}
+	if message, blocked := resourcesExceed(pod, node, scheduled); blocked {
+		return verdict{reason: reasonInsufficientResources, message: message}
 	}
 	return verdict{assign: true}
 }
@@ -84,13 +88,17 @@ func gateMessage(pod *corev1.Pod) string {
 	return "scheduling gate " + strings.Join(names, ",")
 }
 
-func untoleratedNoSchedule(pod *corev1.Pod, node *corev1.Node) (corev1.Taint, bool) {
+// untoleratedTaint finds a taint that keeps pod off the node. Kubelet refuses a
+// pod for a NoExecute taint, so that one counts too.
+func untoleratedTaint(pod *corev1.Pod, node *corev1.Node) (corev1.Taint, bool) {
 	return schedcorev1.FindMatchingUntoleratedTaint(
 		klog.Background(),
 		node.Spec.Taints,
 		pod.Spec.Tolerations,
-		func(taint *corev1.Taint) bool { return taint.Effect == corev1.TaintEffectNoSchedule },
-		false,
+		func(taint *corev1.Taint) bool {
+			return taint.Effect == corev1.TaintEffectNoSchedule || taint.Effect == corev1.TaintEffectNoExecute
+		},
+		utilfeature.DefaultFeatureGate.Enabled(features.TaintTolerationComparisonOperators),
 	)
 }
 
@@ -234,39 +242,72 @@ func hostPorts(pod *corev1.Pod) []corev1.ContainerPort {
 	return ports
 }
 
-func resourcesExceed(pod *corev1.Pod, node *corev1.Node, scheduled []*corev1.Pod) (corev1.ResourceName, bool) {
-	used := map[corev1.ResourceName]resource.Quantity{}
+// resourcesExceed names the requests of pod that do not fit beside the pods on
+// the node. It follows the check of kubelet, which refuses a pod for good when
+// it does not fit. For a critical pod, kubelet stops other pods instead, so
+// only CPU and memory hold such a pod back.
+func resourcesExceed(pod *corev1.Pod, node *corev1.Node, scheduled []*corev1.Pod) (string, bool) {
+	count := int64(1)
+	total := podRequests(pod, false)
+	requested := slices.Sorted(maps.Keys(total))
 	for _, other := range scheduled {
 		if other.Spec.NodeName != node.Name || !occupies(other) || samePod(other, pod) {
 			continue
 		}
-		addRequests(used, resourcehelper.PodRequests(other, resourcehelper.PodResourcesOptions{}))
-	}
-	need := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
-	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-		want := need[name].DeepCopy()
-		if extra, ok := used[name]; ok {
-			added := extra.DeepCopy()
-			want.Add(added)
-		}
-		if want.Cmp(node.Status.Allocatable[name]) > 0 {
-			return name, true
+		count++
+		used := podRequests(other, true)
+		for _, name := range requested {
+			sum := total[name].DeepCopy()
+			sum.Add(used[name])
+			total[name] = sum
 		}
 	}
-	return "", false
-}
-
-func addRequests(dst map[corev1.ResourceName]resource.Quantity, src corev1.ResourceList) {
-	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-		qty, ok := src[name]
-		if !ok {
+	critical := kubelettypes.IsCriticalPod(pod)
+	var missing []string
+	if limit := node.Status.Allocatable[corev1.ResourcePods]; !critical && count > limit.Value() {
+		missing = append(missing, "too many pods")
+	}
+	for _, name := range requested {
+		if critical && name != corev1.ResourceCPU && name != corev1.ResourceMemory {
 			continue
 		}
-		total := dst[name].DeepCopy()
-		add := qty.DeepCopy()
-		total.Add(add)
-		dst[name] = total
+		sum := total[name]
+		if sum.Cmp(node.Status.Allocatable[name]) > 0 {
+			missing = append(missing, "insufficient "+string(name))
+		}
 	}
+	return strings.Join(missing, ", "), len(missing) > 0
+}
+
+// podRequests are the resources pod asks for, without those it asks nothing
+// of. For a pod on the node, they include what it still has during a resize.
+func podRequests(pod *corev1.Pod, placed bool) corev1.ResourceList {
+	gates := utilfeature.DefaultFeatureGate
+	requests := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{
+		UseStatusResources: placed && gates.Enabled(features.InPlacePodVerticalScaling),
+		InPlacePodLevelResourcesVerticalScalingEnabled: placed && gates.Enabled(features.InPlacePodLevelResourcesVerticalScaling),
+		SkipPodLevelResources:                          !gates.Enabled(features.PodLevelResources),
+	})
+	maps.DeleteFunc(requests, func(_ corev1.ResourceName, quantity resource.Quantity) bool {
+		return quantity.IsZero()
+	})
+	return requests
+}
+
+// needsExclusive reports whether pod asks for something that another pod can
+// hold alone, such as a device or a host port.
+func needsExclusive(pod *corev1.Pod) bool {
+	if len(hostPorts(pod)) > 0 {
+		return true
+	}
+	for name := range podRequests(pod, false) {
+		switch name {
+		case corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func occupies(pod *corev1.Pod) bool {

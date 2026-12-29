@@ -343,7 +343,7 @@ for _ in $(seq 1 30); do
     echo "place-selector is bound to ${got}" >&2
     exit 1
   fi
-  stamps=$(${k} get events -n "${ns}" --field-selector involvedObject.name=place-selector,reason=NodeSelector -o jsonpath='{range .items[*]}{.lastTimestamp}{"\n"}{end}' 2>/dev/null || true)
+  stamps=$(${k} get events -n "${ns}" --field-selector involvedObject.name=place-selector,reason=FailedScheduling -o jsonpath='{range .items[*]}{.lastTimestamp}{"\n"}{end}' 2>/dev/null || true)
   if recent_stamp "${stamps}" "${before}"; then
     found=1
     break
@@ -351,7 +351,7 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 if [ "${found}" != 1 ]; then
-  echo "place-selector has no NodeSelector event" >&2
+  echo "place-selector has no FailedScheduling event" >&2
   ${k} get events -n "${ns}" --field-selector involvedObject.name=place-selector >&2 || true
   exit 1
 fi
