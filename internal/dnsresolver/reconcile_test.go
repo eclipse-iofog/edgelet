@@ -2,10 +2,12 @@ package dnsresolver
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/config"
+	"github.com/miekg/dns"
 )
 
 func TestReconcileAgainstRecordsRepairsLossDriftAndStaleIndex(t *testing.T) {
@@ -125,20 +127,59 @@ func TestReconcileIntervalFromEnv(t *testing.T) {
 	}
 }
 
-func TestFilterRecordsByEnabledScopes_RemovesDisabledScopeRecords(t *testing.T) {
-	r := newTestResolver()
-	r.scopeEnabled[ScopeManaged] = true
-	r.scopeEnabled[ScopeLocal] = false
-
-	filtered := r.filterRecordsByEnabledScopesLocked([]WorkloadRecord{
+func TestFilterRecordsByEnabledScopes(t *testing.T) {
+	records := []WorkloadRecord{
 		{UUID: "managed-1", Scope: ScopeManaged},
 		{UUID: "local-1", Scope: ScopeLocal},
-	})
-	if len(filtered) != 1 {
-		t.Fatalf("expected only managed record, got %d", len(filtered))
 	}
-	if filtered[0].UUID != "managed-1" {
-		t.Fatalf("unexpected filtered record %+v", filtered[0])
+	tests := []struct {
+		name     string
+		listener bool
+		watchdog bool
+		want     []string
+	}{
+		{name: "the managed listener answers for both", listener: true, want: []string{"managed-1", "local-1"}},
+		{name: "watchdog leaves local workloads out", listener: true, watchdog: true, want: []string{"managed-1"}},
+		{name: "no listener"},
+	}
+	cfg := config.GetInstance()
+	watchdog := cfg.WatchdogEnabled
+	t.Cleanup(func() { cfg.WatchdogEnabled = watchdog })
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg.WatchdogEnabled = tt.watchdog
+			r := newTestResolver()
+			r.scopeEnabled[ScopeManaged] = tt.listener
+			var got []string
+			for _, rec := range r.filterRecordsByEnabledScopesLocked(records) {
+				got = append(got, rec.UUID)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("kept %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The names of local workloads must survive the reconcile next to managed ones.
+func TestRunReconcileOnce_KeepsNamesOfLocalWorkloads(t *testing.T) {
+	r := newTestResolver()
+	records := []WorkloadRecord{
+		{UUID: "managed", Application: "app", Name: "svc", Scope: ScopeManaged, IP: "10.2.2.2", Active: true},
+		{UUID: "bridge", Application: "edgelet", Name: "bridge", Scope: ScopeLocal, IP: "10.2.2.3", Active: true},
+		{UUID: "host", Application: "edgelet", Name: "host", Scope: ScopeLocal, IP: "10.2.2.1", HostNetwork: true, Active: true},
+	}
+	for _, rec := range records {
+		r.UpsertWorkload(rec)
+	}
+	r.SetRuntimeSnapshotProvider(func(context.Context) ([]WorkloadRecord, error) { return records, nil })
+
+	r.runReconcileOnce(context.Background())
+
+	for _, name := range []string{"app.svc", "edgelet.bridge", "edgelet.host"} {
+		if known, answers, _ := r.resolveInternal(ScopeManaged, name, dns.TypeA); !known || len(answers) != 1 {
+			t.Errorf("%s: known=%v, %d answers after the reconcile", name, known, len(answers))
+		}
 	}
 }
 

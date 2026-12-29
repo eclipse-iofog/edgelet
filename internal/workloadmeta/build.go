@@ -137,7 +137,7 @@ func scopeForBuildInput(in BuildInput) string {
 	if in.IsController {
 		return ScopeLocal
 	}
-	return ResolveScope(in.ApplicationName, in.HostNetwork)
+	return ResolveScope(in.ApplicationName)
 }
 
 func normalizeRuntimeEngine(v string) string {

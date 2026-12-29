@@ -447,8 +447,11 @@ func (r *Resolver) isScopeEnabled(scope Scope) bool {
 
 func (r *Resolver) filterRecordsByEnabledScopesLocked(records []WorkloadRecord) []WorkloadRecord {
 	filtered := make([]WorkloadRecord, 0, len(records))
+	// The managed listener also answers for local workloads, see resolveInternal.
+	localAnswered := r.scopeEnabled[ScopeManaged] && !config.GetInstance().WatchdogEnabled
 	for _, rec := range records {
-		if r.scopeEnabled[normalizeScope(rec.Scope)] {
+		scope := normalizeScope(rec.Scope)
+		if r.scopeEnabled[scope] || (scope == ScopeLocal && localAnswered) {
 			filtered = append(filtered, rec)
 		}
 	}

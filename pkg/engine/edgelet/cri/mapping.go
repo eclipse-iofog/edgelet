@@ -66,7 +66,7 @@ func SelectCNINetworkForMicroservice(ms *models.Microservice) CNINetworkSelectio
 	if ms == nil {
 		return selection
 	}
-	scope := workloadmeta.ResolveScope(ms.ApplicationName, ms.HostNetworkMode)
+	scope := workloadmeta.ResolveScope(ms.ApplicationName)
 	return CNINetworkSelection{
 		Scope:       scope,
 		NetworkName: ResolveCNINetwork(scope, ms.HostNetworkMode),

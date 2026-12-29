@@ -163,11 +163,10 @@ func IsLocalApplication(application string) bool {
 	return strings.EqualFold(strings.TrimSpace(application), LocalDeployApplicationName)
 }
 
-func ResolveScope(application string, hostNetwork bool) string {
-	// Host-network workloads always bypass scoped bridge networking.
-	if hostNetwork {
-		return ScopeManaged
-	}
+// ResolveScope returns local for a workload of the node and managed for one of the
+// Controller. The network mode has no say in it: a workload of the node that counted
+// as managed would be removed, because the Controller doesn't list it.
+func ResolveScope(application string) string {
 	if IsLocalApplication(application) {
 		return ScopeLocal
 	}
@@ -176,8 +175,4 @@ func ResolveScope(application string, hostNetwork bool) string {
 
 func IsLocalScope(scope string) bool {
 	return strings.EqualFold(strings.TrimSpace(scope), ScopeLocal)
-}
-
-func ScopeFromMicroservice(application string, hostNetwork bool) string {
-	return ResolveScope(application, hostNetwork)
 }
