@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
@@ -27,12 +27,31 @@ import (
 // PluginName is the admission plugin that assigns pods to this node.
 const PluginName = "NodePlace"
 
+// admittedFor is how long an assigned pod counts on its own. The pod is stored
+// and in the cache long before that. Until then it can count twice, which only
+// leaves another pod to the placement loop.
+const admittedFor = 10 * time.Second
+
+// plugin assigns a new pod that fits right away. It leaves every other pod to
+// the placement loop, which also writes the event: at this point, the pod has
+// no UID yet, and often no name. A pod that asks for a device or a host port is
+// left to the loop too: only one place may give those away, or two pods get the
+// same one.
 type plugin struct {
 	*admission.Handler
 	nodeName string
 	client   kubernetes.Interface
 	nodes    corelisters.NodeLister
 	pods     corelisters.PodLister
+
+	mu       sync.Mutex
+	admitted []admittedPod
+}
+
+// admittedPod is a pod this plugin assigned, which the cache may not have yet.
+type admittedPod struct {
+	pod *corev1.Pod
+	at  time.Time
 }
 
 var (
@@ -111,27 +130,53 @@ func (p *plugin) Admit(ctx context.Context, a admission.Attributes, o admission.
 	if pod.Name == "" {
 		pod.Name = a.GetName()
 	}
-	node, scheduled, err := p.snapshot()
+	if needsExclusive(pod) {
+		return nil
+	}
+	fits, err := p.place(pod, a.IsDryRun())
 	if err != nil {
 		klog.ErrorS(err, "read placement state", "pod", pod.Namespace+"/"+pod.Name)
 		return nil
 	}
-	decision := decide(p.nodeName, pod, node, scheduled)
-	if decision.assign {
-		if !a.IsDryRun() && p.client != nil {
-			if err := markClaims(ctx, p.client, p.nodeName, pod); err != nil {
-				klog.V(2).InfoS("defer pod placement", "pod", pod.Namespace+"/"+pod.Name, "err", err)
-				return nil
-			}
+	if !fits {
+		return nil
+	}
+	if !a.IsDryRun() && p.client != nil {
+		if err := markClaims(ctx, p.client, p.nodeName, pod); err != nil {
+			klog.V(2).InfoS("defer pod placement", "pod", pod.Namespace+"/"+pod.Name, "err", err)
+			return nil
 		}
-		setNodeName(obj, p.nodeName)
-		return nil
 	}
-	if decision.reason == "" || a.IsDryRun() || p.client == nil {
-		return nil
-	}
-	p.record(ctx, pod, decision.reason, decision.message)
+	setNodeName(obj, p.nodeName)
 	return nil
+}
+
+// place reports whether pod fits beside the pods on the node and those just
+// admitted. Pods that are created together would otherwise all get the same
+// free CPU, memory or place on the node.
+func (p *plugin) place(pod *corev1.Pod, dryRun bool) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	node, scheduled, err := p.snapshot()
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	p.admitted = slices.DeleteFunc(p.admitted, func(item admittedPod) bool {
+		return now.Sub(item.at) > admittedFor
+	})
+	for _, item := range p.admitted {
+		scheduled = append(scheduled, item.pod)
+	}
+	if !decide(p.nodeName, pod, node, scheduled).assign {
+		return false, nil
+	}
+	if !dryRun {
+		assigned := pod.DeepCopy()
+		assigned.Spec.NodeName = p.nodeName
+		p.admitted = append(p.admitted, admittedPod{pod: assigned, at: now})
+	}
+	return true, nil
 }
 
 func (p *plugin) snapshot() (*corev1.Node, []*corev1.Pod, error) {
@@ -150,45 +195,6 @@ func (p *plugin) snapshot() (*corev1.Node, []*corev1.Pod, error) {
 		return nil, nil, err
 	}
 	return node, pods, nil
-}
-
-func (p *plugin) record(ctx context.Context, pod *corev1.Pod, reason, message string) {
-	now := metav1.Now()
-	event := &corev1.Event{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      eventName(pod.Name, now.Time),
-			Namespace: pod.Namespace,
-		},
-		InvolvedObject: corev1.ObjectReference{
-			Kind:       "Pod",
-			APIVersion: "v1",
-			Namespace:  pod.Namespace,
-			Name:       pod.Name,
-			UID:        pod.UID,
-		},
-		Reason:              reason,
-		Message:             message,
-		Type:                corev1.EventTypeWarning,
-		Source:              corev1.EventSource{Component: "nodeplace"},
-		FirstTimestamp:      now,
-		LastTimestamp:       now,
-		Count:               1,
-		EventTime:           metav1.NewMicroTime(now.Time),
-		Action:              "Binding",
-		ReportingController: "nodeplace",
-		ReportingInstance:   p.nodeName,
-	}
-	if _, err := p.client.CoreV1().Events(pod.Namespace).Create(ctx, event, metav1.CreateOptions{}); err != nil {
-		klog.ErrorS(err, "record placement event", "pod", pod.Namespace+"/"+pod.Name, "reason", reason)
-	}
-}
-
-func eventName(podName string, now time.Time) string {
-	suffix := fmt.Sprintf(".%x", now.UnixNano())
-	if len(podName)+len(suffix) > 253 {
-		podName = podName[:253-len(suffix)]
-	}
-	return podName + suffix
 }
 
 func nodeNameOf(obj runtime.Object) (string, bool) {

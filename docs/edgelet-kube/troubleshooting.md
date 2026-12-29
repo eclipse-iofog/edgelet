@@ -31,16 +31,17 @@ Start with the [log of the service](operations.md#restart-the-service-and-read-t
 
 ## Pods don't run
 
-Run `sudo edgelet-kube kubectl describe pod POD_NAME` and read the events at the end. `POD_NAME` is the name of the pod.
+Run `sudo edgelet-kube kubectl describe pod POD_NAME` and read the events at the end. `POD_NAME` is the name of the pod. A pod that waits for a place has the event `FailedScheduling`. The table shows the first word of its message.
 
 | Event or symptom | Cause | What to do |
 | --- | --- | --- |
-| `InsufficientResources` | The requests of all pods are more than the node has. | Lower the requests, or stop other pods. |
+| `InsufficientResources` | The requests of all pods are more than the node has, or the node has its maximum number of pods. The message names what is missing, such as `cpu` or a GPU. | Lower the requests, or stop other pods. For a GPU that is not in use, check its device plugin. |
 | `HostPort` | Another pod uses the same host port. | Change one of the ports. |
 | `Cordoned` | The node is set to take no more pods. | Run `sudo edgelet-kube kubectl uncordon NODE_NAME` with the name of the node. |
 | `Taint`, `NodeSelector`, `NodeAffinity` | The pod does not allow this node. | Change the pod, or the labels and taints of the node. |
 | `Pressure` | Memory, disk or process IDs of the host are nearly used up. | Free some. For disk, delete old files and backups. |
-| `SchedulingGates` | The pod has scheduling gates. | Remove the gates. The controller that set them normally does this. |
+| Event `SchedulingGates` | The pod has scheduling gates. | Remove the gates. The controller that set them normally does this. |
+| The pod is `Pending` without an event | The pod names a volume claim or a storage class that does not exist. | Create the claim, or correct its name or its storage class. |
 | `ErrImagePull`, `ImagePullBackOff` | The host can't reach the registry, or the login is wrong. | Check `registries.yaml`, or [add an image archive](installation.md#install-without-internet-access). |
 | A volume claim stays `Pending` | No pod uses it yet. | This is normal. Start the pod. |
 
