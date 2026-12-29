@@ -150,7 +150,10 @@ func listen(ctx context.Context, dataDir, dsn, dbPath string, tlsCfg kinetls.Con
 	opened := context.AfterFunc(parent, cancel)
 	defer opened()
 	wg := &sync.WaitGroup{}
-	// Intervals match kine's built-in server defaults.
+	// Intervals match kine's built-in server defaults, except for
+	// CompactMinRetain. The API server asks for each compaction and keeps the
+	// last 5 to 10 minutes. With kine's default of 1000 revisions, a node with
+	// few changes kept them for much longer, and list tokens did not expire.
 	serving, err := endpoint.Listen(ctx, endpoint.Config{
 		WaitGroup:           wg,
 		Listener:            "unix://" + sock,
@@ -159,7 +162,7 @@ func listen(ctx context.Context, dataDir, dsn, dbPath string, tlsCfg kinetls.Con
 		NotifyInterval:      5 * time.Second,
 		EmulatedETCDVersion: "3.6.11",
 		CompactTimeout:      5 * time.Second,
-		CompactMinRetain:    1000,
+		CompactMinRetain:    0,
 		CompactBatchSize:    1000,
 		PollBatchSize:       500,
 		PollInterval:        time.Second,
