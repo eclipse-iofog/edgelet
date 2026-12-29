@@ -1,6 +1,9 @@
 package workloadmeta
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestRoleFromMicroservicePrecedence(t *testing.T) {
 	if got := RoleFromMicroservice(true, true); got != RoleRouter {
@@ -14,44 +17,43 @@ func TestRoleFromMicroservicePrecedence(t *testing.T) {
 	}
 }
 
-func TestScopeFromMicroservice(t *testing.T) {
+func TestResolveScope(t *testing.T) {
 	tests := []struct {
 		name        string
 		application string
-		hostNetwork bool
 		want        string
 	}{
-		{name: "local non-host network", application: LocalDeployApplicationName, hostNetwork: false, want: ScopeLocal},
-		{name: "local host network", application: LocalDeployApplicationName, hostNetwork: true, want: ScopeManaged},
-		{name: "managed app", application: "app", hostNetwork: false, want: ScopeManaged},
+		{name: "local deploy", application: LocalDeployApplicationName, want: ScopeLocal},
+		{name: "application of the Controller", application: "edge-app", want: ScopeManaged},
+		{name: "no application", application: "", want: ScopeManaged},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ScopeFromMicroservice(tt.application, tt.hostNetwork); got != tt.want {
+			if got := ResolveScope(tt.application); got != tt.want {
 				t.Fatalf("expected %q, got %q", tt.want, got)
 			}
 		})
 	}
 }
 
-func TestResolveScope(t *testing.T) {
+func TestBuildLabelsAndEnvScopeIgnoresHostNetwork(t *testing.T) {
 	tests := []struct {
-		name        string
 		application string
-		hostNetwork bool
 		want        string
 	}{
-		{name: "local deploy scope", application: LocalDeployApplicationName, hostNetwork: false, want: ScopeLocal},
-		{name: "local host network bypass", application: LocalDeployApplicationName, hostNetwork: true, want: ScopeManaged},
-		{name: "controller managed", application: "edge-app", hostNetwork: false, want: ScopeManaged},
+		{application: LocalDeployApplicationName, want: ScopeLocal},
+		{application: "edge-app", want: ScopeManaged},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ResolveScope(tt.application, tt.hostNetwork); got != tt.want {
-				t.Fatalf("expected %q, got %q", tt.want, got)
+		for _, hostNetwork := range []bool{false, true} {
+			in := BuildInput{MicroserviceUUID: "ms-1", ApplicationName: tt.application, HostNetwork: hostNetwork}
+			if got := BuildLabels(in)[LabelScope]; got != tt.want {
+				t.Errorf("label of %q with hostNetwork=%v: expected %q, got %q", tt.application, hostNetwork, tt.want, got)
 			}
-		})
+			if !slices.Contains(BuildEnv(in), EnvScope+"="+tt.want) {
+				t.Errorf("environment of %q with hostNetwork=%v: expected scope %q", tt.application, hostNetwork, tt.want)
+			}
+		}
 	}
 }
 

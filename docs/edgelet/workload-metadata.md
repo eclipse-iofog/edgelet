@@ -108,9 +108,10 @@ The edgelet daemon container itself uses role `edgelet` when labeled by the watc
 
 | Condition | Scope |
 |-----------|--------|
-| `hostNetworkMode: true` | `managed` (host network bypasses bridge scoping) |
 | `metadata.namespace` / application is `edgelet` (local deploy) | `local` |
 | All other managed workloads | `managed` |
+
+The scope does not depend on `hostNetworkMode`.
 
 Local deploy manifests use `metadata.namespace: edgelet` (see [Edgelet manifest reference](manifest-reference.md)).
 
@@ -159,7 +160,7 @@ Code should use:
 
 - `workloadmeta.MicroserviceUIDFromLabels(labels)`: canonical UUID
 - `workloadmeta.IsManagedByIofog(labels)`: managed-by + UUID present
-- `workloadmeta.ResolveScope(application, hostNetwork)`: scope string
+- `workloadmeta.ResolveScope(application)`: scope string
 
 Do not parse container names or legacy `iofog-*` labels for identity.
 

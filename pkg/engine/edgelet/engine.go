@@ -845,7 +845,7 @@ func dnsScopeFromMicroservice(ms *models.Microservice) dnsresolver.Scope {
 	if ms == nil {
 		return dnsresolver.ScopeManaged
 	}
-	scope := workloadmeta.ResolveScope(ms.ApplicationName, ms.HostNetworkMode)
+	scope := workloadmeta.ResolveScope(ms.ApplicationName)
 	return dnsScopeFromWorkloadScope(scope)
 }
 
@@ -868,7 +868,7 @@ func dnsRecordFromLabels(labels map[string]string, ip string) dnsresolver.Worklo
 		IsNats:       role == workloadmeta.RoleNats,
 		IsController: role == workloadmeta.RoleController,
 	}
-	rec.Scope = dnsScopeFromWorkloadScope(workloadmeta.ResolveScope(rec.Application, rec.HostNetwork))
+	rec.Scope = dnsScopeFromWorkloadScope(workloadmeta.ResolveScope(rec.Application))
 	return rec
 }
 

@@ -40,8 +40,8 @@ func TestDNSScopeFromMicroservice_UsesResolvedScope(t *testing.T) {
 	}
 
 	ms.HostNetworkMode = true
-	if got := dnsScopeFromMicroservice(ms); got != dnsresolver.ScopeManaged {
-		t.Fatalf("expected managed dns scope for host-network bypass, got %q", got)
+	if got := dnsScopeFromMicroservice(ms); got != dnsresolver.ScopeLocal {
+		t.Fatalf("expected local dns scope with host network, got %q", got)
 	}
 }
 
