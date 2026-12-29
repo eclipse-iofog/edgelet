@@ -50,6 +50,7 @@ Run `sudo edgelet-kube kubectl describe pod POD_NAME` and read the events at the
 | Symptom | Cause | What to do |
 | --- | --- | --- |
 | Services don't answer on a system based on RHEL 10 | A netfilter module is missing. | Install `kernel-modules-extra` and reboot. |
+| `dig` or `nslookup` crashes in a pod on Ubuntu 26.04 | AppArmor profiles of Ubuntu stop version 9.18 of these programs. DNS itself works. | Use [another way to test DNS](container-security.md#dig-and-nslookup-on-ubuntu-2604). |
 | `NetworkPolicy objects have NO effect` in the log | The kernel has no ipset support. | Load the modules from [Kernel settings](installation.md#kernel-settings). Then restart the service. |
 | `kubectl` from outside reports a certificate that is not valid for the address | The address is not in the API certificate. | Add it to `tls-san` and restart the service. |
 | Pods can't reach an IPv6 address | The pod network is IPv4 only. | Use an IPv4 address. |
