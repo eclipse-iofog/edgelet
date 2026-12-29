@@ -41,6 +41,7 @@ kubectl exec -it POD_NAME -- sh
 | `CrashLoopBackOff` | The program ends again and again. | Read the log with `--previous`. |
 | `OOMKilled` | The container needed more than its memory limit. | Raise the limit, or fix the program. |
 | `Operation not permitted` in the log | The default seccomp filter can block a system call. | See [Edgelet Kube container security](container-security.md#defaults). |
+| `dig` or `nslookup` ends with `kill: Permission denied` and `Segmentation fault` | On Ubuntu 26.04, AppArmor profiles of the server stop version 9.18 of these programs. | Use [another way to test DNS](container-security.md#dig-and-nslookup-on-ubuntu-2604). |
 | `Permission denied` on a `hostPath` directory | On a server with SELinux, the directory needs a label. | Ask the operator to [label it](container-security.md#label-a-host-directory). |
 | Running, but not reachable | The Service finds no ready pod. | Run `kubectl get endpointslices`. Compare the labels, and check the readiness probe. |
 
