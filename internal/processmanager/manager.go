@@ -1599,11 +1599,13 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		inFlight := pm.taskQueue.SkipInFlight(ms.MicroserviceUUID)
 		if inFlight && !ms.Delete {
 			if ms.Rebuild {
-				// The next list can come without the request before the task runs.
+				// A restart that is queued must then ask the registry for the image.
 				GetRestartStuckChecker().PullNextRestart(ms.MicroserviceUUID)
 			}
 			continue
 		}
+		// The task can have ended after this pass read the list.
+		ms.DropFinishedRebuild()
 		// A command is replacing the container. What this pass would see is not the result.
 		if !inFlight && pm.replacements.skipHeld(strings.TrimSpace(ms.MicroserviceUUID)) {
 			continue
@@ -3083,7 +3085,7 @@ func (pm *ProcessManager) CreateExecSession(microserviceUUID string, command []s
 
 	sessionID := uuid.NewString()
 	execIDHint := runtimeExecIDController(container.ID, sessionID)
-	engineExecID, err := pm.prepareAndCreateExec(container.ID, execIDHint, command)
+	engineExecID, err := pm.prepareAndCreateExec(container.ID, execIDHint, command, true)
 	if err != nil {
 		return "", err
 	}

@@ -509,3 +509,72 @@ func TestExecCallback_execTimeoutIs24Hours(t *testing.T) {
 		t.Fatalf("execTimeout = %v, want 24h", execTimeout)
 	}
 }
+
+func TestExecCallback_LastOutputArrivesBeforeClose(t *testing.T) {
+	setupExecTestJWT(t)
+
+	type frame struct {
+		msgType byte
+		data    []byte
+	}
+	frames := make(chan frame, 1024)
+	upgrader := websocketUpgrader()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var msg struct {
+				Type uint8  `msgpack:"type"`
+				Data []byte `msgpack:"data"`
+			}
+			if msgpack.Unmarshal(data, &msg) == nil {
+				frames <- frame{msg.Type, msg.Data}
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	h := newTestExecHandler("ws"+strings.TrimPrefix(srv.URL, "http"), "sess-last", "ms-last")
+	if err := h.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(h.Reset)
+	h.handleActivation("sess-last")
+
+	callback := NewExecSessionCallback("ms-last", "sess-last")
+	callback.webSocketHandler = h
+	last := strings.Repeat("0123456789abcdef", 4096)
+	// The engine writes the rest of the output, then reports the end.
+	if _, err := callback.GetStdoutWriter().Write([]byte(last)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	callback.OnComplete()
+
+	var got []byte
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case f := <-frames:
+			if f.msgType == ExecTypeStdout {
+				got = append(got, f.data...)
+				continue
+			}
+			if f.msgType != ExecTypeClose {
+				t.Fatalf("unexpected frame type %d", f.msgType)
+			}
+			if string(got) != last {
+				t.Fatalf("got %d of %d bytes before the close", len(got), len(last))
+			}
+			return
+		case <-timeout:
+			t.Fatalf("no close frame, got %d of %d bytes", len(got), len(last))
+		}
+	}
+}
