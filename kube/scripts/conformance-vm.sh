@@ -71,7 +71,7 @@ fi
 guest uname -a
 guest df -h /
 guest mkdir -p "$GUEST_DIR/airgap"
-tar -C "$SCRIPT_DIR" -cf - conformance.sh airgap/pins.txt | guest tar -C "$GUEST_DIR" -xf -
+tar -C "$SCRIPT_DIR" -cf - conformance.sh conformance-known-failures.txt airgap/pins.txt | guest tar -C "$GUEST_DIR" -xf -
 for file in "$binary" "$images" "$installer"; do
 	guest sh -c "cat > '${GUEST_DIR}/$(basename "$file")'" <"$file"
 done
