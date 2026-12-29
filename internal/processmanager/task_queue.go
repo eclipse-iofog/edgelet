@@ -13,6 +13,7 @@ type TaskQueue struct {
 	// inFlight has the microservices with a queued or running ADD or UPDATE task.
 	// The value is true when the microservice must be reconciled again afterwards.
 	inFlight map[string]bool
+	closed   bool
 }
 
 // NewTaskQueue creates a new TaskQueue with the specified buffer size
@@ -44,6 +45,22 @@ func (q *TaskQueue) Add(task *ContainerTask) bool {
 		q.inFlight[task.MicroserviceUUID] = false
 	}
 	return true
+}
+
+// Requeue puts a task that was taken from the queue at its end again. The task stays in
+// flight. It reports false when the queue is full or closed.
+func (q *TaskQueue) Requeue(task *ContainerTask) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return false
+	}
+	select {
+	case q.tasks <- task:
+		return true
+	default:
+		return false
+	}
 }
 
 // SkipInFlight reports whether an ADD or UPDATE task of the microservice is queued or
@@ -105,5 +122,6 @@ func (q *TaskQueue) Size() int {
 func (q *TaskQueue) Close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.closed = true
 	close(q.tasks)
 }

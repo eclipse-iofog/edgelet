@@ -62,6 +62,7 @@ type ProcessManager struct {
 	getContainerStatusFn         func(containerID, microserviceUUID string) (*models.MicroserviceStatus, error)
 	reconcileMonitorTick         uint64
 	localLaunchLocks             sync.Map // microservice UUID -> *sync.Mutex
+	replacements                 replacementLocks
 	removedLocalMicroservices    sync.Map // microservice UUID -> struct{}, removals since the start
 	catalogDiskDirectory         string
 	controlPlanePullOnRecreate   bool
@@ -886,6 +887,12 @@ func (pm *ProcessManager) reconcileOneLocalDeployment(item *models.LocalDeployed
 	if item == nil {
 		return
 	}
+	unlock, ok := pm.tryLockReplacement(item.LocalUUID)
+	if !ok {
+		pm.logger.Debugf("Skipping local reconcile for %s: a command is replacing the container", item.LocalUUID)
+		return
+	}
+	defer unlock()
 	current := loadLocalWorkload(item.LocalUUID)
 	if current == nil {
 		return
@@ -1215,7 +1222,7 @@ func (pm *ProcessManager) startLocalMicroservice(microserviceUUID string) error 
 	if pm.startMicroserviceFn != nil {
 		return pm.startMicroserviceFn(microserviceUUID)
 	}
-	return pm.StartMicroservice(microserviceUUID)
+	return pm.startMicroservice(microserviceUUID)
 }
 
 func (pm *ProcessManager) removeLocalContainerByID(containerID string) error {
@@ -1293,6 +1300,12 @@ func (pm *ProcessManager) runTaskRecovered(task *ContainerTask) {
 }
 
 func (pm *ProcessManager) runTask(task *ContainerTask) {
+	unlock, ok := pm.tryLockTask(task)
+	if !ok {
+		pm.logger.Debugf("Task %s for microservice %s waits: a command is replacing the container", task.Action, task.MicroserviceUUID)
+		return
+	}
+	defer unlock()
 	if err := pm.executeTask(task); err != nil {
 		pm.finishTask(task, err)
 	} else if task.createsContainer() {
@@ -1469,6 +1482,10 @@ func (pm *ProcessManager) executeTask(task *ContainerTask) error {
 		}
 	case TaskActionUpdate:
 		if ms != nil {
+			if pm.alreadyReplaced(task, ms) {
+				ms.SetIsUpdating(false)
+				break
+			}
 			update := pm.containerManager.UpdateContainer
 			if pm.restartsSameContainer(task, ms) {
 				update = pm.containerManager.RestartContainerFromLocalImage
@@ -1579,11 +1596,16 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 		// A new list from the Controller has new objects without the flag. The task in
 		// flight is found by UUID, and the microservice is reconciled again after it.
 		// A delete does not wait for the task.
-		if pm.taskQueue.SkipInFlight(ms.MicroserviceUUID) && !ms.Delete {
+		inFlight := pm.taskQueue.SkipInFlight(ms.MicroserviceUUID)
+		if inFlight && !ms.Delete {
 			if ms.Rebuild {
 				// The next list can come without the request before the task runs.
 				GetRestartStuckChecker().PullNextRestart(ms.MicroserviceUUID)
 			}
+			continue
+		}
+		// A command is replacing the container. What this pass would see is not the result.
+		if !inFlight && pm.replacements.skipHeld(strings.TrimSpace(ms.MicroserviceUUID)) {
 			continue
 		}
 		if holdReconcile() {
@@ -1739,7 +1761,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 			statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 				s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 			})
-			pm.addTask(newUpdateTask(ms, status))
+			pm.addTask(newUpdateTask(ms, container, status))
 			continue
 		}
 		if status.Status == models.MicroserviceStateCreated {
@@ -1757,7 +1779,11 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 				"sandboxId":   sandboxID,
 				"criMessage":  safeErrorMessage(status),
 			})
-			if startErr := pm.containerManager.StartContainerByMicroserviceUUID(pm.reconcileOperationContext(ms.MicroserviceUUID), ms.MicroserviceUUID); startErr != nil {
+			ran, startErr := pm.startCreatedContainer(ms, container)
+			if !ran {
+				continue
+			}
+			if startErr != nil {
 				if nr, ok := engine.IsNonRestartableContainerError(startErr); ok {
 					pm.recordFailedStart(ms.MicroserviceUUID)
 					if skip == recreateSkipNone {
@@ -1786,7 +1812,7 @@ func (pm *ProcessManager) reconcileControllerMicroservices(only map[string]struc
 					statusreporter.GetInstance().UpdateProcessManagerStatus(func(s *models.ProcessManagerStatus) {
 						s.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 					})
-					pm.addTask(newUpdateTask(ms, status))
+					pm.addTask(newUpdateTask(ms, container, status))
 					continue
 				}
 				pm.recordFailedStart(ms.MicroserviceUUID)
@@ -1950,7 +1976,7 @@ func (pm *ProcessManager) updateMicroservice(container *engine.Container, ms *mo
 			status.ClearImagePullStatus(ms.MicroserviceUUID)
 			status.SetMicroservicesState(ms.MicroserviceUUID, models.MicroserviceStateUpdating)
 		})
-		pm.addTask(newUpdateTask(ms, status))
+		pm.addTask(newUpdateTask(ms, container, status))
 	}
 
 	pm.logger.Debug("Finished update microservice")
@@ -1958,8 +1984,12 @@ func (pm *ProcessManager) updateMicroservice(container *engine.Container, ms *mo
 
 // newUpdateTask returns the task that replaces the container of ms. It is a restart when the
 // container has stopped and the Controller asked for nothing.
-func newUpdateTask(ms *models.Microservice, status *models.MicroserviceStatus) *ContainerTask {
+func newUpdateTask(ms *models.Microservice, container *engine.Container, status *models.MicroserviceStatus) *ContainerTask {
 	task := NewContainerTask(TaskActionUpdate, ms.MicroserviceUUID)
+	task.rebuild = ms.Rebuild
+	if container != nil {
+		task.replaces = container.ID
+	}
 	task.restart = !ms.Rebuild && status != nil && status.Status != models.MicroserviceStateRunning
 	return task
 }
@@ -2392,6 +2422,8 @@ func (pm *ProcessManager) recreateMicroservice(microserviceUUID string, pullImag
 	if managedMS == nil {
 		recreate = pm.recreateLocalContainer
 	}
+	// The create ends a requested rebuild, so it must also pull the image.
+	pullImage = pullImage || ms.Rebuild
 	newID, err := recreate(pm.operationContext(microserviceUUID), ms, RecreateOptions{PullImage: pullImage})
 	if err != nil {
 		return "", err
@@ -2474,8 +2506,20 @@ func (pm *ProcessManager) updateLocalContainerAfterRecreate(microserviceUUID, co
 	}
 }
 
-// StartMicroservice starts a runtime microservice container.
+// StartMicroservice starts a runtime microservice container. It waits while Edgelet or
+// another command replaces the container.
 func (pm *ProcessManager) StartMicroservice(microserviceUUID string) error {
+	unlock, _, err := pm.lockForCommand(microserviceUUID)
+	if err != nil {
+		return err
+	}
+	defer func() { unlock(err) }()
+	err = pm.startMicroservice(microserviceUUID)
+	return err
+}
+
+// startMicroservice is StartMicroservice for a caller that holds the replacement lock.
+func (pm *ProcessManager) startMicroservice(microserviceUUID string) error {
 	if pm.containerManager == nil {
 		return errors.New("process manager is not initialized")
 	}
@@ -2541,15 +2585,30 @@ func (pm *ProcessManager) KillMicroservice(microserviceUUID string) error {
 	return pm.containerManager.KillContainerByMicroserviceUUID(pm.operationContext(microserviceUUID), microserviceUUID)
 }
 
-// RestartMicroservice performs stop then start for a runtime microservice container.
+// RestartMicroservice performs stop then start for a runtime microservice container. It
+// waits while Edgelet or another command replaces the container. If the microservice then
+// runs in a new container, it has been restarted and is not restarted again.
 func (pm *ProcessManager) RestartMicroservice(microserviceUUID string) error {
-	if err := pm.StopMicroservice(microserviceUUID); err != nil {
+	before := pm.containerID(microserviceUUID)
+	unlock, waited, err := pm.lockForCommand(microserviceUUID)
+	if err != nil {
+		return err
+	}
+	defer func() { unlock(err) }()
+	if waited {
+		if id := pm.runsInNewContainer(microserviceUUID, before); id != "" {
+			pm.updateLocalContainerAfterRecreate(microserviceUUID, id)
+			return nil
+		}
+	}
+	if err = pm.StopMicroservice(microserviceUUID); err != nil {
 		return err
 	}
 	if engine.SupportsInPlaceRestart(pm.engineName) {
-		return pm.StartMicroservice(microserviceUUID)
+		err = pm.startMicroservice(microserviceUUID)
+		return err
 	}
-	_, err := pm.recreateMicroservice(microserviceUUID, false)
+	_, err = pm.recreateMicroservice(microserviceUUID, false)
 	return err
 }
 
