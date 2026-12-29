@@ -32,12 +32,22 @@ func (fa *FieldAgent) replaceLatestMicroservices(microservices []*models.Microse
 		order = append(order, uuid)
 	}
 
+	finished := make([]string, 0)
 	fa.microservicesMu.Lock()
+	for _, ms := range microservices {
+		// The rebuild can end after keepRebuildRequests.
+		if ms != nil && ms.DropFinishedRebuild() {
+			finished = append(finished, ms.MicroserviceUUID)
+		}
+	}
 	prev := fa.latestDesired
 	fa.latestDesired = next
 	fa.latestMicroservices = make([]*models.Microservice, len(microservices))
 	copy(fa.latestMicroservices, microservices)
 	fa.microservicesMu.Unlock()
+	for _, uuid := range finished {
+		clearStoredControllerRebuild(uuid)
+	}
 
 	marked := make([]string, 0)
 	for _, uuid := range order {
@@ -53,6 +63,21 @@ func (fa *FieldAgent) replaceLatestMicroservices(microservices []*models.Microse
 		}
 	}
 	return marked
+}
+
+// keepRebuildRequests carries every rebuild request that is not done yet over to a new list.
+// The Controller sends a request only once, and the next list can arrive before the rebuild
+// has started.
+func (fa *FieldAgent) keepRebuildRequests(microservices []*models.Microservice) {
+	latest := make(map[string]*models.Microservice)
+	for _, ms := range fa.GetLatestMicroservices() {
+		if ms != nil {
+			latest[ms.MicroserviceUUID] = ms
+		}
+	}
+	for _, ms := range microservices {
+		ms.KeepRebuildRequest(latest[ms.MicroserviceUUID])
+	}
 }
 
 // desiredNeedsWake reports a delete or rebuild that must be reconciled again

@@ -832,7 +832,7 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 
 	// Clear rebuild flag after successful creation
 	if ms.Rebuild {
-		ms.Rebuild = false
+		ms.FinishRebuild()
 		cm.clearStoredRebuild(ms.MicroserviceUUID)
 	}
 
@@ -861,8 +861,11 @@ func (cm *ContainerManager) createContainerWithPullCause(ctx context.Context, ms
 // does not repeat it. A newer request that arrived in the meantime is kept.
 func (cm *ContainerManager) clearStoredRebuild(microserviceUUID string) {
 	if cm.microserviceManager != nil {
-		if latest := cm.microserviceManager.FindLatestMicroserviceByUUID(microserviceUUID); latest != nil && latest.Rebuild {
-			return
+		if latest := cm.microserviceManager.FindLatestMicroserviceByUUID(microserviceUUID); latest != nil {
+			latest.DropFinishedRebuild()
+			if latest.Rebuild {
+				return
+			}
 		}
 	}
 	if err := store.GetInstance().ClearControllerMicroserviceRebuild(microserviceUUID); err != nil {

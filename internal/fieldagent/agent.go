@@ -88,6 +88,9 @@ type FieldAgent struct {
 	reconnect   reconnectState
 	reconcileMu sync.Mutex
 
+	// loadMicroservicesMu serializes loadMicroservices.
+	loadMicroservicesMu sync.Mutex
+
 	// provisioningMu serializes provision and deprovision. A deprovision keeps it
 	// until its background cleanup has ended.
 	provisioningMu sync.Mutex

@@ -100,7 +100,15 @@ func (fa *FieldAgent) loadInitialControllerData(isConnected bool) {
 }
 
 // loadMicroservices loads microservices from SQLite store or from the controller.
+// One load runs at a time: the Controller sends a rebuild request in one list only, so the
+// lists must be applied in the order in which it answered.
 func (fa *FieldAgent) loadMicroservices(fromFile bool) ([]*models.Microservice, error) {
+	fa.loadMicroservicesMu.Lock()
+	defer fa.loadMicroservicesMu.Unlock()
+	return fa.loadMicroservicesLocked(fromFile)
+}
+
+func (fa *FieldAgent) loadMicroservicesLocked(fromFile bool) ([]*models.Microservice, error) {
 	logging.LogDebug(moduleName, fmt.Sprintf("Start Loading microservices... (fromFile=%v)", fromFile))
 
 	microserviceList := make([]*models.Microservice, 0)
@@ -120,7 +128,7 @@ func (fa *FieldAgent) loadMicroservices(fromFile bool) ([]*models.Microservice, 
 		if err != nil || len(stored) == 0 {
 			// Fall back to controller on store miss or error
 			logging.LogDebug(moduleName, "Store read returned empty/error, falling back to controller")
-			return fa.loadMicroservices(false)
+			return fa.loadMicroservicesLocked(false)
 		}
 		logging.LogDebug(moduleName, fmt.Sprintf("Loaded %d microservices from store", len(stored)))
 		microserviceList = stored
@@ -164,6 +172,8 @@ func (fa *FieldAgent) loadMicroservices(fromFile bool) ([]*models.Microservice, 
 				microserviceList = append(microserviceList, microservice)
 			}
 			logging.LogDebug(moduleName, fmt.Sprintf("Successfully parsed %d out of %d microservices", len(microserviceList), len(msArray)))
+
+			fa.keepRebuildRequests(microserviceList)
 
 			// Persist to SQLite store
 			if err := saveControllerMicroservicesToStore(microserviceList); err != nil {
