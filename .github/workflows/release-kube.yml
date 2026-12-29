@@ -169,6 +169,8 @@ jobs:
             GOMODCACHE="$(go env GOMODCACHE)" \
             GOPATH="$(go env GOPATH)" \
             bash scripts/package-airgap
+          # Without a saved Go cache, the script creates these directories as root.
+          sudo chown -R "$(id -u):$(id -g)" "$(go env GOCACHE)" "$(go env GOMODCACHE)"
           test -f "build/edgelet-kube-airgap-images-${ARCH}.tar.zst"
 
       # The image names come from the archive, not from the pin list.
