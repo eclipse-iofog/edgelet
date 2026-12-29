@@ -52,15 +52,15 @@ func (pm *ProcessManager) ensureExecRegistry() *ExecSessionRegistry {
 
 // CreateControllerExecSession registers a controller exec session, starts the shell, and blocks until running or timeout.
 func (pm *ProcessManager) CreateControllerExecSession(sessionID, msUUID string, command []string, callback ExecSessionCallbackInterface) error {
-	return pm.createRegistryExecSession(sessionID, msUUID, ExecOwnerController, runtimeExecIDController, command, callback, true)
+	return pm.createRegistryExecSession(sessionID, msUUID, ExecOwnerController, runtimeExecIDController, command, true, callback, true)
 }
 
 // CreateLocalExecSession registers a local EdgeletAPI exec session with the local runtime id pattern.
 // Interactive shells wait for the process to be running before POST returns; one-shot commands
 // (ms exec <id> -- cmd) start I/O asynchronously local exec path.
-func (pm *ProcessManager) CreateLocalExecSession(localSessionID, msUUID string, command []string, callback ExecSessionCallbackInterface) error {
+func (pm *ProcessManager) CreateLocalExecSession(localSessionID, msUUID string, command []string, tty bool, callback ExecSessionCallbackInterface) error {
 	syncStart := containerexec.IsInteractiveShellCommand(command)
-	return pm.createRegistryExecSession(localSessionID, msUUID, ExecOwnerLocal, runtimeExecIDLocal, command, callback, syncStart)
+	return pm.createRegistryExecSession(localSessionID, msUUID, ExecOwnerLocal, runtimeExecIDLocal, command, tty, callback, syncStart)
 }
 
 type runtimeExecIDBuilder func(containerID, sessionID string) string
@@ -70,6 +70,7 @@ func (pm *ProcessManager) createRegistryExecSession(
 	owner ExecOwner,
 	buildRuntimeExecID runtimeExecIDBuilder,
 	command []string,
+	tty bool,
 	callback ExecSessionCallbackInterface,
 	syncStart bool,
 ) error {
@@ -110,7 +111,7 @@ func (pm *ProcessManager) createRegistryExecSession(
 	}
 	wrapped := wrapExecCallback(callback, releaseOnFailure)
 
-	engineExecID, err := pm.prepareAndCreateExec(container.ID, execIDHint, command)
+	engineExecID, err := pm.prepareAndCreateExec(container.ID, execIDHint, command, tty)
 	if err != nil {
 		releaseOnFailure()
 		return err
@@ -176,14 +177,14 @@ func (pm *ProcessManager) StopAllInteractiveForMicroservice(msUUID string) {
 	}
 }
 
-func (pm *ProcessManager) prepareAndCreateExec(containerID, execIDHint string, command []string) (string, error) {
+func (pm *ProcessManager) prepareAndCreateExec(containerID, execIDHint string, command []string, tty bool) (string, error) {
 	if sweeper, ok := pm.engine.(engine.ExecOrphanSweeper); ok {
 		keep := pm.ensureExecRegistry().RuntimeExecIDsForContainer(containerID)
 		if err := sweeper.SweepOrphanExecSessions(containerID, keep); err != nil {
 			pm.logger.Warnf("orphan exec sweep container=%s: %v", containerID, err)
 		}
 	}
-	engineExecID, err := pm.engine.CreateExecSession(containerID, execIDHint, command)
+	engineExecID, err := pm.engine.CreateExecSession(containerID, execIDHint, command, tty)
 	if err != nil {
 		return "", fmt.Errorf("failed to create exec session: %w", err)
 	}

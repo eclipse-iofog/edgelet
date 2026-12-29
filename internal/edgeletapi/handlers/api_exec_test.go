@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,9 @@ type execAPITestEngine struct {
 	startDelay time.Duration
 	neverReady bool
 	sweepCalls atomic.Int32
+	command    func(stdin io.Reader, stdout, stderr io.Writer) error // replaces the default process
+	exitCode   int
+	lastTTY    atomic.Bool
 }
 
 func (e *execAPITestEngine) Init(_ engine.EngineConfig) error { return nil }
@@ -79,13 +83,17 @@ func (e *execAPITestEngine) AreMicroserviceAndContainerEqual(_ string, _ *models
 	return false
 }
 func (e *execAPITestEngine) EnsureNetwork(_ string) error { return nil }
-func (e *execAPITestEngine) CreateExecSession(_ string, runtimeExecID string, _ []string) (string, error) {
+func (e *execAPITestEngine) CreateExecSession(_ string, runtimeExecID string, _ []string, tty bool) (string, error) {
+	e.lastTTY.Store(tty)
 	if runtimeExecID == "" {
 		return "", errors.New("runtime exec id required")
 	}
 	return runtimeExecID, nil
 }
-func (e *execAPITestEngine) StartExecSession(_ string, stdin io.Reader, _, _ io.Writer) error {
+func (e *execAPITestEngine) StartExecSession(_ string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if e.command != nil {
+		return e.command(stdin, stdout, stderr)
+	}
 	if e.startDelay > 0 {
 		time.Sleep(e.startDelay)
 	}
@@ -106,7 +114,7 @@ func (e *execAPITestEngine) StartExecSession(_ string, stdin io.Reader, _, _ io.
 func (e *execAPITestEngine) GetExecSessionStatus(_ string) (bool, error) {
 	return e.running.Load(), nil
 }
-func (e *execAPITestEngine) GetExecSessionExitCode(_ string) (int, error) { return 0, nil }
+func (e *execAPITestEngine) GetExecSessionExitCode(_ string) (int, error) { return e.exitCode, nil }
 func (e *execAPITestEngine) ResizeExecSession(_ string, _, _ uint32) error {
 	return nil
 }
@@ -372,5 +380,208 @@ func TestHandleAttachExecSessionWS_ControllerSessionNotAttachable(t *testing.T) 
 	handler.HandleMicroservices(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for controller-owned session attach, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// attachExecForTest creates a session without a terminal and attaches to it.
+func attachExecForTest(t *testing.T, handler *EdgeletAPIHandler, msSelector string) *websocket.Conn {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/ms/"+msSelector+"/exec/sessions", bytes.NewBufferString(`{"command":["cmd"],"tty":false}`))
+	rec := httptest.NewRecorder()
+	handler.HandleMicroservices(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	sessionID, ok := decodeExecSuccessData(t, rec)["sessionId"].(string)
+	if !ok {
+		t.Fatal("no session id")
+	}
+	handlerDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		handler.handleAttachExecSessionWS(w, r, msSelector, sessionID)
+	}))
+	t.Cleanup(srv.Close)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		<-handlerDone
+	})
+	return conn
+}
+
+// readExecForTest reads the session to its end.
+func readExecForTest(t *testing.T, conn *websocket.Conn) (stdout, stderr string, result map[string]any) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		var event map[string]any
+		if err := conn.ReadJSON(&event); err != nil {
+			t.Fatalf("session ended without a result: %v (stdout %d bytes)", err, len(stdout))
+		}
+		line := fmt.Sprint(event["line"])
+		switch event["stream"] {
+		case "stdout":
+			stdout += line
+		case "stderr":
+			stderr += line
+		case "control":
+			return stdout, stderr, event
+		}
+	}
+}
+
+func TestHandleAttachExecSessionWS_AllOutputBeforeExitCode(t *testing.T) {
+	last := strings.Repeat("0123456789abcdef", 1024)
+	eng := &execAPITestEngine{exitCode: 7, command: func(_ io.Reader, stdout, stderr io.Writer) error {
+		_, _ = io.WriteString(stderr, "warning")
+		_, _ = io.WriteString(stdout, last)
+		return nil
+	}}
+	handler, msSelector := setupExecAPITest(t, eng)
+	for i := range 100 {
+		conn := attachExecForTest(t, handler, msSelector)
+		stdout, stderr, result := readExecForTest(t, conn)
+		_ = conn.Close()
+		if stdout != last || stderr != "warning" {
+			t.Fatalf("run %d: got %d of %d bytes, stderr %q", i, len(stdout), len(last), stderr)
+		}
+		if result["exitCode"] != float64(7) || result["error"] != nil {
+			t.Fatalf("run %d: result %v", i, result)
+		}
+	}
+	if eng.lastTTY.Load() {
+		t.Fatal("the session has a terminal although the request asked for none")
+	}
+}
+
+func TestHandleAttachExecSessionWS_CloseStdin(t *testing.T) {
+	eng := &execAPITestEngine{command: func(stdin io.Reader, stdout, _ io.Writer) error {
+		input, err := io.ReadAll(stdin)
+		if err != nil {
+			return err
+		}
+		_, _ = stdout.Write(input)
+		return nil
+	}}
+	handler, msSelector := setupExecAPITest(t, eng)
+	conn := attachExecForTest(t, handler, msSelector)
+	// As input this text is data, only a text message is a control message.
+	input := `{"type":"closeStdin"}`
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "closeStdin"}); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, result := readExecForTest(t, conn)
+	if stdout != input || result["exitCode"] != float64(0) {
+		t.Fatalf("stdout=%q result=%v", stdout, result)
+	}
+}
+
+func TestHandleAttachExecSessionWS_FailedCommandIsNotSuccess(t *testing.T) {
+	for _, beforeAttach := range []bool{true, false} {
+		attached := make(chan struct{})
+		eng := &execAPITestEngine{command: func(io.Reader, io.Writer, io.Writer) error {
+			if !beforeAttach {
+				<-attached
+			}
+			return errors.New("executable file not found")
+		}}
+		handler, msSelector := setupExecAPITest(t, eng)
+		conn := attachExecForTest(t, handler, msSelector)
+		close(attached)
+		_, _, result := readExecForTest(t, conn)
+		if result["exitCode"] != float64(1) || result["error"] != "executable file not found" {
+			t.Fatalf("beforeAttach=%v: result %v", beforeAttach, result)
+		}
+	}
+}
+
+func TestHandleAttachExecSessionWS_KeepsMultibyteCharacters(t *testing.T) {
+	want := "x" + strings.Repeat("ş€😀", 2000)
+	eng := &execAPITestEngine{command: func(_ io.Reader, stdout, _ io.Writer) error {
+		_, err := io.WriteString(stdout, want)
+		return err
+	}}
+	handler, msSelector := setupExecAPITest(t, eng)
+	stdout, _, _ := readExecForTest(t, attachExecForTest(t, handler, msSelector))
+	if stdout != want {
+		t.Fatalf("output changed: got %d bytes, want %d", len(stdout), len(want))
+	}
+}
+
+func TestIncompleteUTF8Suffix(t *testing.T) {
+	for in, want := range map[string]int{"": 0, "a": 0, "ş": 0, "a\xc5": 1, "\xe2\x82": 2, "\xf0\x9f\x98": 3, "\x80\x80\x80\x80": 0, "\xff": 0} {
+		if got := incompleteUTF8Suffix([]byte(in)); got != want {
+			t.Errorf("%q: got %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestHandleStopExecSession_WithUnreadOutput(t *testing.T) {
+	ended := make(chan struct{})
+	eng := &execAPITestEngine{command: func(_ io.Reader, stdout, _ io.Writer) error {
+		defer close(ended)
+		_, err := io.WriteString(stdout, "nobody reads this")
+		return err
+	}}
+	handler, msSelector := setupExecAPITest(t, eng)
+	req := httptest.NewRequest(http.MethodPost, "/v1/ms/"+msSelector+"/exec/sessions", bytes.NewBufferString(`{"command":["cmd"]}`))
+	rec := httptest.NewRecorder()
+	handler.HandleMicroservices(rec, req)
+	id := fmt.Sprint(decodeExecSuccessData(t, rec)["sessionId"])
+	rec = httptest.NewRecorder()
+	handler.HandleMicroservices(rec, httptest.NewRequest(http.MethodDelete, "/v1/ms/"+msSelector+"/exec/sessions/"+id, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the output is still blocked after the stop")
+	}
+}
+
+func TestHandleAttachExecSessionWS_LimitIsNotSuccess(t *testing.T) {
+	old := localExecMaxDuration
+	localExecMaxDuration = 50 * time.Millisecond
+	t.Cleanup(func() { localExecMaxDuration = old })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	eng := &execAPITestEngine{command: func(io.Reader, io.Writer, io.Writer) error {
+		<-release
+		return nil
+	}}
+	handler, msSelector := setupExecAPITest(t, eng)
+	conn := attachExecForTest(t, handler, msSelector)
+	_, _, result := readExecForTest(t, conn)
+	message := fmt.Sprint(result["error"])
+	if result["exitCode"] != float64(1) || !strings.Contains(message, "limit") {
+		t.Fatalf("result %v", result)
+	}
+}
+
+func TestHandleAttachExecSessionWS_EndsWhenOutputCannotBeDelivered(t *testing.T) {
+	ended := make(chan struct{})
+	eng := &execAPITestEngine{command: func(_ io.Reader, stdout, _ io.Writer) error {
+		defer close(ended)
+		for {
+			if _, err := io.WriteString(stdout, "more output\n"); err != nil {
+				return err
+			}
+		}
+	}}
+	handler, msSelector := setupExecAPITest(t, eng)
+	conn := attachExecForTest(t, handler, msSelector)
+	_ = conn.Close()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command still runs after its client left")
 	}
 }

@@ -54,14 +54,14 @@ func (noopEngine) TailContainerLogs(string, string, string, LogTailHandler, *Tai
 func (noopEngine) AreMicroserviceAndContainerEqual(string, *models.Microservice, *models.Registry) bool {
 	return false
 }
-func (noopEngine) EnsureNetwork(string) error                                     { return nil }
-func (noopEngine) CreateExecSession(string, string, []string) (string, error)     { return "", nil }
-func (noopEngine) StartExecSession(string, io.Reader, io.Writer, io.Writer) error { return nil }
-func (noopEngine) GetExecSessionStatus(string) (bool, error)                      { return false, nil }
-func (noopEngine) GetExecSessionExitCode(string) (int, error)                     { return 0, nil }
-func (noopEngine) ResizeExecSession(string, uint32, uint32) error                 { return nil }
-func (noopEngine) StopExecSession(string) error                                   { return nil }
-func (noopEngine) GetContainerMicroserviceUUID(Container) string                  { return "" }
-func (noopEngine) GetContainerName(Container) string                              { return "" }
+func (noopEngine) EnsureNetwork(string) error                                       { return nil }
+func (noopEngine) CreateExecSession(string, string, []string, bool) (string, error) { return "", nil }
+func (noopEngine) StartExecSession(string, io.Reader, io.Writer, io.Writer) error   { return nil }
+func (noopEngine) GetExecSessionStatus(string) (bool, error)                        { return false, nil }
+func (noopEngine) GetExecSessionExitCode(string) (int, error)                       { return 0, nil }
+func (noopEngine) ResizeExecSession(string, uint32, uint32) error                   { return nil }
+func (noopEngine) StopExecSession(string) error                                     { return nil }
+func (noopEngine) GetContainerMicroserviceUUID(Container) string                    { return "" }
+func (noopEngine) GetContainerName(Container) string                                { return "" }
 
 var _ ContainerEngine = noopEngine{}

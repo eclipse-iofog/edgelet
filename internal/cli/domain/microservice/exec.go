@@ -13,9 +13,11 @@ func Exec(c *client.Client, id string, command []string) error {
 	if c == nil {
 		return run.NewCLIError(run.CodeInternal, "edgeletapi client is nil", nil)
 	}
+	// Without a terminal on stdin, as in a script, the command gets none either.
+	tty := client.StdinIsTerminal()
 	payload := map[string]any{
 		"command": command,
-		"tty":     true,
+		"tty":     tty,
 		"stdin":   true,
 		"stdout":  true,
 		"stderr":  true,
@@ -28,7 +30,7 @@ func Exec(c *client.Client, id string, command []string) error {
 	if sessionID == "" || sessionID == "<unknown>" {
 		return run.NewCLIError(run.CodeInternal, "exec session id missing from response", nil)
 	}
-	exitCode, attachErr := client.AttachExecSession(c, id, sessionID)
+	exitCode, attachErr := client.AttachExecSession(c, id, sessionID, tty)
 	if attachErr != nil {
 		return run.NewCLIError(run.CodeInternal, attachErr.Error(), attachErr)
 	}

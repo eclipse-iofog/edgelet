@@ -3083,7 +3083,7 @@ func (pm *ProcessManager) CreateExecSession(microserviceUUID string, command []s
 
 	sessionID := uuid.NewString()
 	execIDHint := runtimeExecIDController(container.ID, sessionID)
-	engineExecID, err := pm.prepareAndCreateExec(container.ID, execIDHint, command)
+	engineExecID, err := pm.prepareAndCreateExec(container.ID, execIDHint, command, true)
 	if err != nil {
 		return "", err
 	}
