@@ -21,10 +21,10 @@ func TestConformanceJob(t *testing.T) {
 	for _, want := range []string{
 		"kube/scripts/conformance.sh",
 		"kube/scripts/conformance-vm.sh",
-		`["ubuntu","alpine","almalinux"]`,
+		`["ubuntu-26.04","ubuntu-24.04","alpine","almalinux"]`,
 		"edgelet-kube-linux-amd64",
 		"edgelet-kube-airgap-images-amd64.tar.zst",
-		"runs-on: ubuntu-latest",
+		`runs-on: ${{ startsWith(matrix.node, 'ubuntu-') && matrix.node || 'ubuntu-latest' }}`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("job definition missing %s", want)
