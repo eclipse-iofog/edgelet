@@ -77,6 +77,9 @@ type Microservice struct {
 	// SourceImage is ImageName with its registry. It is stored on the container.
 	SourceImage string `json:"-" yaml:"-"`
 
+	// rebuildRequest is set when copies from more than one list share the request.
+	rebuildRequest *rebuildRequest
+
 	// Mutex for thread-safe access to IsUpdating
 	mu sync.RWMutex
 }

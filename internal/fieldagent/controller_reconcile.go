@@ -164,11 +164,12 @@ func (fa *FieldAgent) applyControllerMicroservice(microservices []*models.Micros
 	return true
 }
 
-// clearStoredControllerRebuild clears the stored rebuild request once the control plane
-// deployment has it, so that the next start of Edgelet does not repeat it.
-func clearStoredControllerRebuild(cpUUID string) {
-	if err := store.GetInstance().ClearControllerMicroserviceRebuild(cpUUID); err != nil {
-		logging.LogWarn(moduleName, fmt.Sprintf("clear controller rebuild request uuid=%s err=%v", cpUUID, err))
+// clearStoredControllerRebuild clears the stored rebuild request of a microservice from the
+// Controller once it was taken over or done, so that the next start of Edgelet does not
+// repeat it.
+func clearStoredControllerRebuild(uuid string) {
+	if err := store.GetInstance().ClearControllerMicroserviceRebuild(uuid); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("clear rebuild request uuid=%s err=%v", uuid, err))
 	}
 }
 

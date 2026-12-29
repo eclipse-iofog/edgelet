@@ -25,6 +25,7 @@ func (m *replacedListMSM) receive(image string, rebuild bool) {
 	ms.Rebuild = rebuild
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	ms.KeepRebuildRequest(m.ms) // as the field agent does
 	m.ms = ms
 }
 
@@ -130,6 +131,12 @@ func TestOneChangeUpdatesOnce(t *testing.T) {
 			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v3, false) }}},
 		{name: "new rebuild request during the pull", want: []string{v2, v2},
 			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v2, true) }}},
+		{name: "rebuild request and a later list during an update", want: []string{v2, v2},
+			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v2, true) }, func(m *replacedListMSM) { m.receive(v2, false) }}},
+		{name: "second rebuild request and a later list during the first rebuild", rebuild: true, want: []string{v2, v2},
+			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v2, true) }, func(m *replacedListMSM) { m.receive(v2, false) }}},
+		{name: "later list during a rebuild", rebuild: true, want: []string{v2},
+			duringPull: []func(*replacedListMSM){func(m *replacedListMSM) { m.receive(v2, false) }}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			openLocalReconcileTestDB(t)
@@ -210,6 +217,47 @@ func TestOneChangeUpdatesOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// staleListMSM finishes a rebuild between the moment a pass reads the list and the moment
+// it looks at the microservice.
+type staleListMSM struct {
+	replacedListMSM
+	afterRead func()
+}
+
+func (m *staleListMSM) GetLatestMicroservices() []*models.Microservice {
+	list := m.replacedListMSM.GetLatestMicroservices()
+	m.afterRead()
+	return list
+}
+
+func TestPassWithAnOlderListDoesNotRepeatARebuild(t *testing.T) {
+	openLocalReconcileTestDB(t)
+	withRestartClock(t)
+	t.Cleanup(func() { statusreporter.GetInstance().ResetProcessManagerStatus() })
+	const image = "registry.example/app:v1"
+	eng := &slowPullEngine{image: image}
+	msm := &staleListMSM{}
+	pm := &ProcessManager{
+		engine:              eng,
+		engineName:          "edgelet",
+		microserviceManager: msm,
+		containerManager:    NewContainerManager(eng, msm, "edgelet"),
+		logger:              logging.NewModuleLogger("test-process-manager"),
+		taskQueue:           NewTaskQueue(10),
+	}
+	msm.receive(image, true)
+	running := msm.FindLatestMicroserviceByUUID("")
+	msm.receive(image, false)
+	msm.afterRead = func() {
+		msm.receive(image, false)
+		running.FinishRebuild()
+	}
+	pm.reconcileControllerMicroservices(nil, &reconcileCycleStats{})
+	if tasks := drainTasks(pm.taskQueue); len(tasks) != 0 {
+		t.Fatalf("queued %d tasks for a rebuild that was done", len(tasks))
 	}
 }
 
