@@ -21,7 +21,7 @@ Each case starts with a new cluster: it removes edgelet-kube and its data from t
 | --- | --- |
 | `restart` | Three restarts, and a stop followed by a start, keep the same pod processes |
 | `crash` | containerd killed, the server killed: both come back, with the same pod processes. Five containerd crashes within five minutes end the server, and the init system starts it again |
-| `policy` | A call to a Service without a ready pod is refused at once. A NetworkPolicy blocks and allows, also while the server is stopped and while it starts. A deleted policy and `disable-network-policy` open the pod again |
+| `policy` | A call to a Service without a ready pod is refused at once. A new pod that gets the address of an old one is reached at once. A NetworkPolicy blocks and allows, also while the server is stopped and while it starts. A deleted policy and `disable-network-policy` open the pod again |
 | `reboot` | Each pod gets SIGTERM and starts once after the boot, without a registry. A stored NetworkPolicy is active |
 | `backup` | A restore brings the cluster back, on the same node and on a new installation. A damaged file is refused and changes nothing. A restore is refused while the server runs |
 | `upgrade` | An upgrade keeps the same pod processes. `--rollback` restores the binary and the cluster, and each pod restarts once. A second rollback, and one after `--no-backup`, are refused |

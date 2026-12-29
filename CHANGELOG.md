@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Connections to a new microservice:** a microservice can get the address of one that is gone. The host and the other microservices on the bridge network can now connect to it at once. Before, their connections could hang for up to about 12 seconds after its start.
+
 ## [v1.2.0]
 
 ### Added

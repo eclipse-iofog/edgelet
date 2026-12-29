@@ -17,6 +17,7 @@ wait_for 30 connects \"\${service_ip}\"
 k label pod life-a app=life-a --overwrite
 wait_for 30 refused \"\${service_ip}\"
 k delete service life-none"
+check "a new pod with the address of an old one is reached at once" "reused_address"
 check "a policy blocks a pod that it does not allow" "
 apply_policy
 wait_for 30 blocked ${IP}"
