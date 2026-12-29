@@ -84,7 +84,7 @@ func TestCrashLoopAsksRegistry(t *testing.T) {
 	eng.configDrifted, eng.missingImage, eng.pullErr = false, false, nil
 	restart := func() []string {
 		eng.ops, eng.workload, eng.status = nil, labeledWorkload("cid", ms.MicroserviceUUID), exitingStatus("cid", "exitCode=1")
-		if err := pm.executeTask(newUpdateTask(ms, eng.status)); err != nil {
+		if err := pm.executeTask(newUpdateTask(ms, eng.workload, eng.status)); err != nil {
 			t.Fatal(err)
 		}
 		clk.Advance(10 * time.Second)
@@ -108,7 +108,7 @@ func TestRebuildRequestDuringQueuedRestartPulls(t *testing.T) {
 	pm, ms, eng := newPullMissPM(t, "ms-rebuild-once")
 	eng.configDrifted, eng.missingImage = false, false
 	eng.status = exitingStatus("cid", "exitCode=1")
-	task := newUpdateTask(ms, eng.status)
+	task := newUpdateTask(ms, eng.workload, eng.status)
 	pm.addTask(task)
 
 	ms.Rebuild = true
@@ -129,7 +129,7 @@ func TestStoppedContainerWithoutLocalImagePulls(t *testing.T) {
 	pm, ms, eng := newPullMissPM(t, "ms-no-image")
 	eng.configDrifted = false
 	eng.status = exitingStatus("cid", "exitCode=1")
-	task := newUpdateTask(ms, eng.status)
+	task := newUpdateTask(ms, eng.workload, eng.status)
 	if err := pm.executeTask(task); !isImagePullMiss(err) {
 		t.Fatalf("got %v, want a missing image", err)
 	}

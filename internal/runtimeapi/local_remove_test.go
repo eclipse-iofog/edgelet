@@ -2,7 +2,9 @@ package runtimeapi
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
@@ -143,5 +145,53 @@ func TestLifecycleRefusedWhileDeleting(t *testing.T) {
 		if item, err := f.db.GetLocalWorkload("ms-1"); err != nil || item.DesiredState != "deleted" {
 			t.Errorf("%s canceled the removal: %+v, %v", name, item, err)
 		}
+	}
+}
+
+// A deploy waits for a restart and then replaces the container that the restart created.
+func TestApplyLocalManifest_WaitsForRestart(t *testing.T) {
+	f := NewFacade()
+	if err := f.db.Open(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.db.Close() })
+	eng := &deployTestEngine{containers: map[string]string{}}
+	processmanager.ConfigureEngineForTest(eng)
+	t.Cleanup(processmanager.ResetProcessManagerEngineForTest)
+	uuid, _, err := f.ApplyLocalManifest(testLocalManifestYAML(), "cli", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, err := processmanager.GetInstance().LockReplacement(uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployed := make(chan error, 1)
+	go func() {
+		manifest := strings.Replace(testLocalManifestYAML(), "image: ", "image: other-", 1)
+		_, _, err := f.ApplyLocalManifest(manifest, "cli", false, nil)
+		deployed <- err
+	}()
+	select {
+	case err := <-deployed:
+		t.Fatalf("the deploy did not wait: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	item, err := f.db.GetLocalWorkload(uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.containers = map[string]string{"restarted": uuid}
+	item.ContainerID = "restarted"
+	if err := f.db.UpsertLocalWorkload(item); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-deployed; err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.containers) != 1 || eng.containers["new"] != uuid {
+		t.Fatalf("containers %v", eng.containers)
 	}
 }

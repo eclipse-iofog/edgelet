@@ -13,6 +13,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/store"
+	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
 	"github.com/eclipse-iofog/edgelet/pkg/engine"
 )
 
@@ -375,6 +376,70 @@ func TestCleanupWaitsForMicroserviceList(t *testing.T) {
 	}
 	if !slices.Equal(eng.removed, []string{"cid-old"}) {
 		t.Fatalf("removed %v, want the container of the deleted microservice", eng.removed)
+	}
+}
+
+type labelledEngine struct {
+	*recordingEngine
+	containers []engine.Container
+	removed    []string
+}
+
+func (e *labelledEngine) GetAllContainers() ([]engine.Container, error) { return e.containers, nil }
+
+func (e *labelledEngine) GetContainer(uuid string) (*engine.Container, error) {
+	for i := range e.containers {
+		if workloadmeta.MicroserviceUIDFromLabels(e.containers[i].Labels) == uuid {
+			return &e.containers[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func (e *labelledEngine) RemoveContainer(id string, _ bool) error {
+	e.removed = append(e.removed, id)
+	return nil
+}
+
+// The Controller doesn't list the microservices of `edgelet deploy`, whatever their
+// network mode is. The cleanup and a deprovision that keeps local ones leave them alone.
+func TestLocalHostNetworkMicroserviceIsKept(t *testing.T) {
+	workload := func(id, application string, hostNetwork bool) engine.Container {
+		return engine.Container{ID: id, State: engine.ContainerStateRunning, Labels: workloadmeta.BuildLabels(workloadmeta.BuildInput{
+			MicroserviceUUID: "ms-" + id,
+			ApplicationName:  application,
+			NodeUUID:         "node-1",
+			HostNetwork:      hostNetwork,
+		})}
+	}
+	steps := map[string]func(pm *ProcessManager) error{
+		"cleanup": func(pm *ProcessManager) error {
+			_, err := pm.deleteRemainingMicroservices()
+			return err
+		},
+		"deprovision keeps local": func(pm *ProcessManager) error {
+			return pm.StopRunningMicroservicesWithScope("node-1", true, false)
+		},
+	}
+	for name, step := range steps {
+		t.Run(name, func(t *testing.T) {
+			pm, _ := newReconcileSchedulePM(t)
+			eng := &labelledEngine{recordingEngine: recordingEngineOf(t, pm), containers: []engine.Container{
+				workload("local-bridge", workloadmeta.LocalDeployApplicationName, false),
+				workload("local-host", workloadmeta.LocalDeployApplicationName, true),
+				workload("managed-bridge", "app", false),
+				workload("managed-host", "app", true),
+			}}
+			list := &listStateManager{MicroserviceManagerInterface: pm.microserviceManager, known: true}
+			pm.engine, pm.containerManager.engine, pm.microserviceManager = eng, eng, list
+
+			if err := step(pm); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"managed-bridge", "managed-host"}; !slices.Equal(eng.removed, want) {
+				t.Fatalf("removed %v, want %v", eng.removed, want)
+			}
+		})
 	}
 }
 
