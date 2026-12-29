@@ -11,17 +11,19 @@ import (
 	"strings"
 
 	"github.com/containernetworking/cni/pkg/version"
+	"github.com/containernetworking/plugins/pkg/ns"
 	bv "github.com/containernetworking/plugins/pkg/utils/buildversion"
 	hostlocal "github.com/containernetworking/plugins/plugins/ipam/host-local"
 	"github.com/containernetworking/plugins/plugins/main/bridge"
 	"github.com/containernetworking/plugins/plugins/main/loopback"
 	"github.com/containernetworking/plugins/plugins/meta/portmap"
 	"github.com/moby/sys/reexec"
+	"github.com/vishvananda/netlink"
 )
 
 func main() {
 	os.Args[0] = filepath.Base(os.Args[0])
-	reexec.Register("bridge", bridge.Main)
+	reexec.Register("bridge", bridgeMain)
 	reexec.Register("host-local", hostlocal.Main)
 	reexec.Register("loopback", loopback.Main)
 	reexec.Register("portmap", portmap.Main)
@@ -29,4 +31,31 @@ func main() {
 		_, _ = fmt.Fprintln(os.Stderr, bv.BuildString("plugins"))
 		_, _ = fmt.Fprintf(os.Stderr, "CNI protocol versions supported: %s\n", strings.Join(version.All.SupportedVersions(), ", "))
 	}
+}
+
+// bridgeMain runs the bridge plugin. bridge.Main exits when it fails.
+func bridgeMain() {
+	bridge.Main()
+	if os.Getenv("CNI_COMMAND") != "ADD" {
+		return
+	}
+	if err := announce(os.Getenv("CNI_NETNS"), os.Getenv("CNI_IFNAME")); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "announce the addresses of the interface: %v\n", err)
+	}
+}
+
+// announce sends the address of a new interface to the host and to the other
+// pods. The address can come from a pod that is gone. Without this, they still
+// send to the hardware address of that pod, and get no connection to the new one
+// for up to about 12 seconds. The plugin turns on arp_notify, but that first
+// announcement does not reach them. The port of the bridge is up when the plugin
+// ends, and setting the same hardware address then announces it again.
+func announce(netnsPath, ifName string) error {
+	return ns.WithNetNSPath(netnsPath, func(ns.NetNS) error {
+		link, err := netlink.LinkByName(ifName)
+		if err != nil {
+			return err
+		}
+		return netlink.LinkSetHardwareAddr(link, link.Attrs().HardwareAddr)
+	})
 }

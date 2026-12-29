@@ -165,6 +165,29 @@ refused() {
     [ "${_status}" -eq 1 ]
 }
 
+# reused_address — a pod that gets the address of a pod before it is reached at once, from the host
+# and from life-b. "refused" and "ok" both show that the pod answers.
+reused_address() {
+    _pid=$(process_of life-b)
+    [ -n "${_pid}" ] || return 1
+    _last=/var/lib/cni/networks/bridge/last_reserved_ip.0
+    _before=$(cat "${_last}")
+    _ip=
+    for _n in 1 2 3; do
+        echo "${_before}" | tr -d '\n' > "${_last}"
+        pod_manifest life-c | k apply -f - && k wait pod/life-c --for=condition=Ready --timeout=60s || return 1
+        [ -z "${_ip}" ] || [ "$(pod_ip life-c)" = "${_ip}" ] || { echo 'life-c got another address'; return 1; }
+        _ip=$(pod_ip life-c)
+        for _namespaces in "-m" "-m -n"; do
+            _status=0
+            # shellcheck disable=SC2086 # the options are words
+            timeout 3 nsenter -t "${_pid}" ${_namespaces} /usr/bin/nc -w 10 "${_ip}" 8080 </dev/null >/dev/null 2>&1 || _status=$?
+            [ "${_status}" -le 1 ] || { echo "no answer from pod ${_n} at ${_ip} (nsenter ${_namespaces})"; return 1; }
+        done
+        k delete pod life-c --now
+    done
+}
+
 container_namespaces() {
     for _ns in /run/netns/cni-*; do
         [ ! -e "${_ns}" ] || basename "${_ns}"
