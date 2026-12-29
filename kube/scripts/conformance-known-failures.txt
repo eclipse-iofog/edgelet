@@ -1,0 +1,22 @@
+# Conformance tests that may fail on a cluster with one node.
+# Format: hosts, a tab, the full name of the test. The hosts are "all", or ID and
+# VERSION_ID of /etc/os-release. A test that is not in this list must pass.
+
+# These tests need a second node.
+all	[sig-apps] Daemon set should rollback without unnecessary restarts [Conformance] [Serial]
+all	[sig-architecture] Conformance Tests should have at least two untainted nodes [Conformance]
+
+# edgelet-kube places pods without kube-scheduler and stops no pod to make room.
+all	[sig-scheduling] SchedulerPreemption PreemptionExecutionPath runs ReplicaSets to verify preemption running path [Conformance] [Serial]
+all	[sig-scheduling] SchedulerPreemption validates basic preemption works [Conformance] [Serial]
+all	[sig-scheduling] SchedulerPreemption validates lower priority pod preemption by critical pod [Conformance] [Serial]
+all	[sig-scheduling] SchedulerPreemption validates pod disruption condition is added to the preempted pod [Conformance] [Serial]
+
+# AppArmor profiles of Ubuntu 26.04 stop dig and nslookup in the test images.
+ubuntu-26.04	[sig-network] DNS should provide DNS for ExternalName services [Conformance]
+ubuntu-26.04	[sig-network] DNS should provide DNS for pods for Subdomain [Conformance]
+ubuntu-26.04	[sig-network] DNS should provide DNS for services [Conformance]
+ubuntu-26.04	[sig-network] DNS should provide DNS for the cluster [Conformance]
+ubuntu-26.04	[sig-network] DNS should resolve DNS of partial qualified names for services [LinuxOnly] [Conformance]
+ubuntu-26.04	[sig-network] Services should be able to change the type from ClusterIP to ExternalName [Conformance]
+ubuntu-26.04	[sig-network] Services should be able to change the type from NodePort to ExternalName [Conformance]
