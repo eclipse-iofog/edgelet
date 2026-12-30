@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -437,6 +438,76 @@ func TestReconcileManagedMicroservices_KeepsRulesFromStore(t *testing.T) {
 	router.ServiceAccount.Rules = nil
 	if got := rulesAfterReload(); got["ms-router"] != none {
 		t.Fatalf("rules that the Controller removed came back: %s", got["ms-router"])
+	}
+}
+
+// A list that an older version stored has no service accounts. The active token still has the rules.
+func TestRestoreServiceAccounts_KeepsRulesOfActiveToken(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.GetInstance()
+	cfg.DiskDirectory = tmp
+	utils.SNAPCommon = tmp
+	cfg.Namespace = "default"
+	cfg.IOFogUUID = "agent-uuid"
+
+	db := store.GetInstance()
+	if err := db.Open(tmp); err != nil {
+		t.Fatalf("failed to open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	key := createEd25519JWKBase64(t)
+	if err := db.UpsertAgentPrivateKey(key); err != nil {
+		t.Fatalf("failed to seed private key: %v", err)
+	}
+	cfg.PrivateKey = key
+	auth.GetJWTManager().Reset()
+
+	router := models.NewMicroservice("ms-router", "router:latest")
+	router.ServiceAccount = &models.ServiceAccount{
+		Name:    "router",
+		RoleRef: models.ServiceAccountRoleRef{Kind: "Role", Name: "router"},
+		Rules: []models.ServiceAccountRule{{
+			APIGroups:     []string{"edgelet.iofog.org/v1"},
+			Resources:     []string{"microservices/config/self"},
+			Verbs:         []string{"get"},
+			ResourceNames: []string{"router"},
+		}},
+	}
+	plain := models.NewMicroservice("ms-plain", "app:latest")
+	m := NewManager()
+	if err := m.ReconcileManagedMicroservices([]*models.Microservice{router, plain}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	want := projectedRules(t, m, "ms-router")
+
+	stored := []*models.Microservice{
+		models.NewMicroservice("ms-router", "router:latest"),
+		models.NewMicroservice("ms-plain", "app:latest"),
+		models.NewMicroservice("ms-unknown", "app:latest"),
+	}
+	if err := m.RestoreServiceAccounts(stored); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if !reflect.DeepEqual(stored[0].ServiceAccount, router.ServiceAccount) {
+		t.Fatalf("restored service account = %+v, want %+v", stored[0].ServiceAccount, router.ServiceAccount)
+	}
+	if stored[1].ServiceAccount != nil || stored[2].ServiceAccount != nil {
+		t.Fatalf("microservices without rules got a service account: %+v, %+v", stored[1].ServiceAccount, stored[2].ServiceAccount)
+	}
+	if err := m.ReconcileManagedMicroservices(stored); err != nil {
+		t.Fatalf("reconcile after restore: %v", err)
+	}
+	if got := projectedRules(t, m, "ms-router"); got != want {
+		t.Fatalf("rules after restore = %s, want %s", got, want)
+	}
+
+	// A stored service account is newer than the token and stays as it is.
+	stored[0].ServiceAccount = &models.ServiceAccount{Name: "router"}
+	if err := m.RestoreServiceAccounts(stored); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if len(stored[0].ServiceAccount.Rules) != 0 {
+		t.Fatalf("removed rules came back: %+v", stored[0].ServiceAccount)
 	}
 }
 

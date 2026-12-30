@@ -19,6 +19,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/constants"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
+	"github.com/eclipse-iofog/edgelet/internal/serviceaccount"
 	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/volumemount"
@@ -382,5 +383,98 @@ func TestPendingDeprovisionIsIgnoredOnProvisionedNode(t *testing.T) {
 	requireMarkerGone(t, fa.pendingDeprovisionPath())
 	if eng.removed.Load() || volumemount.GetInstance().GetVolumeMountByName("old-secret") == nil {
 		t.Error("a provisioned node was cleaned")
+	}
+}
+
+// Provisioning the same node again replaces its key. Running microservices need a token with the
+// new key before Edgelet asks the Controller for the lists.
+func TestProvisionAgainRenewsTokensBeforeLoadingData(t *testing.T) {
+	fa := newReprovisionTestAgent(t, newSlowStopEngine())
+	cfg := config.GetInstance()
+	cfg.IOFogUUID = "agent-new"
+	oldKey := testProvisionPrivateKeyBase64(t)
+	if err := store.GetInstance().UpsertAgentPrivateKey(oldKey); err != nil {
+		t.Fatal(err)
+	}
+	cfg.PrivateKey = oldKey
+	auth.GetJWTManager().Reset()
+
+	running := []*models.Microservice{models.NewMicroservice("ms-running", "router:latest")}
+	fa.setLatestMicroservices(running)
+	tokens := serviceaccount.GetInstance()
+	if err := tokens.ReconcileManagedMicroservices(running); err != nil {
+		t.Fatal(err)
+	}
+	readToken := func() string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(tokens.ProjectionDir("ms-running"), "token"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	oldToken := readToken()
+
+	checked := false
+	fa.loadInitialControllerDataHook = func(bool) {
+		checked = true
+		if _, err := auth.ValidateEdgeletAPIJWT(oldToken); err == nil {
+			t.Error("the token with the old key is still valid")
+		}
+		if _, err := auth.ValidateEdgeletAPIJWT(readToken()); err != nil {
+			t.Errorf("the token on disk is not valid after provisioning: %v", err)
+		}
+	}
+	if err := fa.Provision("key"); err != nil {
+		t.Fatal(err)
+	}
+	if !checked {
+		t.Fatal("Provision did not load the initial data")
+	}
+}
+
+// Versions up to v1.1.5 stored the list without service accounts.
+func TestStoredListKeepsPermissionsOfActiveTokens(t *testing.T) {
+	fa := newReprovisionTestAgent(t, newSlowStopEngine())
+	key := testProvisionPrivateKeyBase64(t)
+	if err := store.GetInstance().UpsertAgentPrivateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	config.GetInstance().PrivateKey = key
+	auth.GetJWTManager().Reset()
+
+	ms := models.NewMicroservice("ms-running", "router:latest")
+	if err := saveControllerMicroservicesToStore([]*models.Microservice{ms}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetInstance().Conn().Exec(`UPDATE controller_microservices SET service_account = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	ms.ServiceAccount = &models.ServiceAccount{Name: "router", Rules: []models.ServiceAccountRule{{
+		APIGroups: []string{"edgelet.iofog.org/v1"}, Resources: []string{"microservices/config/self"}, Verbs: []string{"get"},
+	}}}
+	if err := serviceaccount.GetInstance().ReconcileManagedMicroservices([]*models.Microservice{ms}); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := fa.loadMicroservices(true)
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("loaded %d microservices, error %v", len(loaded), err)
+	}
+	if sa := loaded[0].ServiceAccount; sa == nil || len(sa.Rules) != 1 {
+		t.Fatalf("service account after loading the stored list = %+v", sa)
+	}
+
+	// The Controller took the service account away, and Edgelet stopped before it renewed the token.
+	ms.ServiceAccount = nil
+	if err := saveControllerMicroservicesToStore([]*models.Microservice{ms}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = fa.loadMicroservices(true)
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("loaded %d microservices, error %v", len(loaded), err)
+	}
+	if sa := loaded[0].ServiceAccount; sa == nil || len(sa.Rules) != 0 {
+		t.Fatalf("removed permissions came back: %+v", sa)
 	}
 }

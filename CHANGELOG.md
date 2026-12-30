@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Microservice tokens after a repeated provisioning:** when a node is provisioned again, for example by a deploy with `potctl` or `iofogctl`, its microservices get a new token at once. Before, Edgelet answered their API requests with 401 until it had loaded all lists from the Controller, which took several seconds. The router of a Controller node started later for this reason.
+- **Microservice permissions after an upgrade from v1.1.5 or earlier:** microservices keep their permissions on the Edgelet API at the first start of the new version, if the old version reached the Controller since its last start. Before, Edgelet answered them with 403 until it reached the Controller. On a Controller node this delayed the router.
+
 ## [v1.2.0]
 
 ### Added
