@@ -56,7 +56,7 @@ func TestControllerMicroserviceServiceAccountFollowsLastSave(t *testing.T) {
 	if got := loadOneServiceAccount(t, db, "ms-1"); !reflect.DeepEqual(got, routerServiceAccount()) {
 		t.Fatalf("service account = %+v", got)
 	}
-	if got := loadOneServiceAccount(t, db, "ms-2"); got != nil {
+	if got := loadOneServiceAccount(t, db, "ms-2"); got == nil || len(got.Rules) != 0 {
 		t.Fatalf("microservice without service account got %+v", got)
 	}
 
@@ -68,7 +68,7 @@ func TestControllerMicroserviceServiceAccountFollowsLastSave(t *testing.T) {
 	}
 	ms.ServiceAccount = nil
 	save()
-	if got := loadOneServiceAccount(t, db, "ms-1"); got != nil {
+	if got := loadOneServiceAccount(t, db, "ms-1"); got == nil || len(got.Rules) != 0 {
 		t.Fatalf("removed service account is still stored: %+v", got)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/modelpull"
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
+	"github.com/eclipse-iofog/edgelet/internal/serviceaccount"
 	"github.com/eclipse-iofog/edgelet/internal/statusreporter"
 	"github.com/eclipse-iofog/edgelet/internal/store"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
@@ -703,6 +704,7 @@ func (fa *FieldAgent) Provision(key string) error {
 	// Extract UUID, private key, and namespace from result and save to config
 	cfg := config.GetInstance()
 	updated := false
+	previousUUID := cfg.IOFogUUID
 
 	if uuid, ok := result["uuid"].(string); ok && uuid != "" {
 		if uuid != cfg.IOFogUUID {
@@ -765,6 +767,10 @@ func (fa *FieldAgent) Provision(key string) error {
 	if _, err := fa.refreshAPIClient(); err != nil {
 		logging.LogError(moduleName, "Failed to recreate API client after provisioning", err)
 		return fmt.Errorf("provisioning succeeded but failed to recreate API client: %w", err)
+	}
+
+	if cfg.IOFogUUID == previousUUID {
+		fa.renewServiceAccountTokens()
 	}
 
 	// Test JWT generation to ensure it works
@@ -1145,6 +1151,22 @@ func (fa *FieldAgent) clearLiteRuntimeArtifactsOnDeprovision(preserveLocal bool,
 		}()
 	}
 	logging.LogDebug(moduleName, "Finished lite runtime artifact prune on deprovision")
+}
+
+// renewServiceAccountTokens signs the tokens of the running microservices with the key of a new
+// provisioning. The old tokens are invalid from now on, and the microservice list, which also
+// renews them, is loaded only after several requests to the Controller.
+func (fa *FieldAgent) renewServiceAccountTokens() {
+	// A list that is being loaded must not be followed by the older one.
+	fa.loadMicroservicesMu.Lock()
+	defer fa.loadMicroservicesMu.Unlock()
+	microservices := fa.GetLatestMicroservices()
+	if len(microservices) == 0 {
+		return
+	}
+	if err := serviceaccount.GetInstance().ReconcileManagedMicroservices(microservices); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Failed to renew service-account tokens after provisioning: %v", err))
+	}
 }
 
 // Update updates the FieldAgent when configuration changes.

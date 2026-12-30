@@ -175,14 +175,15 @@ func insertMicroservice(tx *sql.Tx, ms *models.Microservice) error {
 		return fmt.Errorf("marshal tmpfs: %w", err)
 	}
 
-	var serviceAccountJSON *string
-	if ms.ServiceAccount != nil {
-		b, err := json.Marshal(ms.ServiceAccount)
-		if err != nil {
-			return fmt.Errorf("marshal service account: %w", err)
-		}
-		s := string(b)
-		serviceAccountJSON = &s
+	// An empty service account means that the Controller sent none. NULL is left for rows of
+	// older versions, which did not store it.
+	serviceAccount := ms.ServiceAccount
+	if serviceAccount == nil {
+		serviceAccount = &models.ServiceAccount{}
+	}
+	serviceAccountJSON, err := json.Marshal(serviceAccount)
+	if err != nil {
+		return fmt.Errorf("marshal service account: %w", err)
 	}
 
 	_, err = tx.Exec(`INSERT OR REPLACE INTO controller_microservices (
@@ -216,7 +217,7 @@ func insertMicroservice(tx *sql.Tx, ms *models.Microservice) error {
 		encodeOptionalArgv(ms.Entrypoint), encodeOptionalArgv(ms.Commands), ms.RunAsGroup,
 		boolToInt(ms.ReadOnlyRootFilesystem),
 		ms.Cpus, ms.MemoryReservation, ms.MemorySwap, ms.ShmSize, ms.WorkingDir,
-		groupsJSON, serviceAccountJSON, time.Now().Unix(),
+		groupsJSON, string(serviceAccountJSON), time.Now().Unix(),
 	)
 	return err
 }
