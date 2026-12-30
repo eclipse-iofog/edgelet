@@ -26,6 +26,7 @@ import (
 	"github.com/eclipse-iofog/edgelet-kube/internal/servicelb"
 	"github.com/eclipse-iofog/edgelet-kube/internal/stage"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -146,6 +147,7 @@ func returned(group *sync.WaitGroup, limit time.Duration) bool {
 // Start itself stops everything when it returns an error. Failed of the
 // returned Runtime names a component that ends later.
 func Start(ctx context.Context, cfg Config) (*Runtime, error) {
+	rest.SetDefaultWarningHandlerWithContext(&warningsOnce{})
 	if err := requireServer(cfg.Server); err != nil {
 		return nil, err
 	}
