@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,7 +98,12 @@ type execTestEngine struct {
 	container         *engine.Container
 	assignedExecID    string
 	startNeverRunning bool
-	lastStartExecID   atomic.Value // string
+	endsAtOnce        bool // the process ends before anyone sees it running
+	startErr          error
+	statusErr         error
+	statusOnce        sync.Once
+	statusCalled      chan struct{} // the process ends at the first check
+	lastStartExecID   atomic.Value  // string
 }
 
 func (e *execTestEngine) Init(_ engine.EngineConfig) error { return nil }
@@ -160,13 +166,23 @@ func (e *execTestEngine) StartExecSession(execID string, _ io.Reader, _, _ io.Wr
 	if e.startDelay > 0 {
 		time.Sleep(e.startDelay)
 	}
-	if !e.startNeverRunning {
-		e.running.Store(true)
+	if e.startNeverRunning {
+		select {} // the session hangs
 	}
-	return nil
+	if e.statusCalled != nil {
+		<-e.statusCalled
+	}
+	if e.endsAtOnce || e.startErr != nil {
+		return e.startErr
+	}
+	e.running.Store(true)
+	select {} // the shell stays open
 }
 func (e *execTestEngine) GetExecSessionStatus(_ string) (bool, error) {
-	return e.running.Load(), nil
+	if e.statusCalled != nil {
+		e.statusOnce.Do(func() { close(e.statusCalled) })
+	}
+	return e.running.Load(), e.statusErr
 }
 func (e *execTestEngine) GetExecSessionExitCode(_ string) (int, error) {
 	return 0, errors.New("unavailable")
@@ -315,6 +331,66 @@ func TestCreateControllerExecSession_StartTimeoutReleasesRegistry(t *testing.T) 
 	}
 	if eng.stopCalls.Load() == 0 {
 		t.Fatal("expected StopExecSession on timeout")
+	}
+}
+
+func TestCreateExecSession_EndsBeforeFirstCheck(t *testing.T) {
+	startErr := errors.New("no such file or directory")
+	create := map[string]func(*ProcessManager, ExecSessionCallbackInterface) error{
+		"controller": func(pm *ProcessManager, cb ExecSessionCallbackInterface) error {
+			return pm.CreateControllerExecSession("sess", "ms-1", containerexec.ShellCommandInteractive(), cb)
+		},
+		"local": func(pm *ProcessManager, cb ExecSessionCallbackInterface) error {
+			return pm.CreateLocalExecSession("sess", "ms-1", containerexec.ShellCommandInteractive(), true, cb)
+		},
+	}
+	tests := []struct {
+		name string
+		eng  *execTestEngine
+		want error
+	}{
+		{name: "completed", eng: &execTestEngine{endsAtOnce: true}},
+		{name: "completed while the status is gone", eng: &execTestEngine{endsAtOnce: true, statusCalled: make(chan struct{}), statusErr: errors.New("process not found")}},
+		{name: "failed", eng: &execTestEngine{startErr: startErr}, want: startErr},
+	}
+	for owner, createSession := range create {
+		for _, tt := range tests {
+			t.Run(owner+" "+tt.name, func(t *testing.T) {
+				pm := newExecTestProcessManager(tt.eng)
+				var reported error
+				start := time.Now()
+				err := createSession(pm, &mockExecCallback{onError: func(err error) { reported = err }})
+				if elapsed := time.Since(start); elapsed > 5*time.Second {
+					t.Fatalf("waited %v for a session that had ended", elapsed)
+				}
+				if !errors.Is(err, tt.want) {
+					t.Fatalf("error = %v, want %v", err, tt.want)
+				}
+				if failed := errors.Is(err, ErrExecSessionFailed); failed != (tt.want != nil) {
+					t.Fatalf("ErrExecSessionFailed = %v for %v", failed, err)
+				}
+				if !errors.Is(reported, tt.want) {
+					t.Fatalf("callback got %v, want %v", reported, tt.want)
+				}
+				// A completed session stays until its owner releases it, a failed one does not.
+				if _, ok := pm.GetSession("sess"); ok != (tt.want == nil) {
+					t.Fatalf("session registered = %v", ok)
+				}
+			})
+		}
+	}
+}
+
+func TestCreateControllerExecSession_StatusErrorOfLiveSession(t *testing.T) {
+	statusErr := errors.New("engine unavailable")
+	eng := &execTestEngine{startNeverRunning: true, statusErr: statusErr}
+	pm := newExecTestProcessManager(eng)
+	err := pm.CreateControllerExecSession("sess", "ms-1", []string{"sh"}, &mockExecCallback{})
+	if !errors.Is(err, statusErr) {
+		t.Fatalf("error = %v, want %v", err, statusErr)
+	}
+	if _, ok := pm.GetSession("sess"); ok || eng.stopCalls.Load() == 0 {
+		t.Fatal("expected the session stopped and removed")
 	}
 }
 

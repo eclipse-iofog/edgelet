@@ -261,6 +261,71 @@ func TestHandleCreateExecSession_ExecStartTimeout(t *testing.T) {
 	}
 }
 
+func TestHandleCreateExecSession_ShellThatEndsAtOnce(t *testing.T) {
+	tests := []struct {
+		name    string
+		command error
+		want    int
+	}{
+		{name: "completed", want: http.StatusOK},
+		{name: "no shell", command: errors.New("no such file or directory"), want: http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := &execAPITestEngine{command: func(io.Reader, io.Writer, io.Writer) error { return tt.command }}
+			handler, msSelector := setupExecAPITest(t, eng)
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/ms/"+msSelector+"/exec/sessions", bytes.NewBufferString(`{}`))
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			handler.HandleMicroservices(rec, req)
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Fatalf("waited %v", elapsed)
+			}
+			if rec.Code != tt.want {
+				t.Fatalf("status = %d, want %d, body=%s", rec.Code, tt.want, rec.Body.String())
+			}
+			if tt.command != nil && !strings.Contains(rec.Body.String(), tt.command.Error()) {
+				t.Fatalf("the answer does not name the cause: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandleAttachExecSessionWS_ShellThatEndsAtOnceWithOutput(t *testing.T) {
+	eng := &execAPITestEngine{exitCode: 3, command: func(_ io.Reader, stdout, _ io.Writer) error {
+		_, err := io.WriteString(stdout, "no shell")
+		return err
+	}}
+	handler, msSelector := setupExecAPITest(t, eng)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/ms/"+msSelector+"/exec/sessions", bytes.NewBufferString(`{}`))
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	handler.HandleMicroservices(rec, req)
+	if elapsed := time.Since(start); elapsed > 5*time.Second || rec.Code != http.StatusOK {
+		t.Fatalf("status = %d after %v, body=%s", rec.Code, elapsed, rec.Body.String())
+	}
+	sessionID, ok := decodeExecSuccessData(t, rec)["sessionId"].(string)
+	if !ok {
+		t.Fatalf("no session id: %s", rec.Body.String())
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.handleAttachExecSessionWS(w, r, msSelector, sessionID)
+	}))
+	t.Cleanup(srv.Close)
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	_ = resp.Body.Close()
+	t.Cleanup(func() { _ = conn.Close() })
+	stdout, _, result := readExecForTest(t, conn)
+	if stdout != "no shell" || result["exitCode"] != float64(3) {
+		t.Fatalf("stdout = %q, result = %v", stdout, result)
+	}
+}
+
 func TestHandleCreateExecSession_OneShotReturnsPending(t *testing.T) {
 	eng := &execAPITestEngine{neverReady: true}
 	handler, msSelector := setupExecAPITest(t, eng)

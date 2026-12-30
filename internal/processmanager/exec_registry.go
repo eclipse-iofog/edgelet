@@ -32,6 +32,9 @@ var (
 	ErrExecSessionOwnerMismatch = errors.New("exec session owner mismatch")
 	ErrExecSessionDuplicate     = errors.New("exec session already registered")
 	ErrExecStartTimeout         = errors.New("exec start timeout")
+	// ErrExecSessionFailed means that the session ended with an error during its
+	// start. The callback has got the error already.
+	ErrExecSessionFailed = errors.New("exec session failed")
 )
 
 // ExecSessionRegistry tracks interactive exec sessions keyed by wire sessionId.
