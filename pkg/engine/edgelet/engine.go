@@ -1406,6 +1406,14 @@ func (e *Engine) GetContainerStats(containerID string) (*engine.ContainerStats, 
 	statsCtx, cancel := context.WithTimeout(e.ctx(), 2*time.Second)
 	defer cancel()
 
+	if cpuUsec, memory, err := e.cgroupUsage(statsCtx, containerID); err == nil {
+		return &engine.ContainerStats{
+			CPUUsage:    e.cpuPercent(containerID, cpuUsec, time.Now()),
+			MemoryUsage: memory,
+		}, nil
+	}
+
+	// The cgroup cannot be read on this host. The shim of the container can know it.
 	resp, err := e.client.TaskService().Metrics(statsCtx, &tasks.MetricsRequest{Filters: []string{"id==" + containerID}})
 	if err != nil {
 		return nil, fmt.Errorf("get metrics for %s: %w", containerID, errgrpc.ToNative(err))
