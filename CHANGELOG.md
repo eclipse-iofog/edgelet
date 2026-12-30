@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **Microservice tokens after a repeated provisioning:** when a node is provisioned again, for example by a deploy with `potctl` or `iofogctl`, its microservices get a new token at once. Before, Edgelet answered their API requests with 401 until it had loaded all lists from the Controller, which took several seconds. The router of a Controller node started later for this reason.
-- **Microservice permissions after an upgrade from v1.1.5 or earlier:** microservices keep their permissions on the Edgelet API at the first start of the new version, if the old version reached the Controller since its last start. Before, Edgelet answered them with 403 until it reached the Controller. On a Controller node this delayed the router.
-
 ## [v1.2.0]
 
 ### Added
@@ -101,6 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Disk use:** a model or Knowledge that several microservices use is counted once in `diskUsage`. Before, it was counted again for each of them, so a node could report a disk limit violation that did not exist. A microservice with models or Knowledge no longer causes database writes at every check when nothing changed.
 - **Start after a reboot:** microservices now start in parallel, instead of one after the other: up to four from the Controller and up to four from `edgelet deploy` at a time. On a node without a Controller, they start as soon as Edgelet is ready; before, Edgelet waited for its next check, up to 5 seconds. Microservices from the Controller keep the order of their schedule: those with a later schedule start after the ones before them.
 - **Number of running microservices:** `runningMicroservices` in `edgelet system status` follows a start or stop within seconds. Before, it could be up to a minute behind, for example 0 right after a start.
+- **Microservice tokens after a repeated provisioning:** when a node is provisioned again, for example by a deploy with `potctl` or `iofogctl`, its microservices get a new token at once. Before, Edgelet answered their API requests with 401 until it had loaded all lists from the Controller, which took several seconds. The router of a Controller node started later for this reason.
+- **Microservice permissions after an upgrade from v1.1.5 or earlier:** microservices keep their permissions on the Edgelet API at the first start of the new version, if the old version reached the Controller since its last start. Before, Edgelet answered them with 403 until it reached the Controller. On a Controller node this delayed the router.
 
 ### Changed
 
