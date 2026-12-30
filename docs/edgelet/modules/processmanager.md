@@ -64,7 +64,7 @@ A workload is reconciled when:
 
 A full compare of every workload runs every 5 minutes with the embedded engine and a healthy event stream, and about once a minute with Docker or Podman. In between, Edgelet asks the embedded engine once a minute which containers run, and reconciles the workloads that do not run as configured.
 
-With the embedded engine and a healthy event stream, an idle workload is not inspected every 5 seconds. If the event stream is down, inspection returns to every 5 seconds until the stream is healthy. Docker and Podman still check running-or-not every 5 seconds; a container that is not running is reconciled on that check. CPU and memory on status refresh about every 10 seconds, on `containerStatsLoop()`, separate from reconcile.
+With the embedded engine and a healthy event stream, an idle workload is not inspected every 5 seconds. If the event stream is down, inspection returns to every 5 seconds until the stream is healthy. Docker and Podman still check running-or-not every 5 seconds; a container that is not running is reconciled on that check. CPU and memory on status refresh about every 10 seconds, on `containerStatsLoop()`, separate from reconcile. The embedded engine reads them from the cgroup of the container and asks containerd only when it cannot read the cgroup.
 
 When a pass has work, due workloads run in this order:
 
