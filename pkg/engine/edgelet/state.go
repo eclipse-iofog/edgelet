@@ -38,10 +38,11 @@ type containerState struct {
 type stateStore struct {
 	mu    sync.RWMutex
 	items map[string]*containerState
+	usage map[string]usageFiles
 }
 
 func newStateStore() *stateStore {
-	return &stateStore{items: make(map[string]*containerState)}
+	return &stateStore{items: make(map[string]*containerState), usage: make(map[string]usageFiles)}
 }
 
 func (s *stateStore) get(id string) (*containerState, bool) {
@@ -61,6 +62,25 @@ func (s *stateStore) delete(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.items, id)
+	delete(s.usage, id)
+}
+
+func (s *stateStore) usageFiles(id string) (usageFiles, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	files, ok := s.usage[id]
+	return files, ok
+}
+
+// setUsageFiles remembers the files of a container. nil forgets them.
+func (s *stateStore) setUsageFiles(id string, files *usageFiles) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if files == nil {
+		delete(s.usage, id)
+		return
+	}
+	s.usage[id] = *files
 }
 
 // stateFromLabels reconstructs a containerState from containerd container labels.

@@ -50,8 +50,12 @@ func (pm *ProcessManager) sampleRunningContainerStats() {
 			items = append(items, running{uuid: uuid, cid: cid})
 		}
 	})
+	if len(items) == 0 {
+		return
+	}
+	unregistered := unregisteredControllerUUID()
 	for _, item := range items {
-		if !pm.shouldSampleContainerStats(item.uuid) {
+		if unregistered != "" && strings.TrimSpace(item.uuid) == unregistered {
 			continue
 		}
 		stats, err := pm.engine.GetContainerStats(item.cid)
@@ -69,13 +73,12 @@ func (pm *ProcessManager) sampleRunningContainerStats() {
 	}
 }
 
-func (pm *ProcessManager) shouldSampleContainerStats(uuid string) bool {
+// unregisteredControllerUUID returns the UUID of the local Controller while it is
+// not registered. Its usage is not sampled until then.
+func unregisteredControllerUUID() string {
 	item, found, err := store.GetInstance().GetSystemControlPlane()
-	if err != nil || !found || item == nil {
-		return true
+	if err != nil || !found || item == nil || item.ControllerRegistered {
+		return ""
 	}
-	if strings.TrimSpace(item.ControllerUUID) != strings.TrimSpace(uuid) {
-		return true
-	}
-	return item.ControllerRegistered
+	return strings.TrimSpace(item.ControllerUUID)
 }
