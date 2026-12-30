@@ -80,7 +80,9 @@ If the shell does not become ready within 15 seconds, the API returns HTTP 504 w
 Error[EXEC_START_TIMEOUT]: Interactive shell did not start within 15 seconds. Retry `edgelet ms exec`; if the problem persists, check microservice and engine logs.
 ```
 
-Common causes: container not running, image missing `/bin/sh`, engine overload, or stale containerd exec state after a prior crash.
+Common causes: engine overload, or stale containerd exec state after a prior crash.
+
+A shell that can't start, for example because the image has no `/bin/sh`, does not wait for the timeout. With the embedded engine, the API returns HTTP 500 with the cause. Docker and Podman report the cause as output of the session.
 
 ## Controller-initiated exec
 

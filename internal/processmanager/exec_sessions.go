@@ -13,16 +13,43 @@ import (
 	"github.com/eclipse-iofog/edgelet/pkg/engine"
 )
 
+// execStartCheckInterval is the time between two checks whether a session runs.
+const execStartCheckInterval = 100 * time.Millisecond
+
 type execCallbackWrapper struct {
 	inner          ExecSessionCallbackInterface
 	onErrorCleanup func()
 	once           sync.Once
+	outputOnce     sync.Once
+	output         chan struct{} // closed at the first output
 }
 
-func (w *execCallbackWrapper) GetStdinReader() io.Reader  { return w.inner.GetStdinReader() }
-func (w *execCallbackWrapper) GetStdoutWriter() io.Writer { return w.inner.GetStdoutWriter() }
-func (w *execCallbackWrapper) GetStderrWriter() io.Writer { return w.inner.GetStderrWriter() }
-func (w *execCallbackWrapper) IsRunning() bool            { return w.inner.IsRunning() }
+// execOutputNotifier reports the first output, before it waits for the reader.
+type execOutputNotifier struct {
+	io.Writer
+	callback *execCallbackWrapper
+}
+
+func (n *execOutputNotifier) Write(p []byte) (int, error) {
+	n.callback.outputOnce.Do(func() { close(n.callback.output) })
+	return n.Writer.Write(p)
+}
+
+func (w *execCallbackWrapper) notifyOutput(out io.Writer) io.Writer {
+	if out == nil {
+		return nil
+	}
+	return &execOutputNotifier{Writer: out, callback: w}
+}
+
+func (w *execCallbackWrapper) GetStdinReader() io.Reader { return w.inner.GetStdinReader() }
+func (w *execCallbackWrapper) GetStdoutWriter() io.Writer {
+	return w.notifyOutput(w.inner.GetStdoutWriter())
+}
+func (w *execCallbackWrapper) GetStderrWriter() io.Writer {
+	return w.notifyOutput(w.inner.GetStderrWriter())
+}
+func (w *execCallbackWrapper) IsRunning() bool { return w.inner.IsRunning() }
 
 func (w *execCallbackWrapper) OnComplete() {
 	w.inner.OnComplete()
@@ -33,14 +60,13 @@ func (w *execCallbackWrapper) OnError(err error) {
 	w.inner.OnError(err)
 }
 
-func wrapExecCallback(callback ExecSessionCallbackInterface, cleanup func()) ExecSessionCallbackInterface {
+// wrapExecCallback also returns a channel that is closed at the first output.
+func wrapExecCallback(callback ExecSessionCallbackInterface, cleanup func()) (ExecSessionCallbackInterface, <-chan struct{}) {
 	if callback == nil {
-		return nil
+		return nil, nil
 	}
-	if cleanup == nil {
-		return callback
-	}
-	return &execCallbackWrapper{inner: callback, onErrorCleanup: cleanup}
+	w := &execCallbackWrapper{inner: callback, onErrorCleanup: cleanup, output: make(chan struct{})}
+	return w, w.output
 }
 
 func (pm *ProcessManager) ensureExecRegistry() *ExecSessionRegistry {
@@ -50,7 +76,8 @@ func (pm *ProcessManager) ensureExecRegistry() *ExecSessionRegistry {
 	return pm.execRegistry
 }
 
-// CreateControllerExecSession registers a controller exec session, starts the shell, and blocks until running or timeout.
+// CreateControllerExecSession registers a controller exec session, starts the shell, and blocks
+// until it runs, has ended already, or the start times out. With ErrExecSessionFailed the callback has got the error.
 func (pm *ProcessManager) CreateControllerExecSession(sessionID, msUUID string, command []string, callback ExecSessionCallbackInterface) error {
 	return pm.createRegistryExecSession(sessionID, msUUID, ExecOwnerController, runtimeExecIDController, command, true, callback, true)
 }
@@ -109,7 +136,7 @@ func (pm *ProcessManager) createRegistryExecSession(
 	releaseOnFailure := func() {
 		registry.Remove(sessionID)
 	}
-	wrapped := wrapExecCallback(callback, releaseOnFailure)
+	wrapped, output := wrapExecCallback(callback, releaseOnFailure)
 
 	engineExecID, err := pm.prepareAndCreateExec(container.ID, execIDHint, command, tty)
 	if err != nil {
@@ -118,13 +145,13 @@ func (pm *ProcessManager) createRegistryExecSession(
 	}
 	registry.SetRuntimeExecID(sessionID, engineExecID)
 
-	pm.launchExecSessionIO(engineExecID, wrapped)
+	ended := pm.launchExecSessionIO(engineExecID, wrapped)
 
 	if !syncStart {
 		return nil
 	}
 
-	if err := pm.waitExecSessionRunning(engineExecID, execStartGateDuration()); err != nil {
+	if err := pm.waitExecSessionStarted(engineExecID, ended, output, execStartGateDuration()); err != nil {
 		_ = pm.engine.StopExecSession(engineExecID)
 		releaseOnFailure()
 		return err
@@ -195,11 +222,14 @@ func (pm *ProcessManager) prepareAndCreateExec(containerID, execIDHint string, c
 	return engineExecID, nil
 }
 
-func (pm *ProcessManager) launchExecSessionIO(runtimeExecID string, callback ExecSessionCallbackInterface) {
+// launchExecSessionIO runs the session in the background. The returned channel gets
+// the result once the session has ended and the callback has been told.
+func (pm *ProcessManager) launchExecSessionIO(runtimeExecID string, callback ExecSessionCallbackInterface) <-chan error {
 	pm.engineMu.RLock()
 	eng := pm.engine
 	pm.engineMu.RUnlock()
 
+	ended := make(chan error, 1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -209,31 +239,48 @@ func (pm *ProcessManager) launchExecSessionIO(runtimeExecID string, callback Exe
 		if callback == nil || eng == nil {
 			return
 		}
-		if err := eng.StartExecSession(
+		err := eng.StartExecSession(
 			runtimeExecID,
 			callback.GetStdinReader(),
 			callback.GetStdoutWriter(),
 			callback.GetStderrWriter(),
-		); err != nil {
+		)
+		if err != nil {
 			pm.logger.Errorf("Exec session %s I/O error: %v", runtimeExecID, err)
 			callback.OnError(err)
 		} else {
 			callback.OnComplete()
 		}
+		ended <- err
 	}()
+	return ended
 }
 
-func (pm *ProcessManager) waitExecSessionRunning(runtimeExecID string, timeout time.Duration) error {
+// waitExecSessionStarted waits until the session runs. A session that is over before
+// a check saw it running has started too, unless it ended with an error. So has one
+// with output: a local session can't end before a client attaches and reads it.
+func (pm *ProcessManager) waitExecSessionStarted(runtimeExecID string, ended <-chan error, output <-chan struct{}, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		running, err := pm.engine.GetExecSessionStatus(runtimeExecID)
-		if err != nil {
-			return err
-		}
-		if running {
+		running, statusErr := pm.engine.GetExecSessionStatus(runtimeExecID)
+		if statusErr == nil && running {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case err := <-ended:
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrExecSessionFailed, err)
+			}
+			return nil
+		case <-output:
+			return nil
+		case <-time.After(execStartCheckInterval):
+		}
+		// The status of a session that is just ending can be gone already, so an
+		// error counts only when the session has not ended since.
+		if statusErr != nil {
+			return statusErr
+		}
 	}
 	return fmt.Errorf("%w after %s", ErrExecStartTimeout, timeout)
 }

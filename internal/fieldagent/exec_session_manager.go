@@ -2,6 +2,7 @@ package fieldagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -223,6 +224,7 @@ func (esm *ExecSessionManager) startExecSessionLocked(session *ExecSession) {
 	if wsHandler.needsResetBeforeConnect() {
 		wsHandler.Reset()
 	}
+	wsHandler.ended.Store(false)
 	esm.mu.Unlock()
 	if err := wsHandler.Connect(); err != nil {
 		esm.mu.Lock()
@@ -233,6 +235,13 @@ func (esm *ExecSessionManager) startExecSessionLocked(session *ExecSession) {
 	err := pm.CreateControllerExecSession(sessionID, msUUID, command, callback)
 	esm.mu.Lock()
 
+	if errors.Is(err, processmanager.ErrExecSessionFailed) {
+		// The controller gets the close message from the callback, at the latest
+		// after the activation, and then removes the session. Closing the connection
+		// here could come before the controller has set it up.
+		logging.LogWarn(execSessionManagerModuleName, fmt.Sprintf("Exec session ended during its start: sessionId=%s, microserviceUuid=%s: %v", sessionID, msUUID, err))
+		return
+	}
 	if err != nil {
 		logging.LogError(execSessionManagerModuleName, fmt.Sprintf("Failed to create controller exec session: %s", sessionID), err)
 		esm.stopExecSessionLocked(sessionID)
