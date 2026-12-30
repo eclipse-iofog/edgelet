@@ -292,16 +292,14 @@ func (c *ExecSessionCallback) OnError(err error) {
 }
 
 // notifyShellExit tells the controller the PTY process has ended so the client
-// can restore its local terminal. Bytes are not written to the shell.
+// can restore its local terminal. Bytes are not written to the shell. Without an
+// active connection, the controller gets the message after the next activation.
 func (c *ExecSessionCallback) notifyShellExit() {
 	c.mu.RLock()
 	handler := c.webSocketHandler
 	c.mu.RUnlock()
-	if handler == nil || !handler.IsConnected() || !handler.IsActive() {
-		return
-	}
-	if err := handler.SendMessage(ExecTypeClose, []byte{}); err != nil {
-		logging.LogWarn(execCallbackModuleName, fmt.Sprintf("Failed to notify exec session close: %v", err))
+	if handler != nil {
+		handler.markEnded()
 	}
 }
 

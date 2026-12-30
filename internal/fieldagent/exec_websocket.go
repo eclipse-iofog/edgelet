@@ -38,6 +38,10 @@ const (
 	execResizeRetryInterval       = 200 * time.Millisecond
 )
 
+// execCloseAnswerTimeout is how long the controller may take to end a session after
+// the close message. Then Edgelet ends the connection, so that the user does not hang.
+var execCloseAnswerTimeout = 10 * time.Second
+
 var errExecResizeNotReady = errors.New("exec session is not ready to resize")
 
 type resizeReq struct {
@@ -89,6 +93,9 @@ type ExecSessionWebSocketHandler struct {
 	isActive           atomic.Bool
 	state              atomic.Value // ConnectionState
 	outputBuffer       chan execFrame
+	flushMu            sync.Mutex  // Keeps buffered frames in order, guards closeSent
+	ended              atomic.Bool // The shell has ended; survives Reset
+	closeSent          bool        // On the current connection
 	bufferedSize       atomic.Int64
 	bufferedFrames     atomic.Int32
 	ctx                context.Context
@@ -194,6 +201,9 @@ func (h *ExecSessionWebSocketHandler) resetLocked() {
 	h.isActive.Store(false)
 	h.state.Store(StateDisconnected)
 	drainExecOutputBuffer(h)
+	h.flushMu.Lock()
+	h.closeSent = false
+	h.flushMu.Unlock()
 	h.resizeMu.Lock()
 	h.resizeCh = nil
 	h.resizeMu.Unlock()
@@ -313,8 +323,17 @@ func (h *ExecSessionWebSocketHandler) SendMessage(msgType byte, data []byte) err
 	if !h.isConnected.Load() || !h.isActive.Load() {
 		logging.LogDebug(execWebSocketModuleName, fmt.Sprintf("Buffering output while connection is not active: connected=%v active=%v type=%d length=%d",
 			h.isConnected.Load(), h.isActive.Load(), msgType, len(data)))
-		return h.bufferOutput(msgType, data)
+		if err := h.bufferOutput(msgType, data); err != nil {
+			return err
+		}
+		// The activation may have emptied the buffer just before this frame.
+		if h.isConnected.Load() && h.isActive.Load() {
+			h.flushBuffer()
+		}
+		return nil
 	}
+	// Earlier output goes first, or a close frame could overtake it.
+	h.flushBuffer()
 	return h.writeOutboundMessage(msgType, data)
 }
 
@@ -825,7 +844,10 @@ func (h *ExecSessionWebSocketHandler) activateIfPending() {
 	}
 }
 
+// flushBuffer sends the buffered output and, when the shell has ended, the close message.
 func (h *ExecSessionWebSocketHandler) flushBuffer() {
+	h.flushMu.Lock()
+	defer h.flushMu.Unlock()
 	for {
 		select {
 		case frame := <-h.outputBuffer:
@@ -835,9 +857,42 @@ func (h *ExecSessionWebSocketHandler) flushBuffer() {
 				logging.LogError(execWebSocketModuleName, "Failed to send buffered message", err)
 			}
 		default:
+			h.sendCloseLocked()
 			return
 		}
 	}
+}
+
+// markEnded tells the controller that the shell has ended, now or after the next
+// activation, also on a new connection.
+func (h *ExecSessionWebSocketHandler) markEnded() {
+	h.ended.Store(true)
+	if h.isConnected.Load() && h.isActive.Load() {
+		h.flushBuffer()
+	}
+}
+
+// sendCloseLocked sends the close message once per connection. Call it with flushMu held.
+func (h *ExecSessionWebSocketHandler) sendCloseLocked() {
+	if !h.ended.Load() || h.closeSent {
+		return
+	}
+	if err := h.writeOutboundMessage(ExecTypeClose, []byte{}); err != nil {
+		logging.LogWarn(execWebSocketModuleName, fmt.Sprintf("Failed to notify exec session close: %v", err))
+		return
+	}
+	h.closeSent = true
+	h.connMu.RLock()
+	conn := h.conn
+	h.connMu.RUnlock()
+	time.AfterFunc(execCloseAnswerTimeout, func() {
+		h.connMu.RLock()
+		open := h.conn != nil && h.conn == conn
+		h.connMu.RUnlock()
+		if open {
+			h.handleSessionClose()
+		}
+	})
 }
 
 func (h *ExecSessionWebSocketHandler) gracefulCloseTransportLocked(reason string) {

@@ -132,6 +132,9 @@ func (fa *FieldAgent) loadMicroservicesLocked(fromFile bool) ([]*models.Microser
 		}
 		logging.LogDebug(moduleName, fmt.Sprintf("Loaded %d microservices from store", len(stored)))
 		microserviceList = stored
+		if err := serviceaccount.GetInstance().RestoreServiceAccounts(microserviceList); err != nil {
+			logging.LogWarn(moduleName, fmt.Sprintf("Failed to restore service accounts from their tokens: %v", err))
+		}
 	} else {
 		// Load from controller
 		logging.LogDebug(moduleName, "Loading microservices from controller")

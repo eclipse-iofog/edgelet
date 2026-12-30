@@ -124,6 +124,57 @@ func (m *Manager) ReconcileManagedMicroservices(microservices []*models.Microser
 	return nil
 }
 
+// RestoreServiceAccounts gives microservices that were read from the local store without a service
+// account the one of their active token. Versions up to v1.1.5 did not store the service account,
+// so after an upgrade a microservice would lose its permissions until the Controller answers.
+// Call it only for a stored list: in a list from the Controller, a missing service account means
+// that there is none.
+func (m *Manager) RestoreServiceAccounts(microservices []*models.Microservice) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	activeTokens, err := m.activeTokenByMicroservice()
+	if err != nil {
+		return err
+	}
+	for _, ms := range microservices {
+		if ms == nil || ms.ServiceAccount != nil {
+			continue
+		}
+		if token := activeTokens[ms.MicroserviceUUID]; token != nil {
+			ms.ServiceAccount = serviceAccountOfToken(token)
+		}
+	}
+	return nil
+}
+
+// serviceAccountOfToken returns nil, which grants nothing, when the token has no rules or they
+// can't be read.
+func serviceAccountOfToken(token *models.ServiceAccountToken) *models.ServiceAccount {
+	var rulesByGroup map[string][]models.RBACRuleV1
+	if err := json.Unmarshal([]byte(token.RulesByGroupJSON), &rulesByGroup); err != nil {
+		return nil
+	}
+	sa := &models.ServiceAccount{
+		Name:    token.ServiceAccountName,
+		RoleRef: models.ServiceAccountRoleRef{Kind: token.RoleRefKind, Name: token.RoleRefName},
+	}
+	for group, rules := range rulesByGroup {
+		for _, rule := range rules {
+			sa.Rules = append(sa.Rules, models.ServiceAccountRule{
+				APIGroups:     []string{group},
+				Resources:     rule.Resources,
+				Verbs:         rule.Verbs,
+				ResourceNames: rule.ResourceNames,
+			})
+		}
+	}
+	if len(sa.Rules) == 0 {
+		return nil
+	}
+	return sa
+}
+
 // RotateExpiringManagedTokens rotates service-account tokens for active managed
 // microservices when rotation policy indicates expiry is close.
 func (m *Manager) RotateExpiringManagedTokens(microservices []*models.Microservice, now time.Time) error {
