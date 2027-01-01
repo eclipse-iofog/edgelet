@@ -15,6 +15,9 @@ import (
 
 const (
 	moduleName = "GPS Manager"
+
+	// maxScanFrequency is ten years. More seconds can be too many for a time.Duration.
+	maxScanFrequency = 10 * 365 * 24 * 3600
 )
 
 // Mode represents the GPS mode
@@ -27,18 +30,40 @@ const (
 	ModeOff     Mode = "OFF"
 )
 
-// Manager manages GPS functionality
+var errNoDevice = errors.New("GPS device not configured")
+
+// Manager manages GPS functionality. Each set of GPS settings gets a session of its own.
 type Manager struct {
-	status          *Status
-	deviceHandler   *DeviceHandler
-	webHandler      *WebHandler
-	isRunning       bool
-	mu              sync.RWMutex
-	config          *config.Config
-	ctx             context.Context
-	cancel          context.CancelFunc
-	schedulerCancel context.CancelFunc
-	updateTicker    *time.Ticker
+	status *Status
+	config *config.Config
+
+	mu        sync.Mutex
+	isRunning bool
+	session   *session
+}
+
+// settings are the GPS settings that a session works with.
+type settings struct {
+	configMode    string // as in the configuration
+	mode          Mode
+	device        string
+	scanFrequency int64
+}
+
+// session finds the position for one set of settings. One goroutine does all its work.
+// Only the current session of the manager may change the status or the coordinates.
+type session struct {
+	manager  *Manager
+	settings settings
+	ctx      context.Context
+	cancel   context.CancelFunc
+	refresh  chan struct{}
+	web      *WebHandler
+	device   *DeviceHandler // nil when no receiver is read
+
+	// Used by the goroutine only.
+	lastFix      string // newest position from the receiver
+	deviceFailed bool   // the last update found a fault of the device
 }
 
 var (
@@ -49,16 +74,16 @@ var (
 // GetInstance returns the singleton GPS Manager instance
 func GetInstance() *Manager {
 	once.Do(func() {
-		instance = &Manager{
-			status: NewStatus(),
-			config: config.GetInstance(),
-		}
-		instance.ctx, instance.cancel = context.WithCancel(context.Background())
+		instance = newManager(config.GetInstance())
 	})
 	return instance
 }
 
-// Start starts the GPS Manager
+func newManager(cfg *config.Config) *Manager {
+	return &Manager{status: NewStatus(), config: cfg}
+}
+
+// Start starts the GPS Manager. It does not wait for the network or the receiver.
 func (m *Manager) Start() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -66,44 +91,9 @@ func (m *Manager) Start() error {
 	if m.isRunning {
 		return nil
 	}
-
-	// Reset context on each start to support supervisor restart cycles
-	if m.cancel != nil {
-		m.cancel()
-	}
-	m.ctx, m.cancel = context.WithCancel(context.Background())
-
-	logging.LogInfo(moduleName, "Starting GPS Manager")
-
-	// Start coordinate update scheduler
-	m.startCoordinateUpdateScheduler()
-
 	m.isRunning = true
+	m.startSessionLocked()
 	logging.LogInfo(moduleName, "GPS Manager started successfully")
-
-	// Initialize GPS coordinates asynchronously
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logging.LogError(moduleName, "Panic in GPS initialization", fmt.Errorf("%v", r))
-				m.status.SetHealthStatus(HealthStatusIPError)
-				if err := m.startOffMode(); err != nil {
-					logging.LogWarn(moduleName, fmt.Sprintf("Failed to start off mode: %v", err))
-				}
-			}
-		}()
-
-		logging.LogDebug(moduleName, "Initializing GPS coordinates in background")
-		if err := m.initializeGps(); err != nil {
-			logging.LogError(moduleName, "Error initializing GPS in background", err)
-			m.status.SetHealthStatus(HealthStatusIPError)
-			if offErr := m.startOffMode(); offErr != nil {
-				logging.LogWarn(moduleName, fmt.Sprintf("Failed to start off mode: %v", offErr))
-			}
-		}
-		logging.LogDebug(moduleName, "GPS coordinates initialization completed")
-	}()
-
 	return nil
 }
 
@@ -115,181 +105,10 @@ func (m *Manager) Stop() error {
 	if !m.isRunning {
 		return nil
 	}
-
-	logging.LogInfo(moduleName, "Stopping GPS Manager")
-
-	m.stopCoordinateUpdateScheduler()
-
-	// Stop device handler if running
-	if m.deviceHandler != nil {
-		if err := m.deviceHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("device handler stop error: %v", err))
-		}
-		m.deviceHandler = nil
-	}
-
-	// Stop web handler if running
-	if m.webHandler != nil {
-		if err := m.webHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("web handler stop error: %v", err))
-		}
-		m.webHandler = nil
-	}
-
-	if m.cancel != nil {
-		m.cancel()
-	}
-
-	// Update status to OFF
+	m.stopSessionLocked()
 	m.status.SetHealthStatus(HealthStatusOff)
-
 	m.isRunning = false
 	logging.LogInfo(moduleName, "GPS Manager stopped successfully")
-	return nil
-}
-
-// stopCoordinateUpdateScheduler cancels the active scheduler goroutine and stops its ticker.
-// Caller must hold m.mu when invoked from InstanceConfigUpdated/Start/Stop paths.
-func (m *Manager) stopCoordinateUpdateScheduler() {
-	if m.schedulerCancel != nil {
-		m.schedulerCancel()
-		m.schedulerCancel = nil
-	}
-	if m.updateTicker != nil {
-		m.updateTicker.Stop()
-		m.updateTicker = nil
-	}
-}
-
-// startCoordinateUpdateScheduler starts the periodic coordinate update scheduler.
-// A GPSScanFrequency of 0 (or negative) means GPS scanning is explicitly disabled;
-// no scheduler is started and no GPS updates are performed.
-func (m *Manager) startCoordinateUpdateScheduler() {
-	if m.config.GPSScanFrequency <= 0 {
-		logging.LogInfo(moduleName, "GPS scanning disabled (GPSScanFrequency = 0)")
-		return
-	}
-
-	updateInterval := time.Duration(m.config.GPSScanFrequency) * time.Second
-	schedCtx, cancel := context.WithCancel(m.ctx)
-	ticker := time.NewTicker(updateInterval)
-
-	m.schedulerCancel = cancel
-	m.updateTicker = ticker
-
-	go func(t *time.Ticker, done <-chan struct{}) {
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-t.C:
-				m.updateCoordinates()
-			}
-		}
-	}(ticker, schedCtx.Done())
-}
-
-// initializeGps initializes GPS based on configured mode
-func (m *Manager) initializeGps() error {
-	currentMode := m.getGpsMode()
-	gpsDevice := m.config.GPSDevice
-
-	logging.LogDebug(moduleName, fmt.Sprintf("Initializing GPS in mode: %s", currentMode))
-
-	switch currentMode {
-	case ModeDynamic:
-		if gpsDevice != "" {
-			return m.startDynamicMode()
-		}
-		// Fall through to manual if no device
-		fallthrough
-	case ModeManual:
-		return m.startManualMode()
-	case ModeAuto:
-		return m.initializeAutoMode()
-	case ModeOff:
-		return m.startOffMode()
-	default:
-		logging.LogWarn(moduleName, "GPS mode not configured, defaulting to AUTO")
-		return m.initializeAutoMode()
-	}
-}
-
-// getGpsMode gets the GPS mode from config
-func (m *Manager) getGpsMode() Mode {
-	modeStr := strings.ToUpper(strings.TrimSpace(m.config.GPSMode))
-	switch modeStr {
-	case string(ModeDynamic):
-		return ModeDynamic
-	case string(ModeManual):
-		return ModeManual
-	case string(ModeOff):
-		return ModeOff
-	default:
-		return ModeAuto
-	}
-}
-
-// initializeAutoMode initializes AUTO mode (IP-based location)
-func (m *Manager) initializeAutoMode() error {
-	logging.LogDebug(moduleName, "Initializing AUTO mode")
-	m.webHandler = NewWebHandler(m)
-	return m.webHandler.Start()
-}
-
-// startAutoMode starts AUTO mode
-func (m *Manager) startAutoMode() error {
-	logging.LogDebug(moduleName, "Starting AUTO mode")
-	if m.deviceHandler != nil {
-		if err := m.deviceHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("device handler stop error: %v", err))
-		}
-		m.deviceHandler = nil
-	}
-	return m.initializeAutoMode()
-}
-
-// startDynamicMode starts DYNAMIC mode (device-based)
-func (m *Manager) startDynamicMode() error {
-	logging.LogDebug(moduleName, "Starting DYNAMIC mode")
-	if m.webHandler != nil {
-		if err := m.webHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("web handler stop error: %v", err))
-		}
-		m.webHandler = nil
-	}
-
-	// Create and start device handler
-	m.deviceHandler = NewDeviceHandler(m)
-	if err := m.deviceHandler.Start(); err != nil {
-		logging.LogWarn(moduleName, "Device handler failed, falling back to AUTO mode")
-		m.status.SetHealthStatus(HealthStatusDeviceError)
-		return m.startAutoMode()
-	}
-
-	m.status.SetHealthStatus(HealthStatusHealthy)
-	return nil
-}
-
-// startManualMode starts MANUAL mode (static coordinates)
-func (m *Manager) startManualMode() error {
-	logging.LogDebug(moduleName, "Starting MANUAL mode")
-	if m.deviceHandler != nil {
-		if err := m.deviceHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("device handler stop error: %v", err))
-		}
-		m.deviceHandler = nil
-	}
-	if m.webHandler != nil {
-		if err := m.webHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("web handler stop error: %v", err))
-		}
-		m.webHandler = nil
-	}
-
-	m.status.SetHealthStatus(HealthStatusHealthy)
-	// Coordinates are managed in config, no need to set in status
 	return nil
 }
 
@@ -303,139 +122,234 @@ func (m *Manager) GetModuleIndex() int {
 	return utils.GPSManager
 }
 
-// startOffMode starts OFF mode
-func (m *Manager) startOffMode() error {
-	logging.LogDebug(moduleName, "Starting OFF mode")
-	if m.deviceHandler != nil {
-		if err := m.deviceHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("device handler stop error: %v", err))
-		}
-		m.deviceHandler = nil
-	}
-	if m.webHandler != nil {
-		if err := m.webHandler.Stop(); err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("web handler stop error: %v", err))
-		}
-		m.webHandler = nil
-	}
-
-	m.status.SetHealthStatus(HealthStatusOff)
-	return nil
-}
-
-// updateCoordinates updates coordinates based on current mode
-func (m *Manager) updateCoordinates() {
-	currentMode := m.getGpsMode()
-	updated := false
-
-	switch currentMode {
-	case ModeDynamic:
-		updated = m.updateDynamicCoordinates()
-	case ModeAuto:
-		updated = m.updateAutoCoordinates()
-	case ModeManual, ModeOff:
-		// No update needed
-	}
-
-	if updated {
-		if err := m.config.TriggerGPSConfigCallback(); err != nil {
-			logging.LogError(moduleName, "Failed to trigger GPS config callback after coordinate update", err)
-		}
-	}
-}
-
-// updateDynamicCoordinates updates coordinates in DYNAMIC mode.
-// A receiver that is talking but has no fix keeps the last device coordinates.
-// IP geolocation runs only when the serial port itself cannot be read.
-func (m *Manager) updateDynamicCoordinates() bool {
-	if m.deviceHandler != nil && m.deviceHandler.IsRunning() {
-		previous := m.config.GPSCoordinates
-		err := m.deviceHandler.ReadAndUpdateCoordinates()
-		if err == nil {
-			m.noteHealth(HealthStatusHealthy)
-			return m.config.GPSCoordinates != previous
-		}
-		if errors.Is(err, errNoFix) {
-			m.noteHealth(HealthStatusNoFix)
-			return false
-		}
-		logging.LogError(moduleName, "Error updating DYNAMIC coordinates", err)
-		m.noteHealth(HealthStatusDeviceError)
-		return m.fallbackToIP()
-	}
-	logging.LogWarn(moduleName, "Device handler not running, falling back to AUTO mode")
-	m.noteHealth(HealthStatusDeviceError)
-	return m.fallbackToIP()
-}
-
-// updateAutoCoordinates updates coordinates in AUTO mode.
-func (m *Manager) updateAutoCoordinates() bool {
-	if m.webHandler == nil {
-		return false
-	}
-	previous := m.config.GPSCoordinates
-	if err := m.webHandler.UpdateCoordinates(); err != nil {
-		logging.LogError(moduleName, "Error updating AUTO coordinates", err)
-		m.noteHealth(HealthStatusIPError)
-		return false
-	}
-	m.noteHealth(HealthStatusHealthy)
-	return m.config.GPSCoordinates != previous
-}
-
-// fallbackToIP looks up coordinates when the GPS device cannot be read.
-// A successful lookup leaves the device-error status in place.
-func (m *Manager) fallbackToIP() bool {
-	if m.webHandler == nil {
-		m.webHandler = NewWebHandler(m)
-	}
-	previous := m.config.GPSCoordinates
-	if err := m.webHandler.UpdateCoordinates(); err != nil {
-		logging.LogError(moduleName, "Error updating AUTO coordinates", err)
-		m.noteHealth(HealthStatusIPError)
-		return false
-	}
-	return m.config.GPSCoordinates != previous
-}
-
-func (m *Manager) noteHealth(status HealthStatus) {
-	if m.status == nil {
-		return
-	}
-	previous := m.status.GetHealthStatus()
-	if previous == status {
-		return
-	}
-	m.status.SetHealthStatus(status)
-	switch status {
-	case HealthStatusNoFix:
-		logging.LogInfo(moduleName, "GPS no fix; keeping last coordinates")
-	case HealthStatusHealthy:
-		if previous == HealthStatusNoFix {
-			logging.LogInfo(moduleName, "GPS fix acquired")
-		}
-	}
-}
-
 // GetStatus returns the GPS status
 func (m *Manager) GetStatus() *Status {
 	return m.status
 }
 
-// InstanceConfigUpdated handles configuration updates
+// InstanceConfigUpdated handles configuration updates. With the same GPS settings the
+// receiver stays open, and the position is stored again, because a reload of the
+// configuration can replace it.
 func (m *Manager) InstanceConfigUpdated() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	logging.LogDebug(moduleName, "Handling GPS configuration update")
+	if !m.isRunning {
+		return
+	}
+	if m.session != nil && m.session.settings == m.readSettings() {
+		m.session.requestRefresh()
+		return
+	}
+	logging.LogDebug(moduleName, "GPS settings changed")
+	m.stopSessionLocked()
+	m.startSessionLocked()
+}
 
-	m.stopCoordinateUpdateScheduler()
+func (m *Manager) readSettings() settings {
+	mode, device, scanFrequency := m.config.GPSSettings()
+	return settings{
+		configMode:    mode,
+		mode:          parseMode(mode),
+		device:        strings.TrimSpace(device),
+		scanFrequency: scanFrequency,
+	}
+}
 
-	// Re-initialize GPS mode with new settings
-	if err := m.initializeGps(); err != nil {
-		logging.LogError(moduleName, "Error re-initializing GPS on config update", err)
+func parseMode(value string) Mode {
+	switch mode := Mode(strings.ToUpper(strings.TrimSpace(value))); mode {
+	case ModeDynamic, ModeManual, ModeOff:
+		return mode
+	default:
+		return ModeAuto
+	}
+}
+
+func (m *Manager) startSessionLocked() {
+	s := &session{
+		manager:  m,
+		settings: m.readSettings(),
+		refresh:  make(chan struct{}, 1),
+		web:      NewWebHandler(),
+	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	m.session = s
+	logging.LogDebug(moduleName, fmt.Sprintf("Starting GPS in mode %s", s.settings.mode))
+
+	switch s.settings.mode {
+	case ModeOff:
+		m.status.SetHealthStatus(HealthStatusOff)
+		return
+	case ModeManual:
+		m.status.SetHealthStatus(HealthStatusHealthy)
+		return
+	case ModeDynamic:
+		if s.settings.scanFrequency <= 0 {
+			logging.LogInfo(moduleName, "GPS scanning disabled (GPSScanFrequency = 0), the GPS device is not read")
+			m.status.SetHealthStatus(HealthStatusOff)
+			return
+		}
+		if s.settings.device != "" {
+			m.status.SetHealthStatus(HealthStatusNoFix)
+			s.device = NewDeviceHandler(s.settings.device)
+			s.device.Start()
+		}
+	case ModeAuto:
+		// The first lookup sets the status.
+	}
+	go s.run()
+}
+
+func (m *Manager) stopSessionLocked() {
+	s := m.session
+	if s == nil {
+		return
+	}
+	m.session = nil
+	s.cancel()
+	if s.device != nil {
+		s.device.Stop()
+	}
+}
+
+// requestRefresh asks the session to find and store the position now.
+func (s *session) requestRefresh() {
+	select {
+	case s.refresh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *session) run() {
+	var news <-chan struct{}
+	if s.device != nil {
+		news = s.device.news
+	}
+	var scan <-chan time.Time
+	if s.settings.scanFrequency > 0 {
+		ticker := time.NewTicker(time.Duration(min(s.settings.scanFrequency, maxScanFrequency)) * time.Second)
+		defer ticker.Stop()
+		scan = ticker.C
 	}
 
-	// Restart coordinate update scheduler with (potentially new) frequency
-	m.startCoordinateUpdateScheduler()
+	s.update()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-scan:
+		case <-s.refresh:
+		case <-news:
+		}
+		s.update()
+	}
+}
+
+// update finds the position, stores it and passes a change on to the Controller.
+func (s *session) update() {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.LogError(moduleName, "Panic while updating the GPS position", fmt.Errorf("%v", r))
+		}
+	}()
+	var changed bool
+	if s.settings.mode == ModeDynamic {
+		changed = s.updateFromDevice()
+	} else {
+		changed = s.updateFromIP(HealthStatusHealthy)
+	}
+	if !changed {
+		return
+	}
+	if err := s.manager.config.TriggerGPSConfigCallback(); err != nil {
+		logging.LogError(moduleName, "Failed to post the new GPS coordinates", err)
+	}
+}
+
+// updateFromDevice takes the newest position of the receiver. A receiver without a fix
+// keeps the last position. The IP lookup runs only when the receiver cannot be read.
+func (s *session) updateFromDevice() bool {
+	position, err := "", errNoDevice
+	if s.device != nil {
+		position, err = s.device.Position()
+	}
+	if errors.Is(err, errReceiverStarts) {
+		if s.lastFix != "" {
+			return s.store(s.lastFix, HealthStatusNoFix)
+		}
+		return false
+	}
+	failedBefore := s.deviceFailed
+	s.deviceFailed = err != nil && !errors.Is(err, errNoFix)
+	switch {
+	case err == nil:
+		s.lastFix = position
+		return s.store(position, HealthStatusHealthy)
+	case errors.Is(err, errNoFix):
+		if s.lastFix != "" {
+			return s.store(s.lastFix, HealthStatusNoFix)
+		}
+		s.setHealth(HealthStatusNoFix)
+		return false
+	default:
+		if !failedBefore {
+			logging.LogWarn(moduleName, fmt.Sprintf("GPS device error, using the IP address for the position: %v", err))
+			s.setHealth(HealthStatusDeviceError)
+		}
+		return s.updateFromIP(HealthStatusDeviceError)
+	}
+}
+
+// updateFromIP looks the position up by IP address and sets health when that worked.
+func (s *session) updateFromIP(health HealthStatus) bool {
+	position, err := s.web.Lookup(s.ctx)
+	if err != nil {
+		if s.ctx.Err() == nil {
+			logging.LogError(moduleName, "Error updating the position from the IP address", err)
+			s.setHealth(HealthStatusIPError)
+		}
+		return false
+	}
+	return s.store(position, health)
+}
+
+// store saves the position and the status, unless the settings changed meanwhile. It
+// reports whether the stored position is a new one.
+func (s *session) store(position string, health HealthStatus) bool {
+	s.manager.mu.Lock()
+	defer s.manager.mu.Unlock()
+	if s.manager.session != s {
+		return false
+	}
+	stored, changed := s.manager.config.StoreGPSPosition(s.settings.configMode, position)
+	if !stored {
+		// The mode changed. Usually the notice follows, but not after a reload that fails.
+		go s.manager.InstanceConfigUpdated()
+		return false
+	}
+	s.manager.setHealthLocked(health)
+	return changed
+}
+
+// setHealth sets the status, unless the settings changed meanwhile.
+func (s *session) setHealth(health HealthStatus) {
+	s.manager.mu.Lock()
+	defer s.manager.mu.Unlock()
+	if s.manager.session == s {
+		s.manager.setHealthLocked(health)
+	}
+}
+
+func (m *Manager) setHealthLocked(health HealthStatus) {
+	previous := m.status.GetHealthStatus()
+	if previous == health {
+		return
+	}
+	m.status.SetHealthStatus(health)
+	switch {
+	case health == HealthStatusNoFix:
+		logging.LogInfo(moduleName, "GPS no fix; keeping last coordinates")
+	case health == HealthStatusHealthy && previous == HealthStatusNoFix:
+		logging.LogInfo(moduleName, "GPS fix acquired")
+	}
 }

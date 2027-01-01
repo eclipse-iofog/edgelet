@@ -1,178 +1,337 @@
 package gps
 
 import (
-	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/eclipse-iofog/edgelet/internal/config"
 )
 
-func TestGetGPSMode_CaseInsensitive(t *testing.T) {
-	cfg := config.GetInstance()
-	m := &Manager{config: cfg}
+const ipPlace = "41.01510,28.97950"
 
-	cfg.GPSMode = "manual"
-	if got := m.getGpsMode(); got != ModeManual {
-		t.Fatalf("expected MANUAL, got %s", got)
-	}
-
-	cfg.GPSMode = "DyNaMiC"
-	if got := m.getGpsMode(); got != ModeDynamic {
-		t.Fatalf("expected DYNAMIC, got %s", got)
-	}
-
-	cfg.GPSMode = "off"
-	if got := m.getGpsMode(); got != ModeOff {
-		t.Fatalf("expected OFF, got %s", got)
-	}
+type managerTest struct {
+	*Manager
+	cfg   *config.Config
+	posts atomic.Int32
 }
 
-func TestStartCoordinateUpdateScheduler_DisabledWhenFrequencyZero(t *testing.T) {
-	cfg := config.GetInstance()
-	cfg.GPSScanFrequency = 0
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-
-	m := &Manager{
-		config: cfg,
-		ctx:    ctx,
-		cancel: cancel,
-	}
-	m.startCoordinateUpdateScheduler()
-	if m.updateTicker != nil {
-		t.Fatal("expected update ticker to stay nil when GPSScanFrequency <= 0")
-	}
-}
-
-func TestInstanceConfigUpdated_RapidDoubleCallDoesNotPanic(t *testing.T) {
-	cfg := config.GetInstance()
-	cfg.GPSScanFrequency = 1
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-
-	m := &Manager{
-		status: NewStatus(),
-		config: cfg,
-		ctx:    ctx,
-		cancel: cancel,
-	}
-
-	var wg sync.WaitGroup
-	panicCh := make(chan any, 2)
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					panicCh <- r
-				}
-			}()
-			m.InstanceConfigUpdated()
-		}()
-	}
-	wg.Wait()
-	close(panicCh)
-	for r := range panicCh {
-		t.Fatalf("InstanceConfigUpdated panicked: %v", r)
-	}
-}
-
-func TestInitializeGPS_DynamicWithoutDeviceFallsBackToManual(t *testing.T) {
-	cfg := config.GetInstance()
-	cfg.GPSMode = "dynamic"
-	cfg.GPSDevice = ""
-
-	m := &Manager{
-		status: NewStatus(),
-		config: cfg,
-	}
-	if err := m.initializeGps(); err != nil {
-		t.Fatalf("initializeGps returned error: %v", err)
-	}
-	if m.status.GetHealthStatus() != HealthStatusHealthy {
-		t.Fatalf("expected HEALTHY status, got %s", m.status.GetHealthStatus())
-	}
-}
-
-func TestUpdateCoordinates_AutoModeTriggersGPSCallbackOnSuccess(t *testing.T) {
-	cfg := config.GetInstance()
-	cfg.GPSMode = "auto"
-	cfg.GPSCoordinates = "0.00000,0.00000"
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"latitude":"41.01510","longitude":"28.97950","ip_address":"203.0.113.5"}`))
-	}))
-	defer func() {
-		server.Close()
-	}()
-
-	originalURL := ipAPIURL
-	ipAPIURL = server.URL
-	t.Cleanup(func() { ipAPIURL = originalURL })
-
-	var callbackCount int32
+func newManagerTest(t *testing.T, mode, device string, scanFrequency int64) *managerTest {
+	t.Helper()
+	cfg := &config.Config{GPSMode: mode, GPSDevice: device, GPSScanFrequency: scanFrequency, GPSCoordinates: "0,0"}
+	cfg.SetConfigPath(filepath.Join(t.TempDir(), "config.yaml"))
+	m := &managerTest{Manager: newManager(cfg), cfg: cfg}
 	cfg.SetGPSConfigCallback(func() error {
-		atomic.AddInt32(&callbackCount, 1)
+		m.posts.Add(1)
 		return nil
 	})
-	t.Cleanup(func() { cfg.SetGPSConfigCallback(nil) })
+	t.Cleanup(func() { _ = m.Stop() })
+	return m
+}
 
-	m := &Manager{
-		status: NewStatus(),
-		config: cfg,
+func (m *managerTest) coordinates() string {
+	return m.cfg.GetGPSCoordinates()
+}
+
+func (m *managerTest) waitFor(t *testing.T, coordinates string, health HealthStatus) {
+	t.Helper()
+	waitFor(t, coordinates+" "+string(health), func() bool {
+		return m.coordinates() == coordinates && m.status.GetHealthStatus() == health
+	})
+}
+
+// deviceSession makes a session that reads the fake receiver. Its goroutine does not run,
+// the test calls update itself.
+func (m *managerTest) deviceSession(t *testing.T, receiver *fakeReceiver) (*session, *fakeClock) {
+	t.Helper()
+	device, clock := startTestDevice(t, receiver)
+	s := &session{
+		manager:  m.Manager,
+		settings: m.readSettings(),
+		ctx:      t.Context(),
+		cancel:   func() {},
+		refresh:  make(chan struct{}, 1),
+		web:      NewWebHandler(),
+		device:   device,
 	}
-	m.webHandler = NewWebHandler(m)
+	m.session = s
+	return s, clock
+}
 
-	m.updateCoordinates()
+func useIPLookup(t *testing.T, handler http.HandlerFunc) *atomic.Int32 {
+	t.Helper()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		handler(w, r)
+	}))
+	original := ipAPIURL
+	ipAPIURL = server.URL
+	t.Cleanup(func() {
+		ipAPIURL = original
+		server.Close()
+	})
+	return &hits
+}
 
-	if got := atomic.LoadInt32(&callbackCount); got != 1 {
-		t.Fatalf("expected GPS callback to be triggered once, got %d", got)
-	}
+func answerIPPlace(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{"latitude":"41.01510","longitude":"28.97950"}`)
+}
 
-	m.updateCoordinates()
-	if got := atomic.LoadInt32(&callbackCount); got != 1 {
-		t.Fatalf("expected unchanged coordinates to skip the GPS callback, got %d", got)
+func TestParseMode(t *testing.T) {
+	for value, want := range map[string]Mode{
+		"manual": ModeManual, " DyNaMiC ": ModeDynamic, "off": ModeOff, "AUTO": ModeAuto, "": ModeAuto, "other": ModeAuto,
+	} {
+		if got := parseMode(value); got != want {
+			t.Errorf("parseMode(%q) = %s, want %s", value, got, want)
+		}
 	}
 }
 
-func TestUpdateCoordinates_AutoModeDoesNotTriggerGPSCallbackOnFailure(t *testing.T) {
-	cfg := config.GetInstance()
-	cfg.GPSMode = "auto"
+func TestManager_AutoPostsTheFirstLookupOnce(t *testing.T) {
+	hits := useIPLookup(t, answerIPPlace)
+	m := newManagerTest(t, "auto", "", 1)
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	m.waitFor(t, ipPlace, HealthStatusHealthy)
+	waitFor(t, "a second lookup", func() bool { return hits.Load() >= 2 })
+	if got := m.posts.Load(); got != 1 {
+		t.Fatalf("posts %d, want 1 for a position that did not change", got)
+	}
+}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestManager_AutoKeepsThePositionWhenTheLookupFails(t *testing.T) {
+	useIPLookup(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer func() {
-		server.Close()
-	}()
+	})
+	m := newManagerTest(t, "auto", "", 0)
+	m.cfg.GPSCoordinates = "1.00000,2.00000"
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	m.waitFor(t, "1.00000,2.00000", HealthStatusIPError)
+	if got := m.posts.Load(); got != 0 {
+		t.Fatalf("posts %d, want 0", got)
+	}
+}
 
-	originalURL := ipAPIURL
-	ipAPIURL = server.URL
-	t.Cleanup(func() { ipAPIURL = originalURL })
+func TestManager_StatusWithoutCollection(t *testing.T) {
+	tests := []struct {
+		name          string
+		mode          string
+		scanFrequency int64
+		want          HealthStatus
+	}{
+		{"off", "off", 60, HealthStatusOff},
+		{"manual", "manual", 60, HealthStatusHealthy},
+		{"dynamic without scans", "dynamic", 0, HealthStatusOff},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hits := useIPLookup(t, answerIPPlace)
+			m := newManagerTest(t, tt.mode, "/dev/does-not-exist", tt.scanFrequency)
+			if err := m.Start(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(settleDelay)
+			if got := m.status.GetHealthStatus(); got != tt.want {
+				t.Fatalf("status %s, want %s", got, tt.want)
+			}
+			if hits.Load() != 0 || m.coordinates() != "0,0" {
+				t.Fatalf("lookups %d, coordinates %s", hits.Load(), m.coordinates())
+			}
+		})
+	}
+}
 
-	var callbackCount int32
-	cfg.SetGPSConfigCallback(func() error {
-		atomic.AddInt32(&callbackCount, 1)
-		return nil
+func TestManager_MissingDeviceUsesTheIPAddressAtOnce(t *testing.T) {
+	for _, device := range []string{"", "/dev/does-not-exist"} {
+		t.Run("device "+device, func(t *testing.T) {
+			useIPLookup(t, answerIPPlace)
+			m := newManagerTest(t, "dynamic", device, 3600)
+			if err := m.Start(); err != nil {
+				t.Fatal(err)
+			}
+			m.waitFor(t, ipPlace, HealthStatusDeviceError)
+			waitFor(t, "one post", func() bool { return m.posts.Load() == 1 })
+		})
+	}
+}
+
+// A lookup that is still running must not replace coordinates that were set by hand.
+func TestManager_LateLookupDoesNotReplaceManualCoordinates(t *testing.T) {
+	release := make(chan struct{})
+	hits := useIPLookup(t, func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		answerIPPlace(w, r)
+	})
+	// The cleanup of the server waits for its handlers, so this one has to run first.
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
 	})
 
-	m := &Manager{
-		status: NewStatus(),
-		config: cfg,
-	}
-	m.webHandler = NewWebHandler(m)
+	m := newManagerTest(t, "auto", "", 0)
+	s := &session{manager: m.Manager, settings: m.readSettings(), ctx: t.Context(), web: NewWebHandler()}
+	m.session = s
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.update()
+	}()
+	waitFor(t, "a lookup", func() bool { return hits.Load() == 1 })
 
-	m.updateCoordinates()
-
-	if got := atomic.LoadInt32(&callbackCount); got != 0 {
-		t.Fatalf("expected GPS callback not to be triggered, got %d", got)
+	// The configuration has changed, the GPS Manager does not know it yet.
+	if failed := m.cfg.SetConfig(map[string]any{"gps": "manual", "gpsc": "10,10"}); len(failed) != 0 {
+		t.Fatalf("SetConfig: %v", failed)
 	}
+	manual := m.coordinates()
+	close(release)
+	<-done
+	if got := m.coordinates(); got != manual {
+		t.Fatalf("coordinates %s, want the manual ones %s", got, manual)
+	}
+	if got := m.posts.Load(); got != 0 {
+		t.Fatalf("posts %d, want 0", got)
+	}
+}
+
+func TestManager_OldSessionChangesNothing(t *testing.T) {
+	m := newManagerTest(t, "auto", "", 0)
+	old := &session{manager: m.Manager, settings: m.readSettings()}
+	m.session = &session{manager: m.Manager, settings: m.readSettings()}
+	if old.store(ipPlace, HealthStatusHealthy) {
+		t.Fatal("the old session stored a position")
+	}
+	old.setHealth(HealthStatusIPError)
+	if m.coordinates() != "0,0" || m.status.GetHealthStatus() != HealthStatusOff {
+		t.Fatalf("coordinates %s, status %s", m.coordinates(), m.status.GetHealthStatus())
+	}
+	m.session = nil
+}
+
+func TestManager_DeviceUpdates(t *testing.T) {
+	hits := useIPLookup(t, answerIPPlace)
+	m := newManagerTest(t, "dynamic", "/dev/test-receiver", 60)
+	m.cfg.GPSCoordinates = "1.00000,2.00000"
+	receiver := newFakeReceiver()
+	s, clock := m.deviceSession(t, receiver)
+	receiver.waitOpen(t)
+
+	expect := func(step, coordinates string, health HealthStatus, lookups, posts int32) {
+		t.Helper()
+		s.update()
+		if m.coordinates() != coordinates || m.status.GetHealthStatus() != health ||
+			hits.Load() != lookups || m.posts.Load() != posts {
+			t.Fatalf("%s: coordinates %s, status %s, lookups %d, posts %d",
+				step, m.coordinates(), m.status.GetHealthStatus(), hits.Load(), m.posts.Load())
+		}
+	}
+
+	receiver.send(t, voidRMC)
+	waitError(t, s.device, errNoFix)
+	expect("no fix yet", "1.00000,2.00000", HealthStatusNoFix, 0, 0)
+
+	receiver.send(t, fixA)
+	waitPosition(t, s.device, fixAPlace)
+	expect("first fix", fixAPlace, HealthStatusHealthy, 0, 1)
+	expect("same place", fixAPlace, HealthStatusHealthy, 0, 1)
+
+	receiver.send(t, voidRMC)
+	waitError(t, s.device, errNoFix)
+	expect("fix lost", fixAPlace, HealthStatusNoFix, 0, 1)
+	// A reload of the configuration puts the stored coordinates of the file back.
+	m.cfg.GPSCoordinates = "0,0"
+	expect("fix lost, after a reload", fixAPlace, HealthStatusNoFix, 0, 2)
+
+	clock.advance(receiverSilentLimit + time.Second)
+	expect("silent", ipPlace, HealthStatusDeviceError, 1, 3)
+	expect("still silent", ipPlace, HealthStatusDeviceError, 2, 3)
+
+	receiver.send(t, fixB)
+	waitPosition(t, s.device, fixBPlace)
+	expect("receiver is back", fixBPlace, HealthStatusHealthy, 2, 4)
+
+	clock.advance(receiverSilentLimit + time.Second)
+	s.device.mu.Lock()
+	s.device.openedAt = clock.now()
+	s.device.mu.Unlock()
+	m.cfg.GPSCoordinates = "0,0"
+	expect("opened again, after a reload", fixBPlace, HealthStatusNoFix, 2, 5)
+}
+
+// A reload that fails later on has changed the settings already, without a notice.
+func TestManager_ChangedModeWithoutNotice(t *testing.T) {
+	useIPLookup(t, answerIPPlace)
+	m := newManagerTest(t, "dynamic", "/dev/does-not-exist", 1)
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	m.waitFor(t, ipPlace, HealthStatusDeviceError)
+	if failed := m.cfg.SetConfig(map[string]any{"gps": "auto", "gpsc": "1,1"}); len(failed) != 0 {
+		t.Fatalf("SetConfig: %v", failed)
+	}
+	m.waitFor(t, ipPlace, HealthStatusHealthy)
+}
+
+func TestManager_VeryLongScanInterval(t *testing.T) {
+	useIPLookup(t, answerIPPlace)
+	m := newManagerTest(t, "auto", "", 1<<62)
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	m.waitFor(t, ipPlace, HealthStatusHealthy)
+}
+
+func TestManager_ReloadKeepsTheSession(t *testing.T) {
+	hits := useIPLookup(t, answerIPPlace)
+	m := newManagerTest(t, "auto", "", 0)
+
+	m.InstanceConfigUpdated()
+	if m.session != nil {
+		t.Fatal("a reload started the GPS Manager before Start")
+	}
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	m.waitFor(t, ipPlace, HealthStatusHealthy)
+	first := m.session
+
+	before := hits.Load()
+	m.InstanceConfigUpdated()
+	waitFor(t, "a lookup after the reload", func() bool { return hits.Load() > before })
+	if m.session != first {
+		t.Fatal("a reload with the same settings started a new session")
+	}
+
+	if failed := m.cfg.SetConfig(map[string]any{"gps": "manual"}); len(failed) != 0 {
+		t.Fatalf("SetConfig: %v", failed)
+	}
+	m.InstanceConfigUpdated()
+	if m.session == first || first.ctx.Err() == nil {
+		t.Fatal("the old session goes on after a change of the mode")
+	}
+	if got := m.status.GetHealthStatus(); got != HealthStatusHealthy {
+		t.Fatalf("status %s, want HEALTHY", got)
+	}
+}
+
+func TestManager_FailedPostKeepsThePosition(t *testing.T) {
+	useIPLookup(t, answerIPPlace)
+	m := newManagerTest(t, "auto", "", 0)
+	m.cfg.SetGPSConfigCallback(func() error { return errors.New("controller not reachable") })
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	m.waitFor(t, ipPlace, HealthStatusHealthy)
 }

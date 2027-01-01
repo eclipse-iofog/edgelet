@@ -88,8 +88,8 @@ Two repositories publish releases from the same code: `eclipse-iofog/edgelet` an
 Release candidates are for tests. The script installs one only when you name its tag:
 
 ```bash
-curl -fsSL "https://github.com/eclipse-iofog/edgelet/releases/download/edgelet-kube-v1.37.2-rc.5%2Bedgelet1/edgelet-kube-install.sh" -o edgelet-kube-install.sh
-sudo sh edgelet-kube-install.sh --version=edgelet-kube-v1.37.2-rc.5+edgelet1
+curl -fsSL "https://github.com/eclipse-iofog/edgelet/releases/download/edgelet-kube-v1.37.2-rc.6%2Bedgelet1/edgelet-kube-install.sh" -o edgelet-kube-install.sh
+sudo sh edgelet-kube-install.sh --version=edgelet-kube-v1.37.2-rc.6+edgelet1
 ```
 
 ### Install without internet access
