@@ -162,8 +162,8 @@ Columns:
 | YAML key | CLI / API | Ctrl pull | Ctrl push | Default | Description |
 |----------|-----------|-----------|-----------|---------|-------------|
 | `gpsMode` | `--gps-mode` / `gpsMode` | Yes | Yes | `auto` | `auto`, `dynamic`, `manual`, `off`. |
-| `gpsDevice` | `--gps-device` / `gpsDevice` | Yes | Yes | `/dev/ttyUSB0` | Serial device for dynamic GPS. |
-| `gpsScanFrequency` | `--gps-scan-frequency` / `gpsScanFrequency` | Yes | Yes | `60` | Scan interval (seconds). |
+| `gpsDevice` | `--gps-device` / `gpsDevice` | Yes | Yes | `/dev/ttyUSB0` | Serial device for dynamic GPS. On a node with several USB serial devices, give the receiver a fixed name with a udev rule. |
+| `gpsScanFrequency` | `--gps-scan-frequency` / `gpsScanFrequency` | Yes | Yes | `60` | Scan interval (seconds). With `0`, a GPS device is not read. |
 | `gpsCoordinates` | `--gps-coordinates` / `gpsCoordinates` | No* | Yes† | `0,0` | `lat,lon` string. `POST /v1/system/gps` sets manual coordinates and persists here. †Push sends `latitude`/`longitude` fields, not the raw string. |
 
 \*Controller config JSON may expose latitude/longitude separately on GET; Edgelet maps GPS-related pull keys listed above.

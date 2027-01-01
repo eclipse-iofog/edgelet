@@ -557,8 +557,8 @@ func (fa *FieldAgent) postFogConfig() error {
 	// Parse GPS coordinates
 	latitude := 0.0
 	longitude := 0.0
-	if cfg.GPSCoordinates != "" {
-		coords := strings.Split(cfg.GPSCoordinates, ",")
+	if coordinates := cfg.GetGPSCoordinates(); coordinates != "" {
+		coords := strings.Split(coordinates, ",")
 		if len(coords) == 2 {
 			if lat, err := strconv.ParseFloat(strings.TrimSpace(coords[0]), 64); err == nil {
 				latitude = lat
@@ -634,7 +634,7 @@ func (fa *FieldAgent) postGPSConfig() error {
 		return nil
 	}
 
-	latitude, longitude, ok := parseGPSCoordinates(config.GetInstance().GPSCoordinates)
+	latitude, longitude, ok := parseGPSCoordinates(config.GetInstance().GetGPSCoordinates())
 	if !ok {
 		logging.LogWarn(moduleName, "Skipping postGPSConfig due to invalid or empty gpsCoordinates")
 		return nil
