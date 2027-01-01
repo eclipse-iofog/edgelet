@@ -141,9 +141,6 @@ func loadConfigValues(cfg *Config) {
 	}
 	cfg.LogDirectory = logDirectory
 	cfg.LogLevel = strings.ToUpper(getProp("logLevel", "INFO"))
-	cfg.GPSDevice = getProp("gpsDevice", "/dev/ttyUSB0")
-	cfg.GPSMode = strings.ToLower(strings.TrimSpace(getProp("gpsMode", "auto")))
-	cfg.GPSCoordinates = getProp("gpsCoordinates", "")
 	cfg.Arch = getProp("arch", "auto")
 	cfg.Namespace = getProp("namespace", "default")
 	cfg.TimeZone = getProp("timeZone", workloadmeta.DefaultTimeZone)
@@ -196,7 +193,12 @@ func loadConfigValues(cfg *Config) {
 	cfg.ChangeFrequency = parseInt("changeFrequency", "20")
 	cfg.WatchdogEnabled = !isOff(getProp("watchdogEnabled", "off"))
 	cfg.EdgeGuardFrequency = parseInt64("edgeGuardFrequency", "0")
-	cfg.GPSScanFrequency = parseInt64("gpsScanFrequency", "60")
+	cfg.setGPS(
+		strings.ToLower(strings.TrimSpace(getProp("gpsMode", "auto"))),
+		getProp("gpsDevice", "/dev/ttyUSB0"),
+		parseInt64("gpsScanFrequency", "60"),
+		getProp("gpsCoordinates", ""),
+	)
 	cfg.SecureMode = ParseSecureMode(getProp("secureMode", "off"))
 	cfg.PruningFrequency = parseInt64("pruningFrequency", "0")
 	cfg.AvailableDiskThreshold = parseInt64("availableDiskThreshold", "20")

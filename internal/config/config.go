@@ -224,6 +224,40 @@ func (c *Config) TriggerGPSConfigCallback() error {
 	return nil
 }
 
+// GPSSettings returns the GPS mode, device path and scan frequency as one consistent set.
+func (c *Config) GPSSettings() (mode, device string, scanFrequency int64) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.GPSMode, c.GPSDevice, c.GPSScanFrequency
+}
+
+func (c *Config) setGPS(mode, device string, scanFrequency int64, coordinates string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.GPSMode, c.GPSDevice, c.GPSScanFrequency, c.GPSCoordinates = mode, device, scanFrequency, coordinates
+}
+
+// GetGPSCoordinates returns the stored coordinates (thread-safe)
+func (c *Config) GetGPSCoordinates() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.GPSCoordinates
+}
+
+// StoreGPSPosition stores coordinates that Edgelet found itself, in "lat,lon" form.
+// It stores nothing when the GPS mode is no longer the mode they were found in, so a
+// slow lookup cannot replace coordinates that were set by hand meanwhile.
+func (c *Config) StoreGPSPosition(mode, coordinates string) (stored, changed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.GPSMode != mode {
+		return false, false
+	}
+	changed = c.GPSCoordinates != coordinates
+	c.GPSCoordinates = coordinates
+	return true, changed
+}
+
 // GetYamlConfig returns the YAML config (thread-safe)
 func (c *Config) GetYamlConfig() *models.YamlConfig {
 	c.mu.RLock()
