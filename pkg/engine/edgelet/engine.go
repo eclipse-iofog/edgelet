@@ -50,6 +50,7 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 	"github.com/eclipse-iofog/edgelet/internal/processmanager"
 	"github.com/eclipse-iofog/edgelet/internal/runtimeops"
+	"github.com/eclipse-iofog/edgelet/internal/security"
 	"github.com/eclipse-iofog/edgelet/internal/utils"
 	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 	"github.com/eclipse-iofog/edgelet/internal/workloadmeta"
@@ -468,7 +469,14 @@ func (e *Engine) CreateContainer(ms *models.Microservice, hostname string) (stri
 	if cfg != nil {
 		diskDir = strings.TrimSpace(cfg.DiskDirectory)
 	}
-	if err := cri.PrepareHostTmpfs(diskDir, ms); err != nil {
+	// Ask whether the host can label, not whether selinux is on: containerd
+	// uses the setting from its own start, and config.yaml can be newer. A
+	// microservice without a label can use a labeled tmpfs too.
+	labels, _, err := security.Labels(security.ReadSELinux(), true)
+	if err != nil {
+		labels = false // a host without SELinux
+	}
+	if err := cri.PrepareHostTmpfs(diskDir, ms, labels); err != nil {
 		return "", fmt.Errorf("prepare tmpfs for %s: %w", containerName, err)
 	}
 	if models.NeedsReadOnlyRootTmpfsWarning(ms.ReadOnlyRootFilesystem, ms.Tmpfs) {

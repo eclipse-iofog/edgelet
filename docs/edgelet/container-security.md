@@ -47,6 +47,8 @@ A rollback with `install.sh --rollback` also puts back the `config.yaml` from be
 
 If the policy is missing, Edgelet starts without labels and logs a warning.
 
+Microservices created before the switch run without a label until they are created again.
+
 ### Bind mounts
 
 With SELinux on, a microservice can't use a host directory that has no container label. Edgelet never changes the label of your directories, because a wrong path can damage the host. Set it yourself, only for directories that containers use alone:
@@ -56,7 +58,7 @@ sudo semanage fcontext -a -t container_file_t '/srv/data(/.*)?'
 sudo restorecon -R /srv/data
 ```
 
-`VOLUME` mappings, models and Knowledge get their label from Edgelet.
+`VOLUME` mappings, models, Knowledge, `tmpfs` mounts and a `/dev/shm` with a set size get their label from Edgelet.
 
 ### Turn SELinux off again
 
