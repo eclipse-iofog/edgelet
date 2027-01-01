@@ -758,7 +758,7 @@ func (h *EdgeletAPIHandler) HandleSystemGPS(w http.ResponseWriter, r *http.Reque
 	switch r.Method {
 	case http.MethodGet:
 		lat, lon := "0", "0"
-		coords := strings.TrimSpace(cfg.GPSCoordinates)
+		coords := strings.TrimSpace(cfg.GetGPSCoordinates())
 		if coords != "" {
 			parts := strings.Split(coords, ",")
 			if len(parts) == 2 {
@@ -844,7 +844,7 @@ func (h *EdgeletAPIHandler) HandleConfig(w http.ResponseWriter, r *http.Request)
 			"watchdogEnabled":        cfg.WatchdogEnabled,
 			"edgeGuardFrequency":     cfg.EdgeGuardFrequency,
 			"gpsMode":                cfg.GPSMode,
-			"gpsCoordinates":         cfg.GPSCoordinates,
+			"gpsCoordinates":         cfg.GetGPSCoordinates(),
 			"gpsDevice":              cfg.GPSDevice,
 			"gpsScanFrequency":       cfg.GPSScanFrequency,
 			"arch":                   cfg.Arch,
