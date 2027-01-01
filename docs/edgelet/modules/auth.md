@@ -16,7 +16,7 @@ Code: `internal/auth/`
 - Reconcile `/etc/edgelet/edgelet-api` token file with agent provisioning state
 - Issue bootstrap JWTs when unprovisioned, signed with a key in memory
 - Provide PKI paths and TLS config for EdgeletAPI server
-- Stable `hash` extraction for Edge Guard attestation comparison
+- Sign and read the baseline of Edge Guard
 
 ## Dependencies
 
@@ -111,7 +111,7 @@ No HTTP server in this package. Surfaces through:
 |---------|----------------|
 | CLI `401` after a restart, provision or deprovision | Token from before the change; read the `edgelet-api` file again |
 | Controller auth failures | Private key not hydrated from DB |
-| Edge Guard won't start | Unprovisioned agent with frequency > 0 (forced to 0) |
+| Edge Guard doesn't check | Unprovisioned agent; the checks start after the provisioning |
 
 ## Code map
 

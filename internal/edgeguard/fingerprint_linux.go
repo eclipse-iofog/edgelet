@@ -6,69 +6,144 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 
-	"github.com/shirou/gopsutil/v4/disk"
-	"github.com/shirou/gopsutil/v4/net"
+	"golang.org/x/sys/unix"
 )
 
+const (
+	dmiDir        = "sys/class/dmi/id"
+	deviceTreeDir = "sys/firmware/devicetree/base"
+	netClassDir   = "sys/class/net"
+	blockDevDir   = "sys/dev/block"
+	tpmDir        = "sys/class/tpm/tpm0"
+)
+
+// linuxReader reads the hardware identity from the files of the kernel. Paths are
+// relative to root.
+type linuxReader struct {
+	root string
+	// permanentMAC returns the address that is built into a network card, or "".
+	permanentMAC func(name string) string
+	// blockDevice returns the number of a block device, such as /dev/sda1, as "8:1".
+	blockDevice func(path string) (string, error)
+	payload     *FingerprintPayload
+}
+
 func collectPlatformFingerprint(_ context.Context) FingerprintPayload {
-	payload := FingerprintPayload{SchemaVersion: 1}
-	dmiBase := "/sys/class/dmi/id"
+	r := linuxReader{root: "/", permanentMAC: permanentMAC, blockDevice: blockDeviceNumber}
+	return r.collect()
+}
+
+func (r *linuxReader) collect() FingerprintPayload {
+	payload := FingerprintPayload{}
+	r.payload = &payload
 
 	payload.System = SystemIdentity{
-		UUID:         readDMIFile(dmiBase, "product_uuid"),
-		Serial:       readDMIFile(dmiBase, "product_serial"),
-		Manufacturer: readDMIFile(dmiBase, "sys_vendor"),
-		Model:        readDMIFile(dmiBase, "product_name"),
+		UUID:         r.readDMI(sectionSystem, "product_uuid"),
+		Serial:       r.readDMI(sectionSystem, "product_serial"),
+		Manufacturer: r.readDMI(sectionSystem, "sys_vendor"),
+		Model:        r.readDMI(sectionSystem, "product_name"),
 	}
 	payload.BIOS = BIOSIdentity{
-		Manufacturer: readDMIFile(dmiBase, "bios_vendor"),
-		Version:      readDMIFile(dmiBase, "bios_version"),
+		Manufacturer: r.readDMI(sectionBIOS, "bios_vendor"),
+		Version:      r.readDMI(sectionBIOS, "bios_version"),
 	}
 	payload.Motherboard = MotherboardIdentity{
-		Product: readDMIFile(dmiBase, "board_name"),
-		Serial:  readDMIFile(dmiBase, "board_serial"),
+		Product: r.readDMI(sectionBoard, "board_name"),
+		Serial:  r.readDMI(sectionBoard, "board_serial"),
 	}
-
-	payload.PCIDevices = collectLinuxPCIDevices()
-	payload.GPUDevices = deriveGPUDevices(payload.PCIDevices)
-	payload.RootDisk = collectLinuxRootDiskIdentity()
-	payload.PrimaryNICs = collectLinuxPrimaryNICs()
-	payload.USBDevices = collectLinuxUSBDevices()
-	payload.PlatformDevices = collectLinuxPlatformDevices()
-
+	payload.CPU.Processors = r.read(sectionCPU, "sys/devices/system/cpu/present")
+	payload.PCIDevices = r.pciDevices()
+	payload.RootDisks = r.rootDisks()
+	payload.PrimaryNICs = r.nics()
+	payload.USBDevices = r.usbDevices()
+	payload.PlatformDevices = r.platformDevices()
 	payload.Optional = OptionalFingerprintSignals{
-		MemoryModules: collectLinuxMemoryModules(),
-		Firmware: FirmwareIdentity{
-			SecureBootState: readLinuxSecureBootState(),
-		},
-		TPM:          collectLinuxTPMIdentity(),
-		DMIBoardUUID: readDMIFile(dmiBase, "board_serial"),
-		MachineID:    strings.TrimSpace(readSysFile("/etc/machine-id")),
+		MemoryModules: r.memoryModules(),
+		Firmware:      FirmwareIdentity{SecureBootState: r.secureBootState()},
+		TPM:           r.tpm(),
+		MachineID:     r.machineID(),
 	}
-
 	return payload
 }
 
-func collectLinuxPCIDevices() []PCIDeviceIdentity {
-	entries, err := os.ReadDir("/sys/bus/pci/devices")
+func (r *linuxReader) path(elem ...string) string {
+	return filepath.Join(append([]string{r.root}, elem...)...)
+}
+
+// readBytes reads a file. A file that is not there, or that the device does not support,
+// gives no data. Any other error marks the section as unreadable.
+func (r *linuxReader) readBytes(section string, elem ...string) []byte {
+	data, err := os.ReadFile(r.path(elem...))
 	if err != nil {
+		if !isAbsent(err) {
+			r.payload.noteUnreadable(section, err)
+		}
 		return nil
 	}
-	devices := make([]PCIDeviceIdentity, 0, len(entries))
+	return data
+}
+
+func (r *linuxReader) read(section string, elem ...string) string {
+	return strings.TrimSpace(string(r.readBytes(section, elem...)))
+}
+
+func (r *linuxReader) readDir(section string, elem ...string) []string {
+	entries, err := os.ReadDir(r.path(elem...))
+	if err != nil {
+		if !isAbsent(err) {
+			r.payload.noteUnreadable(section, err)
+		}
+		return nil
+	}
+	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		base := filepath.Join("/sys/bus/pci/devices", entry.Name())
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func (r *linuxReader) exists(elem ...string) bool {
+	_, err := os.Stat(r.path(elem...))
+	return err == nil
+}
+
+func isAbsent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EINVAL) ||
+		errors.Is(err, unix.ENXIO) || errors.Is(err, unix.ENODATA) || errors.Is(err, unix.EOPNOTSUPP)
+}
+
+func (r *linuxReader) readDMI(section, name string) string {
+	value := r.read(section, dmiDir, name)
+	switch strings.ToLower(value) {
+	case "none", "not specified", "not available", "unknown", "to be filled by o.e.m.":
+		return ""
+	default:
+		return value
+	}
+}
+
+func (r *linuxReader) pciDevices() []PCIDeviceIdentity {
+	const dir = "sys/bus/pci/devices"
+	names := r.readDir(sectionPCI, dir)
+	devices := make([]PCIDeviceIdentity, 0, len(names))
+	for _, name := range names {
+		if r.exists(dir, name, "physfn") {
+			continue // a virtual function, made by software
+		}
 		dev := PCIDeviceIdentity{
-			Slot:            entry.Name(),
-			Class:           readSysFile(filepath.Join(base, "class")),
-			VendorID:        readSysFile(filepath.Join(base, "vendor")),
-			DeviceID:        readSysFile(filepath.Join(base, "device")),
-			SubsystemVendor: readSysFile(filepath.Join(base, "subsystem_vendor")),
-			SubsystemDevice: readSysFile(filepath.Join(base, "subsystem_device")),
+			Slot:            name,
+			Class:           r.read(sectionPCI, dir, name, "class"),
+			VendorID:        r.read(sectionPCI, dir, name, "vendor"),
+			DeviceID:        r.read(sectionPCI, dir, name, "device"),
+			SubsystemVendor: r.read(sectionPCI, dir, name, "subsystem_vendor"),
+			SubsystemDevice: r.read(sectionPCI, dir, name, "subsystem_device"),
 		}
 		if dev.Class == "" && dev.VendorID == "" && dev.DeviceID == "" {
 			continue
@@ -78,165 +153,268 @@ func collectLinuxPCIDevices() []PCIDeviceIdentity {
 	return devices
 }
 
-func collectLinuxRootDiskIdentity() DiskIdentity {
-	identity := DiskIdentity{}
-	partitions, err := disk.Partitions(false)
-	if err != nil {
-		return identity
-	}
-	rootDevice := ""
-	for _, p := range partitions {
-		if p.Mountpoint == "/" {
-			rootDevice = p.Device
-			break
-		}
-	}
-	if rootDevice == "" {
-		return identity
-	}
-
-	deviceName := filepath.Base(rootDevice)
-	deviceName = strings.TrimSuffix(deviceName, filepath.Ext(deviceName))
-	deviceName = strings.TrimRight(deviceName, "0123456789")
-	devicePath := filepath.Join("/sys/block", deviceName)
-
-	identity.DeviceID = rootDevice
-	identity.Serial = readSysFile(filepath.Join(devicePath, "device/serial"))
-	identity.WWN = readSysFile(filepath.Join(devicePath, "wwid"))
-	identity.Model = readSysFile(filepath.Join(devicePath, "device/model"))
-
-	return identity
-}
-
-func collectLinuxPrimaryNICs() []NICIdentity {
-	interfaces, err := net.Interfaces()
-	if err != nil {
+// rootDisks returns the disks that hold the root file system. It follows partitions, LVM
+// and encryption down to the disks. A software RAID counts as one disk, so that the
+// failure or exchange of a member is not another root disk.
+func (r *linuxReader) rootDisks() []DiskIdentity {
+	number := r.rootDeviceNumber()
+	if number == "" {
 		return nil
 	}
+	dir, err := filepath.EvalSymlinks(r.path(blockDevDir, number))
+	if err != nil {
+		if !isAbsent(err) {
+			r.payload.noteUnreadable(sectionRootDisk, err)
+		}
+		return nil
+	}
+	return r.disksBelow(dir, 0)
+}
 
-	nics := make([]NICIdentity, 0, len(interfaces))
-	for _, iface := range interfaces {
-		if !isPhysicalNetworkInterfaceLinux(iface.Name) {
+// rootDeviceNumber returns the "major:minor" of the block device of the root file system.
+func (r *linuxReader) rootDeviceNumber() string {
+	number, source := "", ""
+	for _, line := range strings.Split(r.read(sectionRootDisk, "proc/self/mountinfo"), "\n") {
+		// ID, parent, major:minor, root, mount point, options, ..., "-", type, source, options
+		mount, origin, ok := strings.Cut(line, " - ")
+		mountFields, originFields := strings.Fields(mount), strings.Fields(origin)
+		if !ok || len(mountFields) < 5 || len(originFields) < 2 || mountFields[4] != "/" {
 			continue
 		}
+		// A later mount hides an earlier one.
+		number, source = mountFields[2], originFields[1]
+	}
+	if !strings.HasPrefix(number, "0:") {
+		return number
+	}
+	// btrfs has no device number of its own, but names its device.
+	if !strings.HasPrefix(source, "/dev/") {
+		return ""
+	}
+	number, err := r.blockDevice(source)
+	if err != nil && !isAbsent(err) {
+		r.payload.noteUnreadable(sectionRootDisk, err)
+	}
+	return number
+}
 
-		mac := iface.HardwareAddr
-		if mac == "" || mac == "00:00:00:00:00:00" || mac == "00:00:00:00:00:00:00:00" {
+func (r *linuxReader) disksBelow(dir string, depth int) []DiskIdentity {
+	const maxDepth = 8
+	rel, err := filepath.Rel(r.path(), dir)
+	if err != nil || depth > maxDepth {
+		return nil
+	}
+	if r.exists(rel, "partition") {
+		return r.disksBelow(filepath.Dir(dir), depth+1)
+	}
+	if r.exists(rel, "md") {
+		disk := DiskIdentity{Model: raidModel, Serial: r.read(sectionRootDisk, rel, "md/uuid")}
+		if disk.Serial == "" {
+			disk.DeviceID = filepath.Base(rel)
+		}
+		return []DiskIdentity{disk}
+	}
+	if slaves := r.readDir(sectionRootDisk, rel, "slaves"); len(slaves) > 0 {
+		disks := make([]DiskIdentity, 0, len(slaves))
+		for _, slave := range slaves {
+			slaveDir, err := filepath.EvalSymlinks(r.path(rel, "slaves", slave))
+			if err != nil {
+				r.payload.noteUnreadable(sectionRootDisk, err)
+				continue
+			}
+			for _, disk := range r.disksBelow(slaveDir, depth+1) {
+				if !slices.Contains(disks, disk) {
+					disks = append(disks, disk)
+				}
+			}
+		}
+		return disks
+	}
+
+	disk := DiskIdentity{
+		Serial: r.firstValue(sectionRootDisk, rel, "device/serial", "serial"),
+		WWN:    r.firstValue(sectionRootDisk, rel, "wwid", "device/wwid", "device/cid"),
+		Model:  r.firstValue(sectionRootDisk, rel, "device/model", "device/name"),
+	}
+	if disk.Serial == "" {
+		disk.Serial = vpdSerial(r.readBytes(sectionRootDisk, rel, "device/vpd_pg80"))
+	}
+	if disk.Serial == "" && disk.WWN == "" {
+		// The name can change with the order of the disks at boot, so it is the last choice.
+		disk.DeviceID = filepath.Base(rel)
+	}
+	return []DiskIdentity{disk}
+}
+
+func (r *linuxReader) firstValue(section, dir string, files ...string) string {
+	for _, file := range files {
+		if value := r.read(section, dir, file); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// vpdSerial returns the serial number in the SCSI page 0x80: a header of four bytes, the
+// last two of them the length, and then the text.
+func vpdSerial(page []byte) string {
+	const header = 4
+	if len(page) <= header {
+		return ""
+	}
+	text := page[header:]
+	if length := int(page[2])<<8 | int(page[3]); length < len(text) {
+		text = text[:length]
+	}
+	return strings.Trim(string(text), " \t\r\n\x00")
+}
+
+// nics returns the network cards. An interface without a device, such as a VLAN, a bridge
+// or a container interface, is made by software, and so is a virtual function.
+func (r *linuxReader) nics() []NICIdentity {
+	nics := make([]NICIdentity, 0)
+	for _, name := range r.readDir(sectionNICs, netClassDir) {
+		if !r.exists(netClassDir, name, "device") || r.exists(netClassDir, name, "device/physfn") {
 			continue
 		}
-		linkState := readSysFile(filepath.Join("/sys/class/net", iface.Name, "carrier"))
-		if linkState == "" {
-			linkState = "unknown"
+		if r.exists(netClassDir, name, "phy80211") {
+			// Scans use random addresses, and hotspots add interfaces. The radio stays.
+			mac := r.read(sectionNICs, netClassDir, name, "phy80211/macaddress")
+			if mac == "" || isZeroMAC(mac) {
+				continue
+			}
+			nic := NICIdentity{Name: "wifi", MAC: mac, LinkState: linkWireless}
+			if !slices.Contains(nics, nic) {
+				nics = append(nics, nic)
+			}
+			continue
 		}
-		nics = append(nics, NICIdentity{
-			Name:      iface.Name,
-			MAC:       mac,
-			LinkState: linkState,
-		})
+		if strings.Contains(r.read(sectionNICs, netClassDir, name, "uevent"), "DEVTYPE=wwan") {
+			// The address of a cellular interface belongs to the session. The modem is a USB
+			// or PCI device and is checked there.
+			continue
+		}
+		mac := r.cardMAC(name)
+		if mac == "" {
+			continue
+		}
+		nics = append(nics, NICIdentity{Name: name, MAC: mac, LinkState: r.carrier(name)})
 	}
 	return nics
 }
 
-func collectLinuxUSBDevices() []USBDeviceIdentity {
-	entries, err := os.ReadDir("/sys/bus/usb/devices")
-	if err != nil {
-		return nil
+// cardMAC returns the built-in address of a wired card, because software can change the
+// current one.
+func (r *linuxReader) cardMAC(name string) string {
+	const addressIsBuiltIn = "0"
+	if mac := r.permanentMAC(name); mac != "" && !isZeroMAC(mac) {
+		return mac
 	}
-	devices := make([]USBDeviceIdentity, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
+	mac := r.read(sectionNICs, netClassDir, name, "address")
+	if mac == "" || isZeroMAC(mac) {
+		return ""
+	}
+	// Without a built-in address, the card got a random one, or one that software has set.
+	if kind := r.read(sectionNICs, netClassDir, name, "addr_assign_type"); kind != "" && kind != addressIsBuiltIn {
+		return randomMAC
+	}
+	return mac
+}
+
+func isZeroMAC(mac string) bool {
+	return strings.Trim(mac, "0:") == ""
+}
+
+// carrier returns 1 or 0, or unknown for an interface that is administratively down.
+func (r *linuxReader) carrier(name string) string {
+	data, err := os.ReadFile(r.path(netClassDir, name, "carrier"))
+	if err != nil {
+		return linkUnknown
+	}
+	return normalizeLinkState(string(data))
+}
+
+func (r *linuxReader) usbDevices() []USBDeviceIdentity {
+	const (
+		dir      = "sys/bus/usb/devices"
+		hubClass = "09"
+	)
+	names := r.readDir(sectionUSB, dir)
+	devices := make([]USBDeviceIdentity, 0, len(names))
+	for _, name := range names {
 		if strings.HasPrefix(name, "usb") {
 			continue
 		}
-		devicePath := filepath.Join("/sys/bus/usb/devices", name)
-		vendorID := readSysFile(filepath.Join(devicePath, "idVendor"))
-		productID := readSysFile(filepath.Join(devicePath, "idProduct"))
+		vendorID := r.read(sectionUSB, dir, name, "idVendor")
+		productID := r.read(sectionUSB, dir, name, "idProduct")
 		if vendorID == "" || productID == "" {
 			continue
 		}
-		class := readSysFile(filepath.Join(devicePath, "bDeviceClass"))
-		if class == "09" {
+		if r.read(sectionUSB, dir, name, "bDeviceClass") == hubClass {
 			continue
 		}
 		devices = append(devices, USBDeviceIdentity{
 			BusPath:      name,
 			VendorID:     vendorID,
 			ProductID:    productID,
-			Manufacturer: readSysFile(filepath.Join(devicePath, "manufacturer")),
-			Product:      readSysFile(filepath.Join(devicePath, "product")),
-			Serial:       readSysFile(filepath.Join(devicePath, "serial")),
+			Manufacturer: r.read(sectionUSB, dir, name, "manufacturer"),
+			Product:      r.read(sectionUSB, dir, name, "product"),
+			Serial:       r.read(sectionUSB, dir, name, "serial"),
 		})
 	}
 	return devices
 }
 
-func collectLinuxPlatformDevices() []PlatformDeviceIdentity {
-	if runtime.GOARCH != "arm64" && runtime.GOARCH != "arm" {
-		return nil
+// platformDevices returns the board identity of systems with a device tree, such as most
+// Arm boards.
+func (r *linuxReader) platformDevices() []PlatformDeviceIdentity {
+	devices := make([]PlatformDeviceIdentity, 0)
+	for _, name := range []string{"model", "compatible", "serial-number"} {
+		// Strings in the device tree end with a zero byte, a list has one after each string.
+		raw := strings.Trim(string(r.readBytes(sectionPlatform, deviceTreeDir, name)), "\x00 \n")
+		value := strings.ReplaceAll(raw, "\x00", ",")
+		if value != "" {
+			devices = append(devices, PlatformDeviceIdentity{Type: "devicetree", Name: name, Value: value})
+		}
 	}
-	devs := make([]PlatformDeviceIdentity, 0)
-	if model := strings.TrimSpace(readSysFile("/proc/device-tree/model")); model != "" {
-		devs = append(devs, PlatformDeviceIdentity{Type: "devicetree", Name: "model", Value: model})
-	}
-	if compatible := strings.TrimSpace(readSysFile("/proc/device-tree/compatible")); compatible != "" {
-		devs = append(devs, PlatformDeviceIdentity{Type: "devicetree", Name: "compatible", Value: compatible})
-	}
-	if serial := strings.TrimSpace(readSysFile("/proc/device-tree/serial-number")); serial != "" {
-		devs = append(devs, PlatformDeviceIdentity{Type: "devicetree", Name: "serial-number", Value: serial})
-	}
-	return devs
+	return devices
 }
 
-func collectLinuxMemoryModules() []MemoryModuleIdentity {
-	entries, err := os.ReadDir("/sys/devices/system/edac/mc")
-	if err != nil {
-		return nil
-	}
+func (r *linuxReader) memoryModules() []MemoryModuleIdentity {
+	const dir = "sys/devices/system/edac/mc"
 	modules := make([]MemoryModuleIdentity, 0)
-	for _, mc := range entries {
-		if !strings.HasPrefix(mc.Name(), "mc") {
+	for _, mc := range r.readDir(sectionMemory, dir) {
+		if !strings.HasPrefix(mc, "mc") {
 			continue
 		}
-		mcDir := filepath.Join("/sys/devices/system/edac/mc", mc.Name())
-		dimmEntries, err := os.ReadDir(mcDir)
-		if err != nil {
-			continue
-		}
-		for _, dimm := range dimmEntries {
-			if !strings.HasPrefix(dimm.Name(), "dimm") {
+		for _, dimm := range r.readDir(sectionMemory, dir, mc) {
+			if !strings.HasPrefix(dimm, "dimm") {
 				continue
 			}
-			dimmDir := filepath.Join(mcDir, dimm.Name())
-			mod := MemoryModuleIdentity{
-				Locator:    readSysFile(filepath.Join(dimmDir, "dimm_label")),
-				Serial:     readSysFile(filepath.Join(dimmDir, "dimm_serial")),
-				PartNumber: readSysFile(filepath.Join(dimmDir, "dimm_part_number")),
+			module := MemoryModuleIdentity{
+				Locator:    r.read(sectionMemory, dir, mc, dimm, "dimm_label"),
+				Serial:     r.read(sectionMemory, dir, mc, dimm, "dimm_serial"),
+				PartNumber: r.read(sectionMemory, dir, mc, dimm, "dimm_part_number"),
 			}
-			if mod.Locator == "" && mod.Serial == "" && mod.PartNumber == "" {
-				continue
+			if module != (MemoryModuleIdentity{}) {
+				modules = append(modules, module)
 			}
-			modules = append(modules, mod)
 		}
 	}
 	return modules
 }
 
-func readLinuxSecureBootState() string {
-	base := "/sys/firmware/efi/efivars"
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return ""
-	}
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "SecureBoot-") {
+func (r *linuxReader) secureBootState() string {
+	const dir = "sys/firmware/efi/efivars"
+	for _, name := range r.readDir(sectionSecureBoot, dir) {
+		if !strings.HasPrefix(name, "SecureBoot-") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(base, entry.Name()))
-		if err != nil || len(data) == 0 {
+		data := r.readBytes(sectionSecureBoot, dir, name)
+		if len(data) == 0 {
 			continue
 		}
-		last := data[len(data)-1]
-		if last == 1 {
+		if data[len(data)-1] == 1 {
 			return "enabled"
 		}
 		return "disabled"
@@ -244,83 +422,36 @@ func readLinuxSecureBootState() string {
 	return ""
 }
 
-func collectLinuxTPMIdentity() TPMIdentity {
-	tpm := TPMIdentity{}
-	if _, err := os.Stat("/sys/class/tpm/tpm0"); err == nil {
-		tpm.Present = true
-	}
-
-	ekCertPath := "/sys/class/tpm/tpm0/device/ekcert"
-	if data, err := os.ReadFile(ekCertPath); err == nil && len(data) > 0 {
-		sum := sha256.Sum256(data)
+func (r *linuxReader) tpm() TPMIdentity {
+	tpm := TPMIdentity{Present: r.exists(tpmDir)}
+	if cert := r.readBytes(sectionTPM, tpmDir, "device/ekcert"); len(cert) > 0 {
+		sum := sha256.Sum256(cert)
 		tpm.EKFingerprint = base64.StdEncoding.EncodeToString(sum[:])
-	}
-
-	if data, err := os.ReadFile("/sys/class/tpm/tpm0/pcrs"); err == nil && len(data) > 0 {
-		sum := sha256.Sum256(data)
-		tpm.PCRPolicyHash = base64.StdEncoding.EncodeToString(sum[:])
 	}
 	return tpm
 }
 
-func readSysFile(path string) string {
-	clean := filepath.Clean(path)
-	if !strings.HasPrefix(clean, "/sys/") {
+// machineID returns the ID of the installation. systemd makes a new one at each boot when
+// it cannot store it, and then keeps it in /run.
+func (r *linuxReader) machineID() string {
+	if r.exists("run/machine-id") {
 		return ""
 	}
-	rel := strings.TrimPrefix(clean, "/sys/")
-	if rel == "" || strings.Contains(rel, "..") {
+	id := r.read(sectionMachineID, "etc/machine-id")
+	if id == "uninitialized" {
 		return ""
 	}
-	root, err := os.OpenRoot("/sys")
-	if err != nil {
-		return ""
-	}
-	defer root.Close()
-	data, err := root.ReadFile(rel)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
+	return id
 }
 
-func readDMIFile(base, name string) string {
-	value := strings.TrimSpace(readSysFile(filepath.Join(base, name)))
-	if value == "" {
-		return ""
+func blockDeviceNumber(path string) (string, error) {
+	var stat unix.Stat_t
+	if err := unix.Stat(path, &stat); err != nil {
+		return "", fmt.Errorf("stat %s: %w", path, err)
 	}
-
-	normalized := strings.ToLower(value)
-	switch normalized {
-	case "none", "not specified", "not available", "unknown", "to be filled by o.e.m.":
-		return ""
-	default:
-		return value
+	if stat.Mode&unix.S_IFMT != unix.S_IFBLK {
+		return "", nil
 	}
-}
-
-func isPhysicalNetworkInterfaceLinux(name string) bool {
-	if name == "" {
-		return false
-	}
-
-	virtualPrefixes := []string{
-		"lo", "docker", "br-", "veth", "virbr", "tun", "tap", "vmnet", "vnet", "cni", "flannel", "cali",
-	}
-	for _, prefix := range virtualPrefixes {
-		if strings.HasPrefix(name, prefix) {
-			return false
-		}
-	}
-
-	physicalPrefixes := []string{
-		"eth", "en", "em", "eno", "ens", "enp", "wlan", "wlp", "wwan",
-	}
-	for _, prefix := range physicalPrefixes {
-		if strings.HasPrefix(name, prefix) {
-			return true
-		}
-	}
-
-	return false
+	rdev := uint64(stat.Rdev) //nolint:unconvert // the type differs between architectures
+	return fmt.Sprintf("%d:%d", unix.Major(rdev), unix.Minor(rdev)), nil
 }

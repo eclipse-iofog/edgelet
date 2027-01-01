@@ -2,12 +2,11 @@ package edgeguard
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,36 +22,53 @@ import (
 
 const (
 	moduleName = "Edge Guard Manager"
+
+	// A difference has to be there in the first reading and this many more.
+	confirmations = 3
+	confirmDelay  = 20 * time.Second
+
+	// How long a confirmed change waits for the Controller to get the warning. The
+	// credentials that the warning needs are gone after the deprovision.
+	warningLimit = 2 * time.Minute
+	warningDelay = 5 * time.Second
+
+	baselineTTL = 10 * time.Minute
+
+	// How soon a provisioning is noticed.
+	pollDelay = 5 * time.Second
+
+	// maxFrequency is ten years. More seconds can be too many for a time.Duration.
+	maxFrequency = 10 * 365 * 24 * 3600
+
+	// The Controller looks for this text.
+	hardwareWarning = "HW signature changed"
 )
 
-// JWK represents a JSON Web Key structure for Ed25519
-type JWK struct {
-	Kty string `json:"kty"` // Key type (must be "OKP")
-	Crv string `json:"crv"` // Curve (must be "Ed25519")
-	D   string `json:"d"`   // Private key (base64url encoded)
-	X   string `json:"x"`   // Public key (base64url encoded)
-	Kid string `json:"kid"` // Key ID (optional)
+// Manager checks at an interval that the node still runs on the same hardware.
+type Manager struct {
+	config *config.Config
+	agent  nodeAgent
+	// readHardware returns the normalized fingerprint of the hardware.
+	readHardware func(ctx context.Context) FingerprintPayload
+	confirmDelay time.Duration
+	warningLimit time.Duration
+	warningDelay time.Duration
+	pollDelay    time.Duration
+
+	mu        sync.Mutex
+	running   bool
+	frequency int64              // what the worker works with, 0 without one
+	cancel    context.CancelFunc // ends the worker, nil without one
+	done      chan struct{}      // closed when the worker has ended
+
+	// Used by the worker only.
+	observedLinks map[string]string
 }
 
-// Manager manages edge device security and attestation
-type Manager struct {
-	config            *config.Config
-	ctx               context.Context
-	cancel            context.CancelFunc
-	attestationTicker *time.Ticker
-	// attestCtx/attestCancel govern only the attestation worker goroutine so it
-	// can be canceled independently when InstanceConfigUpdated reschedules it,
-	// preventing leaked goroutines from old frequencies.
-	attestCtx         context.Context
-	attestCancel      context.CancelFunc
-	privateKey        ed25519.PrivateKey
-	privateKeySource  string
-	signatureCache    string
-	payloadCache      FingerprintPayload
-	payloadCacheValid bool
-	observedLinks     map[string]string
-	previousFrequency int64
-	mu                sync.Mutex
+// nodeAgent is the part of the field agent that Edge Guard needs.
+type nodeAgent interface {
+	PostStatus() bool
+	Deprovision(clearCredentials bool) error
 }
 
 var (
@@ -63,410 +79,64 @@ var (
 // GetInstance returns the singleton Edge Guard Manager instance
 func GetInstance() *Manager {
 	once.Do(func() {
-		instance = &Manager{
-			config: config.GetInstance(),
-		}
-		instance.ctx, instance.cancel = context.WithCancel(context.Background())
-		instance.attestCtx, instance.attestCancel = context.WithCancel(context.Background())
+		instance = newManager(config.GetInstance(), fieldagent.GetInstance())
 	})
 	return instance
 }
 
-// Start starts the Edge Guard Manager
-func (m *Manager) Start() error {
-	logging.LogInfo(moduleName, "Starting Edge Guard Manager")
-
-	attestationFreq := m.config.EdgeGuardFrequency
-	if m.config.IOFogUUID == "" || m.config.PrivateKey == "" {
-		if attestationFreq > 0 {
-			logging.LogWarn(moduleName, "Edge Guard cannot be enabled while agent is not provisioned; forcing edgeGuardFrequency=0")
-			m.config.EdgeGuardFrequency = 0
-			attestationFreq = 0
-		}
+func newManager(cfg *config.Config, agent nodeAgent) *Manager {
+	return &Manager{
+		config:       cfg,
+		agent:        agent,
+		readHardware: collectFingerprint,
+		confirmDelay: confirmDelay,
+		warningLimit: warningLimit,
+		warningDelay: warningDelay,
+		pollDelay:    pollDelay,
 	}
+}
 
-	if attestationFreq <= 0 {
-		if err := m.deleteStoredSignature(); err != nil {
-			logging.LogError(moduleName, "Failed to delete Edge Guard signature while disabled", err)
-		}
-		logging.LogInfo(moduleName, "Edge Guard Manager disabled (frequency = 0)")
+// Start starts the Edge Guard Manager. The checks run in the background.
+func (m *Manager) Start() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.running {
 		return nil
 	}
-
-	if err := m.loadSignatureCacheFromDB(); err != nil {
-		return fmt.Errorf("failed to load edgeguard signature from db: %w", err)
-	}
-
-	if err := m.checkHardwareSignature(); err != nil {
-		return fmt.Errorf("failed initial edgeguard signature check: %w", err)
-	}
-
-	// Ensure a fresh attestation context for Start (supports supervisor restart cycles).
-	if m.attestCancel != nil {
-		m.attestCancel()
-	}
-	m.attestCtx, m.attestCancel = context.WithCancel(context.Background())
-
-	// Start periodic attestation.
-	duration := time.Duration(attestationFreq) * time.Second
-	ticker := time.NewTicker(duration)
-	m.attestationTicker = ticker
-	go m.attestationWorker(m.attestCtx, ticker)
-	m.previousFrequency = attestationFreq
-	logging.LogInfo(moduleName, fmt.Sprintf("Edge Guard Manager started with attestation frequency: %d seconds", attestationFreq))
-
+	m.running = true
+	m.applyLocked(m.config.EdgeGuardFrequency)
 	return nil
 }
 
 // Stop stops the Edge Guard Manager
 func (m *Manager) Stop() error {
-	logging.LogInfo(moduleName, "Stopping Edge Guard Manager")
-	if m.cancel != nil {
-		m.cancel()
-	}
-	if m.attestCancel != nil {
-		m.attestCancel()
-	}
-	if m.attestationTicker != nil {
-		m.attestationTicker.Stop()
-		m.attestationTicker = nil
-	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.running = false
+	m.stopWorkerLocked()
+	logging.LogInfo(moduleName, "Edge Guard Manager stopped")
 	return nil
 }
 
-// attestationWorker performs periodic attestation
-func (m *Manager) attestationWorker(ctx context.Context, ticker *time.Ticker) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			m.performAttestation()
-		}
-	}
-}
-
-// checkHardwareSignature checks hardware signature
-func (m *Manager) checkHardwareSignature() error {
-	logging.LogDebug(moduleName, "Started checking hardware signature")
-
-	if m.config.IOFogUUID == "" || m.config.PrivateKey == "" {
-		logging.LogDebug(moduleName, "Skipping hardware signature check - agent not provisioned")
-		return nil
-	}
-
-	payload := m.collectStableFingerprintPayload()
-	fullCanonical, err := canonicalizeFingerprintPayload(payload)
-	if err != nil {
-		return fmt.Errorf("failed to canonicalize fingerprint payload: %w", err)
-	}
-	logging.LogDebug(moduleName, fmt.Sprintf("Collected canonical fingerprint payload length: %d", len(fullCanonical)))
-	logging.LogDebug(moduleName, fmt.Sprintf("Canonical fingerprint payload: %s", fullCanonical))
-
-	identityCanonical, err := canonicalizeIdentityFingerprint(payload)
-	if err != nil {
-		return fmt.Errorf("failed to canonicalize identity fingerprint: %w", err)
-	}
-	newHash := m.hashData(identityCanonical)
-	liveLinks := linkLockFromPayload(payload)
-
-	storedSignature := m.getCachedSignature()
-	if storedSignature == "" {
-		logging.LogInfo(moduleName, "Storing initial hardware signature in SQLite")
-		if err := m.persistBaseline(newHash, liveLinks, payload); err != nil {
-			return fmt.Errorf("failed to save initial hardware signature: %w", err)
-		}
-		return nil
-	}
-
-	storedHash, err := auth.EdgeGuardHashFromJWT(storedSignature)
-	if err != nil || storedHash == "" {
-		logging.LogWarn(moduleName, fmt.Sprintf("Invalid stored Edge Guard JWT; re-baselining: %v", err))
-		if err := m.persistBaseline(newHash, liveLinks, payload); err != nil {
-			return fmt.Errorf("failed to re-baseline hardware signature: %w", err)
-		}
-		return nil
-	}
-
-	storedLinks, linksPresent, err := auth.EdgeGuardLinksFromJWT(storedSignature)
-	if err != nil || !linksPresent {
-		if err != nil {
-			logging.LogWarn(moduleName, fmt.Sprintf("Invalid Edge Guard link lock; re-baselining without deprovision: %v", err))
-		} else {
-			logging.LogWarn(moduleName, "Stored Edge Guard JWT has no link lock; re-baselining without deprovision")
-		}
-		if err := m.persistBaseline(newHash, liveLinks, payload); err != nil {
-			return fmt.Errorf("failed to re-baseline hardware signature: %w", err)
-		}
-		return nil
-	}
-
-	action, lockLinks := evaluateSignature(true, storedHash, newHash, storedLinks, liveLinks)
-	switch action {
-	case signatureDeprovision:
-		logging.LogWarn(moduleName, "Hardware signature mismatch detected")
-		logging.LogDebug(moduleName, fmt.Sprintf("Stored hash (prefix): %s...", storedHash[:minInt(16, len(storedHash))]))
-		logging.LogDebug(moduleName, fmt.Sprintf("New hash (prefix): %s...", newHash[:minInt(16, len(newHash))]))
-		m.logPayloadDiff(payload)
-		m.handleHardwareChange()
-		return nil
-	case signatureRefreshLock:
-		m.logDownwardLinks(storedLinks, liveLinks)
-		signature, err := m.signWithPrivateKey(newHash, lockLinks)
-		if err != nil {
-			return fmt.Errorf("failed to refresh edgeguard attestation JWT: %w", err)
-		}
-		if signature != storedSignature {
-			if err := m.saveSignatureToDB(signature); err != nil {
-				return fmt.Errorf("failed to refresh edgeguard attestation JWT: %w", err)
-			}
-			logging.LogDebug(moduleName, "Refreshed Edge Guard attestation JWT (hardware unchanged)")
-		}
-		m.setPayloadCache(payload)
-		return nil
-	default:
-		return fmt.Errorf("unexpected edgeguard signature action %d", action)
-	}
-}
-
-// min returns the minimum of two integers
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func (m *Manager) getCachedSignature() string {
+// InstanceConfigUpdated handles configuration updates
+func (m *Manager) InstanceConfigUpdated() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.signatureCache
-}
-
-func (m *Manager) setCachedSignature(signature string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.signatureCache = signature
-}
-
-func (m *Manager) loadSignatureCacheFromDB() error {
-	db := store.GetInstance()
-	signature, found, err := db.GetEdgeGuardSignature()
-	if err != nil {
-		return err
-	}
-	if !found {
-		m.setCachedSignature("")
-		return nil
-	}
-
-	m.setCachedSignature(signature)
-	return nil
-}
-
-func (m *Manager) saveSignatureToDB(signature string) error {
-	if err := store.GetInstance().UpsertEdgeGuardSignature(signature); err != nil {
-		return err
-	}
-	m.setCachedSignature(signature)
-	return nil
-}
-
-func (m *Manager) deleteStoredSignature() error {
-	if err := store.GetInstance().DeleteEdgeGuardSignature(); err != nil {
-		return err
-	}
-	m.setCachedSignature("")
-	m.clearPayloadCache()
-	return nil
-}
-
-func (m *Manager) setPayloadCache(payload FingerprintPayload) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.payloadCache = payload
-	m.payloadCacheValid = true
-}
-
-func (m *Manager) getPayloadCache() (FingerprintPayload, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.payloadCache, m.payloadCacheValid
-}
-
-func (m *Manager) clearPayloadCache() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.payloadCache = FingerprintPayload{}
-	m.payloadCacheValid = false
-	m.observedLinks = nil
-}
-
-func (m *Manager) logPayloadDiff(current FingerprintPayload) {
-	previous, ok := m.getPayloadCache()
-	if !ok {
+	if !m.running {
 		return
 	}
-	logFingerprintDiff(previous, current)
-}
-
-func (m *Manager) persistBaseline(hash string, links []auth.EdgeGuardLink, payload FingerprintPayload) error {
-	signature, err := m.signWithPrivateKey(hash, links)
-	if err != nil {
-		return err
+	frequency := max(m.config.EdgeGuardFrequency, 0)
+	if frequency == m.frequency {
+		return
 	}
-	if err := m.saveSignatureToDB(signature); err != nil {
-		return err
-	}
-	m.setPayloadCache(payload)
-	m.clearLinkObservations()
-	return nil
-}
-
-func (m *Manager) logDownwardLinks(locked, live []auth.EdgeGuardLink) {
-	m.mu.Lock()
-	notices, next := applyDownwardObservations(m.observedLinks, locked, live)
-	m.observedLinks = next
-	m.mu.Unlock()
-	for _, notice := range notices {
-		logging.LogWarn(moduleName, notice.message)
-	}
-}
-
-func (m *Manager) clearLinkObservations() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.observedLinks = nil
-}
-
-// handleHardwareChange handles hardware change detection
-func (m *Manager) handleHardwareChange() {
-	logging.LogWarn(moduleName, "Hardware change detected - deprovisioning agent")
-
-	// Wrap in error handling
-	defer func() {
-		if r := recover(); r != nil {
-			logging.LogError(moduleName, "Error handling hardware change", fmt.Errorf("%v", r))
-		}
-	}()
-
-	// 1. Update daemon status to WARNING with message "HW signature changed"
-	statusreporter.GetInstance().UpdateSupervisorStatus(func(status *models.SupervisorStatus) {
-		status.SetDaemonStatus(models.ModuleStatusWarning)
-		status.SetWarningMessage("HW signature changed")
-	})
-
-	// 2. Immediately send status to controller
-	fieldagent.GetInstance().PostStatusHelper()
-
-	// 3. Deprovision the agent (false = don't clear credentials)
-	if err := fieldagent.GetInstance().Deprovision(false); err != nil {
-		logging.LogError(moduleName, "Failed to deprovision agent", err)
-		if config.GetInstance().IOFogUUID != "" {
-			// Still provisioned: keep the baseline, so that the next check finds the change again.
+	if m.frequency == 0 {
+		// Turning Edge Guard on accepts the hardware as it is now.
+		if err := store.GetInstance().DeleteEdgeGuardSignature(); err != nil {
+			logging.LogError(moduleName, "Failed to reset the Edge Guard baseline before enabling", err)
 			return
 		}
 	}
-
-	// 4. Delete stored baseline signature.
-	if err := m.deleteStoredSignature(); err != nil {
-		logging.LogError(moduleName, "Failed to delete hardware signature from DB", err)
-	}
-}
-
-func (m *Manager) collectStableFingerprintPayload() FingerprintPayload {
-	payload := collectPlatformFingerprint(context.Background())
-	if cpuInfo, err := cpu.Info(); err == nil && len(cpuInfo) > 0 {
-		cpuData := cpuInfo[0]
-		physicalCores, err := cpu.Counts(false)
-		if err != nil || physicalCores <= 0 {
-			physicalCores = int(cpuData.Cores)
-		}
-		payload.CPU = CPUIdentity{
-			Vendor:        cpuData.VendorID,
-			ModelName:     cpuData.ModelName,
-			Family:        cpuData.Family,
-			Model:         cpuData.Model,
-			Stepping:      cpuData.Stepping,
-			PhysicalCores: physicalCores,
-		}
-	}
-	payload.GPUDevices = deriveGPUDevices(payload.PCIDevices)
-	return payload
-}
-
-// hashData hashes the hardware data
-func (m *Manager) hashData(data string) string {
-	hash := sha256.Sum256([]byte(data))
-	return base64.StdEncoding.EncodeToString(hash[:])
-}
-
-// signWithPrivateKey signs the identity hash and the locked NIC link states.
-func (m *Manager) signWithPrivateKey(hash string, links []auth.EdgeGuardLink) (string, error) {
-	if links == nil {
-		links = []auth.EdgeGuardLink{}
-	}
-	tokenString, _, _, _, err := auth.GetJWTManager().GenerateEdgeGuardJWT(hash, links, 10*time.Minute)
-	if err != nil {
-		return "", fmt.Errorf("failed to sign edgeguard token: %w", err)
-	}
-	return tokenString, nil
-}
-
-// initializePrivateKey initializes the Ed25519 private key from JWK
-func (m *Manager) initializePrivateKey() error {
-	privateKeyStr := m.config.PrivateKey
-	if privateKeyStr == "" {
-		return errors.New("private key is not configured")
-	}
-
-	// Decode base64-encoded JWK
-	keyBytes, err := base64.StdEncoding.DecodeString(privateKeyStr)
-	if err != nil {
-		// Try as raw string
-		keyBytes = []byte(privateKeyStr)
-	}
-
-	// Parse JWK JSON
-	var jwk JWK
-	if err := json.Unmarshal(keyBytes, &jwk); err != nil {
-		return fmt.Errorf("failed to parse JWK JSON: %w", err)
-	}
-
-	// Validate key type
-	if jwk.Kty != "OKP" {
-		return errors.New("key must be OKP type")
-	}
-
-	// Validate curve
-	if jwk.Crv != "Ed25519" {
-		return errors.New("key must use Ed25519 curve")
-	}
-
-	// Decode the private key (d parameter in JWK)
-	privateKeyBytes, err := base64.RawURLEncoding.DecodeString(jwk.D)
-	if err != nil {
-		return fmt.Errorf("failed to decode private key: %w", err)
-	}
-
-	// Ed25519 private key seed is 32 bytes
-	if len(privateKeyBytes) != ed25519.SeedSize {
-		return fmt.Errorf("invalid private key length: expected %d, got %d", ed25519.SeedSize, len(privateKeyBytes))
-	}
-
-	// Create Ed25519 private key from seed
-	m.privateKey = ed25519.NewKeyFromSeed(privateKeyBytes)
-	m.privateKeySource = privateKeyStr
-
-	logging.LogDebug(moduleName, "Successfully initialized Ed25519 signer")
-	return nil
-}
-
-// performAttestation performs device attestation.
-func (m *Manager) performAttestation() {
-	if err := m.checkHardwareSignature(); err != nil {
-		logging.LogError(moduleName, "Edge Guard attestation failed", err)
-	}
+	m.applyLocked(frequency)
 }
 
 // GetName returns the module name
@@ -479,95 +149,340 @@ func (m *Manager) GetModuleIndex() int {
 	return -1 // Edge Guard Manager is not tracked in status
 }
 
-// InstanceConfigUpdated handles configuration updates
-func (m *Manager) InstanceConfigUpdated() {
-	logging.LogDebug(moduleName, "Handling Edge Guard configuration update")
-
-	currentFreq := m.config.EdgeGuardFrequency
-	if m.config.IOFogUUID == "" || m.config.PrivateKey == "" {
-		if currentFreq > 0 {
-			logging.LogWarn(moduleName, "Edge Guard cannot be enabled while agent is not provisioned; forcing edgeGuardFrequency=0")
-			m.config.EdgeGuardFrequency = 0
+// applyLocked replaces the worker by one that checks every frequency seconds.
+func (m *Manager) applyLocked(frequency int64) {
+	m.stopWorkerLocked()
+	m.frequency = max(frequency, 0)
+	if m.frequency == 0 {
+		if err := store.GetInstance().DeleteEdgeGuardSignature(); err != nil {
+			logging.LogError(moduleName, "Failed to delete the Edge Guard baseline while disabled", err)
 		}
-		currentFreq = 0
-	}
-
-	m.mu.Lock()
-	previousFreq := m.previousFrequency
-	m.mu.Unlock()
-
-	// If frequency hasn't changed, no action needed
-	if currentFreq == previousFreq {
-		logging.LogDebug(moduleName, fmt.Sprintf("Edge Guard frequency unchanged: %d", currentFreq))
+		logging.LogInfo(moduleName, "Edge Guard disabled (frequency = 0)")
 		return
 	}
 
-	logging.LogInfo(moduleName, fmt.Sprintf("Edge Guard frequency changed from %d to %d", previousFreq, currentFreq))
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	previous := m.done
+	done := make(chan struct{})
+	m.done = done
+	interval := time.Duration(min(m.frequency, maxFrequency)) * time.Second
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous // one worker at a time
+		}
+		m.work(ctx, interval)
+	}()
+	logging.LogInfo(moduleName, fmt.Sprintf("Edge Guard enabled, checks every %d seconds while the node is provisioned", m.frequency))
+}
 
-	// If frequency changed to 0, stop Edge Guard and clear signature baseline.
-	if currentFreq <= 0 {
-		m.mu.Lock()
-		if m.attestationTicker != nil {
-			m.attestationTicker.Stop()
-			m.attestationTicker = nil
-		}
-		if m.attestCancel != nil {
-			m.attestCancel()
-		}
-		m.previousFrequency = currentFreq
-		m.mu.Unlock()
-
-		if err := m.deleteStoredSignature(); err != nil {
-			logging.LogError(moduleName, "Failed to delete Edge Guard signature from DB", err)
-		}
-		logging.LogInfo(moduleName, "Edge Guard Manager disabled (frequency = 0)")
-		return
+// stopWorkerLocked ends the worker and does not wait for it, because the worker itself can
+// cause a configuration update when it deprovisions the node.
+func (m *Manager) stopWorkerLocked() {
+	if m.cancel != nil {
+		m.cancel()
+		m.cancel = nil
 	}
+}
 
-	// If frequency changed from 0 to > 0, clear baseline and create a fresh one.
-	if previousFreq <= 0 && currentFreq > 0 {
-		if err := m.deleteStoredSignature(); err != nil {
-			logging.LogError(moduleName, "Failed to reset Edge Guard signature before enabling", err)
+// nodeIdentity changes with each provisioning.
+type nodeIdentity struct {
+	uuid, key string
+}
+
+// work checks at once, at the interval, and soon after the node was provisioned.
+func (m *Manager) work(ctx context.Context, interval time.Duration) {
+	var (
+		checked nodeIdentity
+		next    time.Time
+	)
+	for {
+		var node nodeIdentity
+		node.uuid, node.key = m.config.NodeIdentity()
+		// The key is empty for a moment while the configuration is loaded again.
+		if node.uuid != "" && node.key != "" && (node != checked || !time.Now().Before(next)) {
+			checked, next = node, time.Now().Add(interval)
+			m.runCheck(ctx)
+		}
+		if !sleep(ctx, min(m.pollDelay, interval)) {
 			return
 		}
+	}
+}
 
-		if err := m.checkHardwareSignature(); err != nil {
-			logging.LogError(moduleName, "Failed to establish initial Edge Guard signature", err)
-			return
+func (m *Manager) runCheck(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.LogError(moduleName, "Panic in the Edge Guard check", fmt.Errorf("%v", r))
+		}
+	}()
+	if err := m.check(ctx); err != nil && ctx.Err() == nil {
+		logging.LogError(moduleName, "Edge Guard check failed", err)
+	}
+}
+
+// check compares the hardware with the baseline. It acts only on a section that differs in
+// every reading. A section that cannot be read is no difference.
+func (m *Manager) check(ctx context.Context) error {
+	var (
+		suspects []string            // the sections that differed in all readings so far
+		first    *FingerprintPayload // the last reading for a first baseline
+		joining  *FingerprintPayload // the last reading for a more complete baseline
+		begin    int                 // the first reading without a baseline
+	)
+	for reading := 0; ; reading++ {
+		if uuid, _ := m.config.NodeIdentity(); uuid == "" {
+			return nil
+		}
+		live := m.readHardware(ctx)
+		// Read each time: a new provisioning removes the baseline.
+		baseline, found, err := m.loadBaseline()
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !found {
+			// Right after a start, devices and links can still be missing. So this takes as
+			// long as a confirmation, and goes on until two readings in a row are the same.
+			if first == nil {
+				begin = reading
+			}
+			stable := settle(first, &live)
+			if reading-begin >= confirmations && stable {
+				return m.storeFirstBaseline(live)
+			}
+			if reading-begin == confirmations {
+				logging.LogWarn(moduleName, "The hardware readings are not stable, Edge Guard waits with the baseline")
+			}
+			first = &live
+			if !sleep(ctx, m.confirmDelay) {
+				return ctx.Err()
+			}
+			continue
 		}
 
-		m.mu.Lock()
-		if m.attestCancel != nil {
-			m.attestCancel()
+		result, err := compareFingerprints(baseline, live)
+		if err != nil {
+			return err
 		}
-		m.attestCtx, m.attestCancel = context.WithCancel(context.Background())
-		duration := time.Duration(currentFreq) * time.Second
-		ticker := time.NewTicker(duration)
-		m.attestationTicker = ticker
-		go m.attestationWorker(m.attestCtx, ticker)
-		m.previousFrequency = currentFreq
-		m.mu.Unlock()
-		logging.LogInfo(moduleName, fmt.Sprintf("Edge Guard Manager enabled with attestation frequency: %d seconds", currentFreq))
+		last := reading >= confirmations
+		changed := sectionNames(result.changes)
+		if reading == 0 {
+			suspects = changed
+		}
+		suspects = slices.DeleteFunc(slices.Clone(suspects), func(section string) bool {
+			return !slices.Contains(changed, section)
+		})
+		joined := result.updated == nil
+		if result.updated != nil {
+			joined = settle(joining, result.updated)
+			joining = result.updated
+		}
+
+		if len(changed) == 0 && ((len(result.unread) == 0 && joined) || last) {
+			if len(result.unread) > 0 {
+				logging.LogWarn(moduleName, "Edge Guard could not read and did not check: "+strings.Join(result.unread, ", "))
+			}
+			m.logDownwardLinks(baseline.PrimaryNICs, live.PrimaryNICs)
+			if result.updated != nil && joined {
+				return m.storeBaseline(*result.updated)
+			}
+			return nil
+		}
+		if last {
+			confirmed := slices.DeleteFunc(result.changes, func(change hardwareChange) bool {
+				return !slices.Contains(suspects, change.section)
+			})
+			if len(confirmed) > 0 {
+				m.handleHardwareChange(ctx, confirmed)
+			} else {
+				logging.LogWarn(moduleName, "The hardware readings are not stable, Edge Guard checks again at the next interval")
+			}
+			return nil
+		}
+		if reading == 0 && len(changed)+len(result.unread) > 0 {
+			logging.LogWarn(moduleName, "Edge Guard got another reading than in the baseline, checking again: "+
+				strings.Join(append(changed, result.unread...), ", "))
+		}
+		if !sleep(ctx, m.confirmDelay) {
+			return ctx.Err()
+		}
+	}
+}
+
+// settle reports whether two readings in a row have the same hardware. A port that had a
+// link in the earlier one counts as up in the later one, so that it is not locked as unused.
+func settle(earlier, later *FingerprintPayload) bool {
+	if earlier == nil {
+		return false
+	}
+	later.PrimaryNICs = keepLinksUp(earlier.PrimaryNICs, later.PrimaryNICs)
+	a, b := *earlier, *later
+	a.PrimaryNICs, b.PrimaryNICs = nicsWithoutLinkState(a.PrimaryNICs), nicsWithoutLinkState(b.PrimaryNICs)
+	return reflect.DeepEqual(a, b)
+}
+
+func (m *Manager) storeFirstBaseline(live FingerprintPayload) error {
+	if len(live.Unreadable) > 0 {
+		logging.LogWarn(moduleName, "Edge Guard could not read and does not check yet: "+strings.Join(live.Unreadable, ", "))
+	}
+	logging.LogInfo(moduleName, "Storing the hardware baseline")
+	return m.storeBaseline(live)
+}
+
+// loadBaseline returns the stored baseline. One that another version of Edgelet wrote in
+// another format, or that cannot be read, counts as not found.
+func (m *Manager) loadBaseline() (FingerprintPayload, bool, error) {
+	token, found, err := store.GetInstance().GetEdgeGuardSignature()
+	if err != nil || !found {
+		return FingerprintPayload{}, false, err
+	}
+	schema, data, err := auth.EdgeGuardBaselineFromJWT(token)
+	if err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("The stored Edge Guard baseline is not valid, a new one replaces it: %v", err))
+		return FingerprintPayload{}, false, nil
+	}
+	if schema != fingerprintSchema {
+		logging.LogInfo(moduleName, "The stored Edge Guard baseline is from another version of Edgelet, a new one replaces it")
+		return FingerprintPayload{}, false, nil
+	}
+	var baseline FingerprintPayload
+	if err := json.Unmarshal(data, &baseline); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("The stored Edge Guard baseline is not valid, a new one replaces it: %v", err))
+		return FingerprintPayload{}, false, nil
+	}
+	return baseline, true, nil
+}
+
+func (m *Manager) storeBaseline(baseline FingerprintPayload) error {
+	data, err := json.Marshal(baseline)
+	if err != nil {
+		return fmt.Errorf("encode the hardware baseline: %w", err)
+	}
+	token, err := auth.GetJWTManager().GenerateEdgeGuardJWT(fingerprintSchema, data, baselineTTL)
+	if err != nil {
+		return fmt.Errorf("sign the hardware baseline: %w", err)
+	}
+	if err := store.GetInstance().UpsertEdgeGuardSignature(token); err != nil {
+		return fmt.Errorf("store the hardware baseline: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) logDownwardLinks(locked, live []NICIdentity) {
+	notices, next := applyDownwardObservations(m.observedLinks, locked, live)
+	m.observedLinks = next
+	for _, notice := range notices {
+		logging.LogWarn(moduleName, notice.message)
+	}
+}
+
+// handleHardwareChange warns the Controller and then deprovisions the node.
+func (m *Manager) handleHardwareChange(ctx context.Context, changes []hardwareChange) {
+	uuid, _ := m.config.NodeIdentity()
+	for _, change := range changes {
+		logging.LogWarn(moduleName, fmt.Sprintf("Hardware change in %s: %s", change.section, change.detail))
+	}
+	warning := hardwareWarning + ": " + strings.Join(sectionNames(changes), ", ")
+	statusreporter.GetInstance().UpdateSupervisorStatus(func(status *models.SupervisorStatus) {
+		status.SetDaemonStatus(models.ModuleStatusWarning)
+		status.SetWarningMessage(warning)
+	})
+
+	sent := m.sendWarning(ctx)
+	// A new provisioning can keep the UUID, but it always deletes the baseline.
+	_, found, err := m.loadBaseline()
+	if current, _ := m.config.NodeIdentity(); ctx.Err() != nil || current != uuid || (err == nil && !found) {
+		// Edge Guard was turned off or the node was provisioned again meanwhile.
+		clearWarning(warning)
 		return
 	}
-
-	// If frequency changed but still > 0, cancel old goroutine and restart with new frequency.
-	if previousFreq > 0 && currentFreq > 0 {
-		m.mu.Lock()
-		if m.attestCancel != nil {
-			m.attestCancel()
-		}
-		if m.attestationTicker != nil {
-			m.attestationTicker.Stop()
-		}
-
-		m.attestCtx, m.attestCancel = context.WithCancel(context.Background())
-		duration := time.Duration(currentFreq) * time.Second
-		ticker := time.NewTicker(duration)
-		m.attestationTicker = ticker
-		go m.attestationWorker(m.attestCtx, ticker)
-		m.previousFrequency = currentFreq
-		m.mu.Unlock()
-		logging.LogInfo(moduleName, fmt.Sprintf("Edge Guard Manager frequency updated to: %d seconds", currentFreq))
+	if !sent {
+		logging.LogWarn(moduleName, "The Controller did not get the warning about the hardware change")
 	}
+
+	logging.LogWarn(moduleName, "Hardware change confirmed - deprovisioning the node")
+	if err := m.agent.Deprovision(false); err != nil {
+		logging.LogError(moduleName, "Failed to deprovision agent", err)
+		if current, _ := m.config.NodeIdentity(); current != "" {
+			// Still provisioned: keep the baseline, so that the next check finds the change again.
+			return
+		}
+	}
+	if err := store.GetInstance().DeleteEdgeGuardSignature(); err != nil {
+		logging.LogError(moduleName, "Failed to delete the Edge Guard baseline", err)
+	}
+}
+
+// sendWarning sends the status with the warning. At the start of Edgelet the connection to
+// the Controller can come later than the first check, so it tries for some time.
+func (m *Manager) sendWarning(ctx context.Context) bool {
+	deadline := time.Now().Add(m.warningLimit)
+	for {
+		if m.agent.PostStatus() {
+			return true
+		}
+		if time.Now().After(deadline) || !sleep(ctx, m.warningDelay) {
+			return false
+		}
+	}
+}
+
+func clearWarning(warning string) {
+	statusreporter.GetInstance().UpdateSupervisorStatus(func(status *models.SupervisorStatus) {
+		if status.WarningMessage != warning {
+			return
+		}
+		status.SetWarningMessage("")
+		if status.DaemonStatus == models.ModuleStatusWarning {
+			status.SetDaemonStatus(models.ModuleStatusRunning)
+		}
+	})
+}
+
+func sectionNames(changes []hardwareChange) []string {
+	names := make([]string, 0, len(changes))
+	for _, change := range changes {
+		names = append(names, change.section)
+	}
+	return names
+}
+
+// sleep waits and reports whether the context is still live.
+func sleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// collectFingerprint reads the hardware identity and normalizes it.
+func collectFingerprint(ctx context.Context) FingerprintPayload {
+	payload := collectPlatformFingerprint(ctx)
+	cpuInfo, err := cpu.Info()
+	payload.noteUnreadable(sectionCPU, err)
+	if err == nil && len(cpuInfo) > 0 {
+		cpuData := cpuInfo[0]
+		payload.CPU.Vendor = cpuData.VendorID
+		payload.CPU.ModelName = cpuData.ModelName
+		payload.CPU.Family = cpuData.Family
+		payload.CPU.Model = cpuData.Model
+		payload.CPU.Stepping = cpuData.Stepping
+		if payload.CPU.Processors == "" {
+			cores, err := cpu.Counts(false)
+			payload.noteUnreadable(sectionCPU, err)
+			if cores <= 0 {
+				cores = int(cpuData.Cores)
+			}
+			payload.CPU.PhysicalCores = cores
+		}
+	}
+	return normalizeFingerprintPayload(payload)
 }
