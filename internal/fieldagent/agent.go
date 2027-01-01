@@ -222,14 +222,8 @@ func (fa *FieldAgent) Start() error {
 	// Private key durability is DB-only. Hydrate in-memory value from SQLite at startup.
 	if err := fa.hydratePrivateKeyFromDB(); err != nil {
 		logging.LogError(moduleName, "Failed to hydrate private key from SQLite; auth/provision-reconcile paths will remain blocked", err)
-		cfg.PrivateKey = ""
+		cfg.SetPrivateKey("")
 		auth.GetJWTManager().Reset()
-	}
-
-	// Enforce invariant: unprovisioned agent cannot keep edge guard enabled.
-	if cfg.IOFogUUID == "" && cfg.EdgeGuardFrequency > 0 {
-		logging.LogWarn(moduleName, "Unprovisioned agent detected with edgeGuardFrequency>0; forcing edgeGuardFrequency=0")
-		cfg.EdgeGuardFrequency = 0
 	}
 
 	logging.LogDebug(moduleName, fmt.Sprintf("Checking provisioning status: UUID exists=%v, PrivateKey exists=%v",
@@ -510,11 +504,11 @@ func (fa *FieldAgent) hydratePrivateKeyFromDB() error {
 		return err
 	}
 	if !found {
-		fa.config.PrivateKey = ""
+		fa.config.SetPrivateKey("")
 		return nil
 	}
 
-	fa.config.PrivateKey = privateKey
+	fa.config.SetPrivateKey(privateKey)
 	return nil
 }
 
@@ -710,7 +704,7 @@ func (fa *FieldAgent) Provision(key string) error {
 		if uuid != cfg.IOFogUUID {
 			fa.postLocalConfigFirst.Store(true)
 		}
-		cfg.IOFogUUID = uuid
+		cfg.SetIOFogUUID(uuid)
 		if err = cfg.SetProperty("iofogUuid", uuid); err != nil {
 			logging.LogWarn(moduleName, fmt.Sprintf("Failed to set iofogUuid in YAML config: %v", err))
 		}
@@ -721,7 +715,7 @@ func (fa *FieldAgent) Provision(key string) error {
 		if err := store.GetInstance().UpsertAgentPrivateKey(privateKey); err != nil {
 			return fmt.Errorf("provisioning failed to persist private key to sqlite: %w", err)
 		}
-		cfg.PrivateKey = privateKey
+		cfg.SetPrivateKey(privateKey)
 		updated = true
 	}
 	if namespace, ok := result["namespace"].(string); ok && namespace != "" {
@@ -730,6 +724,12 @@ func (fa *FieldAgent) Provision(key string) error {
 			logging.LogWarn(moduleName, fmt.Sprintf("Failed to set namespace in YAML config: %v", err))
 		}
 		updated = true
+	}
+
+	// Reprovision semantics: a new private key invalidates the Edge Guard baseline.
+	// This comes before the save, because the reload after the save starts Edge Guard.
+	if err := store.GetInstance().DeleteEdgeGuardSignature(); err != nil {
+		return fmt.Errorf("provisioning failed to reset edgeguard signature baseline: %w", err)
 	}
 
 	// Save config to disk
@@ -748,11 +748,6 @@ func (fa *FieldAgent) Provision(key string) error {
 			logging.LogError(moduleName, "Failed to save config updates after provisioning", err)
 			return fmt.Errorf("provisioning succeeded but failed to save config: %w", err)
 		}
-	}
-
-	// Reprovision semantics: new private key invalidates the Edge Guard baseline signature.
-	if err := store.GetInstance().DeleteEdgeGuardSignature(); err != nil {
-		return fmt.Errorf("provisioning failed to reset edgeguard signature baseline: %w", err)
 	}
 
 	// Reset JWT manager to use new credentials
@@ -922,8 +917,8 @@ func (fa *FieldAgent) DeprovisionWithOptions(clearCredentials bool, scope string
 		logging.LogWarn(moduleName, fmt.Sprintf("Failed to record the deprovision; a daemon stop during the cleanup will leave it unfinished: %v", err))
 	}
 
-	// Deprovision invariant: force edge guard disabled and clear DB-backed secret state.
-	fa.config.EdgeGuardFrequency = 0
+	// Clear the secrets in the database. Edge Guard pauses without a node identity, and
+	// edgeGuardFrequency stays for the next provisioning.
 	func() {
 		db := store.GetInstance()
 		if db.Conn() == nil {
@@ -1013,10 +1008,9 @@ func (fa *FieldAgent) clearProvisioningConfig() (configUpdated bool) {
 			}
 		}()
 
-		fa.config.IOFogUUID = ""
-		fa.config.PrivateKey = ""
+		fa.config.SetIOFogUUID("")
+		fa.config.SetPrivateKey("")
 		fa.config.Namespace = "default"
-		fa.config.EdgeGuardFrequency = 0
 
 		// Update YAML config properties before saving
 		// The SaveConfig() function uses GetYamlConfig() which doesn't reflect in-memory struct changes
@@ -1029,8 +1023,7 @@ func (fa *FieldAgent) clearProvisioningConfig() (configUpdated bool) {
 				profile.SetProperty("iofogUuid", "")
 				profile.SetProperty("privateKey", "")
 				profile.SetProperty("namespace", "default")
-				profile.SetProperty("edgeGuardFrequency", "0")
-				logging.LogDebug(moduleName, "Updated YAML config properties: iofogUuid, privateKey, namespace, edgeGuardFrequency")
+				logging.LogDebug(moduleName, "Updated YAML config properties: iofogUuid, privateKey, namespace")
 			} else {
 				logging.LogWarn(moduleName, "Profile not found in YAML config, cannot update properties")
 			}
@@ -1182,7 +1175,7 @@ func (fa *FieldAgent) Update() error {
 
 	if err := fa.hydratePrivateKeyFromDB(); err != nil {
 		logging.LogError(moduleName, "Failed to hydrate private key from SQLite during update; blocking private-key dependent paths", err)
-		fa.config.PrivateKey = ""
+		fa.config.SetPrivateKey("")
 	}
 
 	// Reset JWT so it is reloaded from the updated credentials on next use.

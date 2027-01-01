@@ -143,6 +143,27 @@ func GetInstance() *Config {
 	return instance
 }
 
+// SetIOFogUUID sets the UUID of the node, "" when it is not provisioned (thread-safe)
+func (c *Config) SetIOFogUUID(uuid string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.IOFogUUID = uuid
+}
+
+// SetPrivateKey sets the private key of the node (thread-safe)
+func (c *Config) SetPrivateKey(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.PrivateKey = key
+}
+
+// NodeIdentity returns the UUID and the private key of the node (thread-safe)
+func (c *Config) NodeIdentity() (uuid, key string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.IOFogUUID, c.PrivateKey
+}
+
 // SnapshotForReload records containerEngineUrl before an in-process config mutation (API PATCH).
 func (c *Config) SnapshotForReload() {
 	c.mu.RLock()

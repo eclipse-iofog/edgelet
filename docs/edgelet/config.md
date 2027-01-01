@@ -155,7 +155,7 @@ Columns:
 |----------|-----------|-----------|-----------|---------|-------------|
 | `secureMode` | `--secure-mode` / `secureMode` | Yes | No | `off` | Hardened TLS/verification behavior when on. |
 | `devMode` | `--dev-mode` / `devMode` | Yes | No | `off` | Developer diagnostics. |
-| `edgeGuardFrequency` | `--edge-guard-frequency` / `edgeGuardFrequency` | Yes | Yes | `0` | Hardware attestation interval (seconds); `0` disables. Requires provisioned agent: forced to `0` if unprovisioned when set via CLI. [Edge Guard hardware attestation](edgeguard.md). |
+| `edgeGuardFrequency` | `--edge-guard-frequency` / `edgeGuardFrequency` | Yes | Yes | `0` | Hardware attestation interval (seconds); `0` disables. On an unprovisioned node, the value is kept and the checks start with the provisioning. [Edge Guard hardware attestation](edgeguard.md). |
 
 ### GPS
 

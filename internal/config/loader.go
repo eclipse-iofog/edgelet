@@ -126,9 +126,9 @@ func loadConfigValues(cfg *Config) {
 	// Load all config values
 	// Note: This is a simplified version. Full implementation would parse all values
 	// and handle type conversions properly
-	cfg.IOFogUUID = getProp("iofogUuid", "")
+	cfg.SetIOFogUUID(getProp("iofogUuid", ""))
 	// privateKey durability moved to SQLite; keep runtime value empty until FieldAgent hydrates from DB.
-	cfg.PrivateKey = ""
+	cfg.SetPrivateKey("")
 	cfg.ControllerURL = getProp("controllerUrl", "http://localhost:54421/api/v3/")
 	cfg.ControllerCert = getProp("controllerCert", utils.DefaultControllerCertPath())
 	cfg.NetworkInterface = getProp("networkInterface", "dynamic")
@@ -196,9 +196,6 @@ func loadConfigValues(cfg *Config) {
 	cfg.ChangeFrequency = parseInt("changeFrequency", "20")
 	cfg.WatchdogEnabled = !isOff(getProp("watchdogEnabled", "off"))
 	cfg.EdgeGuardFrequency = parseInt64("edgeGuardFrequency", "0")
-	if cfg.IOFogUUID == "" && cfg.EdgeGuardFrequency > 0 {
-		cfg.EdgeGuardFrequency = 0
-	}
 	cfg.GPSScanFrequency = parseInt64("gpsScanFrequency", "60")
 	cfg.SecureMode = ParseSecureMode(getProp("secureMode", "off"))
 	cfg.PruningFrequency = parseInt64("pruningFrequency", "0")

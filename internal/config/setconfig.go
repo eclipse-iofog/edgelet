@@ -300,8 +300,7 @@ func (c *Config) setConfigField(fieldName, value, _ string) error {
 			return fmt.Errorf("invalid edge guard frequency: %w", err)
 		}
 		if c.IOFogUUID == "" && val > 0 {
-			logging.LogWarn(setConfigModuleName, "edgeGuardFrequency cannot be enabled while agent is not provisioned; forcing value to 0")
-			val = 0
+			logging.LogInfo(setConfigModuleName, "Edge Guard starts when the node is provisioned")
 		}
 		c.EdgeGuardFrequency = val
 		if err := c.setYamlProperty("edgeGuardFrequency", fmt.Sprintf("%d", val)); err != nil {

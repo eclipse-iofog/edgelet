@@ -43,9 +43,8 @@ Entry: `(*FieldAgent).Start()` in `agent.go`.
 
 1. Create `APIClient` and `Orchestrator` (Controller HTTPS)
 2. Hydrate `private_key` from `agent_credentials` table; reset JWT manager if missing
-3. If unprovisioned with `edgeGuardFrequency > 0`, force frequency to 0
-4. If provisioned: load initial microservices, registries, volume mounts, models, and RuntimeClasses from Controller into SQLite; notify Process Manager
-5. Start six background workers (see below)
+3. If provisioned: load initial microservices, registries, volume mounts, models, and RuntimeClasses from Controller into SQLite; notify Process Manager
+4. Start six background workers (see below)
 
 ### Stop
 
@@ -101,7 +100,7 @@ Operator-facing ControlPlane deploy is documented in [Run a Controller on an Edg
 | `statusFrequency` | Status POST interval |
 | `pingFrequency` | Connectivity probe interval |
 | `upgradeScanFrequency` | OTA scan interval |
-| `edgeGuardFrequency` | Forced 0 when unprovisioned |
+| `edgeGuardFrequency` | Stays as set when unprovisioned; the first config post sends it |
 | `privateKey` | In-memory; persisted in `agent_credentials` |
 
 Provision/deprovision via EdgeletAPI mutates config and clears or sets credentials; see [EdgeletAPI v1 guide](../edgelet-api-v1.md).
@@ -146,7 +145,7 @@ Local deploy tables (`local_workloads`, etc.) are written by EdgeletAPI/runtimea
 | Symptom | Typical cause |
 |---------|----------------|
 | No workloads start | Not provisioned; Controller unreachable |
-| Repeated deprovision | Edge Guard hash mismatch (see [Edge Guard hardware attestation](../edgeguard.md)) |
+| Repeated deprovision | Edge Guard hardware change (see [Edge Guard hardware attestation](../edgeguard.md)) |
 | Deprovision during OTA/restart | Pre-v1.0.2 first-hit 401; upgrade Edgelet. v1.0.2+ defers until 5×401 over ≥60s (see [Troubleshoot Edgelet](../troubleshooting.md#controller-status-401--unexpected-deprovision)) |
 | Provision fails with `cleanup of the previous deprovision is still running` | Deprovision still stops containers; try again when the log shows `Finished Deprovisioning`. If the container engine hangs, restore it and restart Edgelet; the start finishes the cleanup |
 | Status not updating | `postStatusWorker` blocked; certificate errors; controller `/status` 503 (not ready: pair with Controller ≥ v3.8.2) |
