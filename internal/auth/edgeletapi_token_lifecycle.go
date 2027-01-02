@@ -118,12 +118,12 @@ func hydrateProvisionedPrivateKeyFromDB() (bool, error) {
 		return false, err
 	}
 	if !found || strings.TrimSpace(privateKey) == "" {
-		cfg.PrivateKey = ""
+		cfg.SetPrivateKey("")
 		return false, nil
 	}
 
 	// JWT manager reads from config, so keep it hydrated from DB.
-	cfg.PrivateKey = privateKey
+	cfg.SetPrivateKey(privateKey)
 	return true, nil
 }
 

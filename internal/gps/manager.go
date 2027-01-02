@@ -40,6 +40,8 @@ type Manager struct {
 	mu        sync.Mutex
 	isRunning bool
 	session   *session
+
+	positionFile positionFile
 }
 
 // settings are the GPS settings that a session works with.
@@ -92,6 +94,7 @@ func (m *Manager) Start() error {
 		return nil
 	}
 	m.isRunning = true
+	m.restorePosition()
 	m.startSessionLocked()
 	logging.LogInfo(moduleName, "GPS Manager started successfully")
 	return nil
@@ -106,6 +109,7 @@ func (m *Manager) Stop() error {
 		return nil
 	}
 	m.stopSessionLocked()
+	m.savePosition(true)
 	m.status.SetHealthStatus(HealthStatusOff)
 	m.isRunning = false
 	logging.LogInfo(moduleName, "GPS Manager stopped successfully")
@@ -258,6 +262,7 @@ func (s *session) update() {
 	} else {
 		changed = s.updateFromIP(HealthStatusHealthy)
 	}
+	s.manager.savePosition(false)
 	if !changed {
 		return
 	}

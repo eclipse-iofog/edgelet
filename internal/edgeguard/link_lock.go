@@ -2,56 +2,51 @@ package edgeguard
 
 import (
 	"fmt"
+	"slices"
 	"strings"
-
-	"github.com/eclipse-iofog/edgelet/internal/auth"
 )
 
-type signatureAction int
-
+// Link states of a wired port. linkWireless stands for a Wi-Fi interface, where a link
+// means a connection to a network and not a cable, so it is not locked.
 const (
-	signatureRebaseline signatureAction = iota
-	signatureDeprovision
-	signatureRefreshLock
+	linkUp       = "1"
+	linkDown     = "0"
+	linkUnknown  = "unknown"
+	linkWireless = "wireless"
 )
 
-func linkLockFromPayload(payload FingerprintPayload) []auth.EdgeGuardLink {
-	normalized := normalizeFingerprintPayload(payload)
-	links := make([]auth.EdgeGuardLink, 0, len(normalized.PrimaryNICs))
-	for _, nic := range normalized.PrimaryNICs {
-		links = append(links, auth.EdgeGuardLink{
-			Name:      nic.Name,
-			MAC:       nic.MAC,
-			LinkState: normalizeLinkState(nic.LinkState),
-		})
-	}
-	return links
-}
+// randomMAC stands for the address of a card that gets a new one at each start.
+const randomMAC = "random"
 
-func evaluateSignature(linksPresent bool, storedHash, newHash string, locked, live []auth.EdgeGuardLink) (signatureAction, []auth.EdgeGuardLink) {
-	if !linksPresent {
-		return signatureRebaseline, live
-	}
-	if storedHash != newHash || linkLockBroken(locked, live) {
-		return signatureDeprovision, nil
-	}
-	return signatureRefreshLock, locked
-}
-
-func linkLockBroken(locked, live []auth.EdgeGuardLink) bool {
-	liveByKey := indexLinks(live)
-	for _, lock := range locked {
-		current, ok := liveByKey[linkKey(lock)]
+// brokenLinkLocks returns the ports that had no carrier in the baseline and have one now.
+func brokenLinkLocks(locked, live []NICIdentity) []NICIdentity {
+	liveByKey := indexNICs(live)
+	broken := make([]NICIdentity, 0)
+	keys := nicKeys(locked)
+	for i, lock := range locked {
+		current, ok := liveByKey[keys[i]]
 		if !ok {
 			continue
 		}
-		lockedState := normalizeLinkState(lock.LinkState)
-		liveState := normalizeLinkState(current.LinkState)
-		if (lockedState == "0" || lockedState == "unknown") && liveState == "1" {
-			return true
+		state := normalizeLinkState(lock.LinkState)
+		if (state == linkDown || state == linkUnknown) && normalizeLinkState(current.LinkState) == linkUp {
+			broken = append(broken, current)
 		}
 	}
-	return false
+	return broken
+}
+
+// keepLinksUp returns the live ports. A port that had a link before counts as up.
+func keepLinksUp(before, live []NICIdentity) []NICIdentity {
+	earlier := indexNICs(before)
+	out := slices.Clone(live)
+	keys := nicKeys(live)
+	for i := range out {
+		if earlier[keys[i]].LinkState == linkUp {
+			out[i].LinkState = linkUp
+		}
+	}
+	return out
 }
 
 type downwardNotice struct {
@@ -62,29 +57,30 @@ type downwardNotice struct {
 // live carrier moved to 0 or unknown since the previous observation. The
 // returned map is the observation state for the next check. Recovery to 1
 // clears that NIC so a later drop is logged again.
-func applyDownwardObservations(previous map[string]string, locked, live []auth.EdgeGuardLink) ([]downwardNotice, map[string]string) {
+func applyDownwardObservations(previous map[string]string, locked, live []NICIdentity) ([]downwardNotice, map[string]string) {
 	next := make(map[string]string, len(previous))
 	for key, state := range previous {
 		next[key] = state
 	}
-	liveByKey := indexLinks(live)
+	liveByKey := indexNICs(live)
 	notices := make([]downwardNotice, 0)
-	for _, lock := range locked {
-		if normalizeLinkState(lock.LinkState) != "1" {
+	keys := nicKeys(locked)
+	for i, lock := range locked {
+		if normalizeLinkState(lock.LinkState) != linkUp {
 			continue
 		}
-		current, ok := liveByKey[linkKey(lock)]
-		key := linkKey(lock)
+		key := keys[i]
+		current, ok := liveByKey[key]
 		if !ok {
 			delete(next, key)
 			continue
 		}
 		liveState := normalizeLinkState(current.LinkState)
-		if liveState == "1" {
+		if liveState == linkUp {
 			delete(next, key)
 			continue
 		}
-		if liveState != "0" && liveState != "unknown" {
+		if liveState != linkDown && liveState != linkUnknown {
 			continue
 		}
 		if previous[key] == liveState {
@@ -101,22 +97,36 @@ func applyDownwardObservations(previous map[string]string, locked, live []auth.E
 	return notices, next
 }
 
-func indexLinks(links []auth.EdgeGuardLink) map[string]auth.EdgeGuardLink {
-	indexed := make(map[string]auth.EdgeGuardLink, len(links))
-	for _, link := range links {
-		indexed[linkKey(link)] = link
+func indexNICs(nics []NICIdentity) map[string]NICIdentity {
+	keys := nicKeys(nics)
+	indexed := make(map[string]NICIdentity, len(nics))
+	for i, nic := range nics {
+		indexed[keys[i]] = nic
 	}
 	return indexed
 }
 
-func linkKey(link auth.EdgeGuardLink) string {
-	return normalizeString(link.MAC) + "|" + normalizeString(link.Name)
+// nicKeys returns a key for each card: the address, with the name when several cards have
+// the same one.
+func nicKeys(nics []NICIdentity) []string {
+	count := make(map[string]int, len(nics))
+	for _, nic := range nics {
+		count[normalizeString(nic.MAC)]++
+	}
+	keys := make([]string, len(nics))
+	for i, nic := range nics {
+		keys[i] = normalizeString(nic.MAC)
+		if count[keys[i]] > 1 || keys[i] == randomMAC {
+			keys[i] += "|" + normalizeString(nic.Name)
+		}
+	}
+	return keys
 }
 
 func normalizeLinkState(state string) string {
 	state = strings.ToLower(strings.TrimSpace(state))
 	if state == "" {
-		return "unknown"
+		return linkUnknown
 	}
 	return state
 }

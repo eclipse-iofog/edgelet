@@ -13,26 +13,27 @@ import (
 )
 
 func collectPlatformFingerprint(_ context.Context) FingerprintPayload {
-	payload := FingerprintPayload{SchemaVersion: 1}
-	payload.System, payload.BIOS, payload.Motherboard = collectDarwinSystemBIOSBoard()
-	payload.PCIDevices = collectDarwinPCIDevices()
-	payload.GPUDevices = deriveGPUDevices(payload.PCIDevices)
-	payload.RootDisk = collectDarwinRootDiskIdentity()
-	payload.PrimaryNICs = collectDarwinPrimaryNICs()
-	payload.USBDevices = collectDarwinUSBDevices()
+	payload := FingerprintPayload{}
+	payload.System, payload.BIOS, payload.Motherboard = collectDarwinSystemBIOSBoard(&payload)
+	payload.PCIDevices = collectDarwinPCIDevices(&payload)
+	payload.RootDisks = []DiskIdentity{collectDarwinRootDiskIdentity(&payload)}
+	payload.PrimaryNICs = collectDarwinPrimaryNICs(&payload)
+	payload.USBDevices = collectDarwinUSBDevices(&payload)
 	payload.Optional = OptionalFingerprintSignals{
-		MemoryModules: collectDarwinMemoryModules(),
+		MemoryModules: collectDarwinMemoryModules(&payload),
 	}
 	return payload
 }
 
-func collectDarwinSystemBIOSBoard() (SystemIdentity, BIOSIdentity, MotherboardIdentity) {
+func collectDarwinSystemBIOSBoard(payload *FingerprintPayload) (SystemIdentity, BIOSIdentity, MotherboardIdentity) {
 	sys := SystemIdentity{}
 	bios := BIOSIdentity{}
 	board := MotherboardIdentity{}
 
 	cmd := exec.Command("ioreg", "-c", "IOPlatformExpertDevice", "-d", "2")
 	out, err := cmd.Output()
+	payload.noteUnreadable(sectionSystem, err)
+	payload.noteUnreadable(sectionBoard, err)
 	if err == nil {
 		output := string(out)
 		sys.UUID = extractIORegValue(output, "IOPlatformUUID")
@@ -44,6 +45,8 @@ func collectDarwinSystemBIOSBoard() (SystemIdentity, BIOSIdentity, MotherboardId
 
 	cmd = exec.Command("system_profiler", "SPHardwareDataType")
 	out, err = cmd.Output()
+	payload.noteUnreadable(sectionSystem, err)
+	payload.noteUnreadable(sectionBIOS, err)
 	if err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			line = strings.TrimSpace(line)
@@ -66,10 +69,11 @@ func collectDarwinSystemBIOSBoard() (SystemIdentity, BIOSIdentity, MotherboardId
 	return sys, bios, board
 }
 
-func collectDarwinPCIDevices() []PCIDeviceIdentity {
+func collectDarwinPCIDevices(payload *FingerprintPayload) []PCIDeviceIdentity {
 	cmd := exec.Command("system_profiler", "SPPCIDataType")
 	out, err := cmd.Output()
 	if err != nil {
+		payload.noteUnreadable(sectionPCI, err)
 		return nil
 	}
 	lines := strings.Split(string(out), "\n")
@@ -103,10 +107,11 @@ func collectDarwinPCIDevices() []PCIDeviceIdentity {
 	return devices
 }
 
-func collectDarwinRootDiskIdentity() DiskIdentity {
+func collectDarwinRootDiskIdentity(payload *FingerprintPayload) DiskIdentity {
 	identity := DiskIdentity{}
 	partitions, err := disk.Partitions(false)
 	if err != nil {
+		payload.noteUnreadable(sectionRootDisk, err)
 		return identity
 	}
 	root := ""
@@ -124,6 +129,7 @@ func collectDarwinRootDiskIdentity() DiskIdentity {
 	cmd := exec.Command("diskutil", "info", root)
 	out, err := cmd.Output()
 	if err != nil {
+		payload.noteUnreadable(sectionRootDisk, err)
 		return identity
 	}
 	for _, line := range strings.Split(string(out), "\n") {
@@ -138,9 +144,10 @@ func collectDarwinRootDiskIdentity() DiskIdentity {
 	return identity
 }
 
-func collectDarwinPrimaryNICs() []NICIdentity {
+func collectDarwinPrimaryNICs(payload *FingerprintPayload) []NICIdentity {
 	interfaces, err := net.Interfaces()
 	if err != nil {
+		payload.noteUnreadable(sectionNICs, err)
 		return nil
 	}
 	nics := make([]NICIdentity, 0, len(interfaces))
@@ -166,10 +173,11 @@ func collectDarwinPrimaryNICs() []NICIdentity {
 	return nics
 }
 
-func collectDarwinUSBDevices() []USBDeviceIdentity {
+func collectDarwinUSBDevices(payload *FingerprintPayload) []USBDeviceIdentity {
 	cmd := exec.Command("system_profiler", "SPUSBDataType")
 	out, err := cmd.Output()
 	if err != nil {
+		payload.noteUnreadable(sectionUSB, err)
 		return nil
 	}
 	lines := strings.Split(string(out), "\n")
@@ -257,10 +265,11 @@ func isPhysicalNetworkInterfaceDarwin(name string) bool {
 	return false
 }
 
-func collectDarwinMemoryModules() []MemoryModuleIdentity {
+func collectDarwinMemoryModules(payload *FingerprintPayload) []MemoryModuleIdentity {
 	cmd := exec.Command("system_profiler", "SPMemoryDataType")
 	out, err := cmd.Output()
 	if err != nil {
+		payload.noteUnreadable(sectionMemory, err)
 		return nil
 	}
 	modules := make([]MemoryModuleIdentity, 0)

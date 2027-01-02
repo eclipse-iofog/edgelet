@@ -186,6 +186,10 @@ func (fa *FieldAgent) changesWorkerTick(timer *time.Timer) {
 		}
 	}
 
+	if err := fa.syncGPSPosition(); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Unable to post the GPS position, the next poll tries again: %v", err))
+	}
+
 	fa.state.SetInitialization(fa.state.IsInitialization() && !resetChanges)
 	logging.LogDebug(moduleName, fmt.Sprintf("Finished getChangesList cycle with initialization: %v", fa.state.IsInitialization()))
 }
@@ -245,6 +249,11 @@ func (fa *FieldAgent) postStatusWorker() {
 // PostStatusHelper posts the fog status to the controller
 // Exported for use by Edge Guard to immediately notify controller of hardware changes
 func (fa *FieldAgent) PostStatusHelper() {
+	fa.PostStatus()
+}
+
+// PostStatus posts the fog status to the controller and reports whether it arrived.
+func (fa *FieldAgent) PostStatus() bool {
 	logging.LogDebug(moduleName, "posting ioFog status")
 
 	status := fa.getFogStatus()
@@ -256,7 +265,7 @@ func (fa *FieldAgent) PostStatusHelper() {
 
 	connected := fa.IsControllerConnected(false)
 	if !connected {
-		return
+		return false
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -288,7 +297,7 @@ func (fa *FieldAgent) PostStatusHelper() {
 			logging.LogError(moduleName, "Unable to send status", err)
 		}
 		logging.LogDebug(moduleName, "Finished posting ioFog status")
-		return
+		return false
 	}
 	fa.resetStatusAuthFailure()
 	statusreporter.GetInstance().UpdateProcessManagerStatus(func(pmStatus *models.ProcessManagerStatus) {
@@ -296,6 +305,7 @@ func (fa *FieldAgent) PostStatusHelper() {
 	})
 
 	logging.LogDebug(moduleName, "Finished posting ioFog status")
+	return true
 }
 
 func (fa *FieldAgent) putStatus(ctx context.Context, status map[string]any) error {

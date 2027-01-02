@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestSetConfigForcesEdgeGuardDisabledWhenUnprovisioned(t *testing.T) {
+func TestSetConfigKeepsEdgeGuardFrequencyWhenUnprovisioned(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", "setconfig-invariant-*.yaml")
 	if err != nil {
 		t.Fatalf("create temp file: %v", err)
@@ -32,8 +32,15 @@ profiles:
 	if len(errors) > 0 {
 		t.Fatalf("expected no setconfig error, got: %+v", errors)
 	}
-	if cfg.EdgeGuardFrequency != 0 {
-		t.Fatalf("expected edgeGuardFrequency forced to 0 for unprovisioned agent, got %d", cfg.EdgeGuardFrequency)
+	if cfg.EdgeGuardFrequency != 10 {
+		t.Fatalf("edgeGuardFrequency = %d, want 10", cfg.EdgeGuardFrequency)
+	}
+	// The value is in the file too, for a restart before the provisioning.
+	if err := LoadConfig(tmpFile.Name()); err != nil {
+		t.Fatalf("load config again: %v", err)
+	}
+	if cfg.EdgeGuardFrequency != 10 {
+		t.Fatalf("edgeGuardFrequency = %d after a reload, want 10", cfg.EdgeGuardFrequency)
 	}
 }
 

@@ -2,25 +2,35 @@ package edgeguard
 
 import (
 	"cmp"
-	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/eclipse-iofog/edgelet/internal/utils/logging"
 )
 
-// FingerprintPayload is the canonical normalized structure used for hashing/signing.
+// fingerprintSchema is the version of the fingerprint. Raise it with every change of what
+// is read or how. A baseline of another version is replaced and not compared, so that an
+// upgrade of Edgelet does not look like other hardware.
+const fingerprintSchema = 2
+
+// raidModel is the model of a software RAID.
+const raidModel = "raid"
+
+// FingerprintPayload is the hardware identity of the node. A normalized one is the baseline.
 type FingerprintPayload struct {
-	SchemaVersion   int                        `json:"schemaVersion"`
 	System          SystemIdentity             `json:"system"`
 	BIOS            BIOSIdentity               `json:"bios"`
 	Motherboard     MotherboardIdentity        `json:"motherboard"`
 	CPU             CPUIdentity                `json:"cpu"`
 	PCIDevices      []PCIDeviceIdentity        `json:"pciDevices"`
-	GPUDevices      []GPUDeviceIdentity        `json:"gpuDevices,omitempty"` // derived from PCIDevices
 	PlatformDevices []PlatformDeviceIdentity   `json:"platformDevices,omitempty"`
-	RootDisk        DiskIdentity               `json:"rootDisk"`
+	RootDisks       []DiskIdentity             `json:"rootDisks,omitempty"` // the disks that hold the root file system
 	PrimaryNICs     []NICIdentity              `json:"primaryNICs"`
 	USBDevices      []USBDeviceIdentity        `json:"usbDevices"`
 	Optional        OptionalFingerprintSignals `json:"optional,omitempty"`
+	// Unreadable names the sections with a value that exists but could not be read.
+	Unreadable []string `json:"unreadable,omitempty"`
 }
 
 type SystemIdentity struct {
@@ -45,8 +55,11 @@ type CPUIdentity struct {
 	ModelName     string `json:"modelName,omitempty"`
 	Family        string `json:"family,omitempty"`
 	Model         string `json:"model,omitempty"`
-	Stepping      int32  `json:"stepping,omitempty"`
+	Stepping      int32  `json:"stepping"` // 0 is a value
 	PhysicalCores int    `json:"physicalCores,omitempty"`
+	// Processors are the built-in processors, such as 0-7, on Linux. Unlike the cores in
+	// PhysicalCores, they stay the same when some are turned off.
+	Processors string `json:"processors,omitempty"`
 }
 
 type PCIDeviceIdentity struct {
@@ -56,13 +69,6 @@ type PCIDeviceIdentity struct {
 	DeviceID        string `json:"deviceId,omitempty"`
 	SubsystemVendor string `json:"subsystemVendor,omitempty"`
 	SubsystemDevice string `json:"subsystemDevice,omitempty"`
-}
-
-type GPUDeviceIdentity struct {
-	Slot     string `json:"slot,omitempty"`
-	VendorID string `json:"vendorId,omitempty"`
-	DeviceID string `json:"deviceId,omitempty"`
-	Class    string `json:"class,omitempty"`
 }
 
 type PlatformDeviceIdentity struct {
@@ -97,7 +103,6 @@ type OptionalFingerprintSignals struct {
 	MemoryModules []MemoryModuleIdentity `json:"memoryModules,omitempty"`
 	Firmware      FirmwareIdentity       `json:"firmware,omitempty"`
 	TPM           TPMIdentity            `json:"tpm,omitempty"`
-	DMIBoardUUID  string                 `json:"dmiBoardUuid,omitempty"`
 	MachineID     string                 `json:"machineId,omitempty"`
 }
 
@@ -114,7 +119,15 @@ type FirmwareIdentity struct {
 type TPMIdentity struct {
 	Present       bool   `json:"present,omitempty"`
 	EKFingerprint string `json:"ekFingerprint,omitempty"`
-	PCRPolicyHash string `json:"pcrPolicyHash,omitempty"`
+}
+
+// noteUnreadable records that a value of the section could not be read.
+func (p *FingerprintPayload) noteUnreadable(section string, err error) {
+	if err == nil {
+		return
+	}
+	logging.LogDebug(moduleName, fmt.Sprintf("Cannot read %s: %v", section, err))
+	p.Unreadable = append(p.Unreadable, section)
 }
 
 func normalizeString(v string) string {
@@ -122,8 +135,6 @@ func normalizeString(v string) string {
 }
 
 func normalizeFingerprintPayload(payload FingerprintPayload) FingerprintPayload {
-	payload.SchemaVersion = 1
-
 	payload.System.UUID = normalizeString(payload.System.UUID)
 	payload.System.Serial = normalizeString(payload.System.Serial)
 	payload.System.Manufacturer = normalizeString(payload.System.Manufacturer)
@@ -153,16 +164,6 @@ func normalizeFingerprintPayload(payload FingerprintPayload) FingerprintPayload 
 	})
 	payload.PCIDevices = dedupePCIDevices(payload.PCIDevices)
 
-	for i := range payload.GPUDevices {
-		payload.GPUDevices[i].Slot = normalizeString(payload.GPUDevices[i].Slot)
-		payload.GPUDevices[i].VendorID = normalizeString(payload.GPUDevices[i].VendorID)
-		payload.GPUDevices[i].DeviceID = normalizeString(payload.GPUDevices[i].DeviceID)
-		payload.GPUDevices[i].Class = normalizeString(payload.GPUDevices[i].Class)
-	}
-	slices.SortFunc(payload.GPUDevices, func(a, b GPUDeviceIdentity) int {
-		return cmp.Compare(a.Slot+a.VendorID+a.DeviceID, b.Slot+b.VendorID+b.DeviceID)
-	})
-
 	for i := range payload.PlatformDevices {
 		payload.PlatformDevices[i].Type = normalizeString(payload.PlatformDevices[i].Type)
 		payload.PlatformDevices[i].Name = normalizeString(payload.PlatformDevices[i].Name)
@@ -172,10 +173,15 @@ func normalizeFingerprintPayload(payload FingerprintPayload) FingerprintPayload 
 		return cmp.Compare(a.Type+a.Name+a.Value, b.Type+b.Name+b.Value)
 	})
 
-	payload.RootDisk.DeviceID = normalizeString(payload.RootDisk.DeviceID)
-	payload.RootDisk.Serial = normalizeString(payload.RootDisk.Serial)
-	payload.RootDisk.WWN = normalizeString(payload.RootDisk.WWN)
-	payload.RootDisk.Model = normalizeString(payload.RootDisk.Model)
+	for i := range payload.RootDisks {
+		payload.RootDisks[i].DeviceID = normalizeString(payload.RootDisks[i].DeviceID)
+		payload.RootDisks[i].Serial = normalizeString(payload.RootDisks[i].Serial)
+		payload.RootDisks[i].WWN = normalizeString(payload.RootDisks[i].WWN)
+		payload.RootDisks[i].Model = normalizeString(payload.RootDisks[i].Model)
+	}
+	slices.SortFunc(payload.RootDisks, func(a, b DiskIdentity) int {
+		return cmp.Compare(a.WWN+a.Serial+a.Model+a.DeviceID, b.WWN+b.Serial+b.Model+b.DeviceID)
+	})
 
 	for i := range payload.PrimaryNICs {
 		payload.PrimaryNICs[i].Name = normalizeString(payload.PrimaryNICs[i].Name)
@@ -200,11 +206,9 @@ func normalizeFingerprintPayload(payload FingerprintPayload) FingerprintPayload 
 	})
 	payload.USBDevices = dedupeUSBDevices(payload.USBDevices)
 
-	payload.Optional.DMIBoardUUID = normalizeString(payload.Optional.DMIBoardUUID)
 	payload.Optional.MachineID = normalizeString(payload.Optional.MachineID)
 	payload.Optional.Firmware.SecureBootState = normalizeString(payload.Optional.Firmware.SecureBootState)
 	payload.Optional.TPM.EKFingerprint = normalizeString(payload.Optional.TPM.EKFingerprint)
-	payload.Optional.TPM.PCRPolicyHash = normalizeString(payload.Optional.TPM.PCRPolicyHash)
 
 	for i := range payload.Optional.MemoryModules {
 		payload.Optional.MemoryModules[i].Locator = normalizeString(payload.Optional.MemoryModules[i].Locator)
@@ -216,49 +220,10 @@ func normalizeFingerprintPayload(payload FingerprintPayload) FingerprintPayload 
 	})
 	payload.Optional.MemoryModules = dedupeMemoryModules(payload.Optional.MemoryModules)
 
+	slices.Sort(payload.Unreadable)
+	payload.Unreadable = slices.Compact(payload.Unreadable)
+
 	return payload
-}
-
-func canonicalizeFingerprintPayload(payload FingerprintPayload) (string, error) {
-	normalized := normalizeFingerprintPayload(payload)
-	data, err := json.Marshal(normalized)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
-}
-
-// canonicalizeIdentityFingerprint hashes the fingerprint without live carrier
-// or the TPM PCR file. Those values change when the far end drops or the
-// platform reboots, and they are not a hardware identity change.
-func canonicalizeIdentityFingerprint(payload FingerprintPayload) (string, error) {
-	identity := payload
-	if len(payload.PrimaryNICs) > 0 {
-		nics := make([]NICIdentity, len(payload.PrimaryNICs))
-		copy(nics, payload.PrimaryNICs)
-		for i := range nics {
-			nics[i].LinkState = ""
-		}
-		identity.PrimaryNICs = nics
-	}
-	identity.Optional.TPM.PCRPolicyHash = ""
-	return canonicalizeFingerprintPayload(identity)
-}
-
-func deriveGPUDevices(pciDevices []PCIDeviceIdentity) []GPUDeviceIdentity {
-	gpus := make([]GPUDeviceIdentity, 0)
-	for _, dev := range pciDevices {
-		class := normalizeString(dev.Class)
-		if strings.HasPrefix(class, "0x03") || strings.HasPrefix(class, "03") {
-			gpus = append(gpus, GPUDeviceIdentity{
-				Slot:     dev.Slot,
-				VendorID: dev.VendorID,
-				DeviceID: dev.DeviceID,
-				Class:    dev.Class,
-			})
-		}
-	}
-	return gpus
 }
 
 func dedupePCIDevices(items []PCIDeviceIdentity) []PCIDeviceIdentity {
