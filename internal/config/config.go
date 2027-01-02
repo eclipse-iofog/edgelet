@@ -42,6 +42,7 @@ type Config struct {
 	GPSDevice                  string
 	GPSScanFrequency           int64
 	GPSCoordinates             string
+	foundGPSPosition           string // last position that Edgelet found itself
 	GPSMode                    string
 	Arch                       string
 	SecureMode                 bool
@@ -235,6 +236,35 @@ func (c *Config) setGPS(mode, device string, scanFrequency int64, coordinates st
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.GPSMode, c.GPSDevice, c.GPSScanFrequency, c.GPSCoordinates = mode, device, scanFrequency, coordinates
+	c.useFoundGPSPositionLocked()
+}
+
+// useFoundGPSPositionLocked keeps the position that Edgelet found itself over a reload of
+// the configuration. The file does not have it.
+func (c *Config) useFoundGPSPositionLocked() {
+	if c.foundGPSPosition != "" && c.GPSMode != "manual" && c.GPSMode != "off" {
+		c.GPSCoordinates = c.foundGPSPosition
+	}
+}
+
+// FoundGPSPosition returns the last position that Edgelet found itself, or "".
+func (c *Config) FoundGPSPosition() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.foundGPSPosition
+}
+
+// RestoreGPSPosition sets the position that Edgelet found before a restart.
+func (c *Config) RestoreGPSPosition(coordinates string) error {
+	normalized, err := normalizeGPSCoordinates(coordinates)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.foundGPSPosition = normalized
+	c.useFoundGPSPositionLocked()
+	return nil
 }
 
 // GetGPSCoordinates returns the stored coordinates (thread-safe)
@@ -254,7 +284,7 @@ func (c *Config) StoreGPSPosition(mode, coordinates string) (stored, changed boo
 		return false, false
 	}
 	changed = c.GPSCoordinates != coordinates
-	c.GPSCoordinates = coordinates
+	c.GPSCoordinates, c.foundGPSPosition = coordinates, coordinates
 	return true, changed
 }
 

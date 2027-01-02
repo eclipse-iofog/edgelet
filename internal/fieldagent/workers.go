@@ -186,6 +186,10 @@ func (fa *FieldAgent) changesWorkerTick(timer *time.Timer) {
 		}
 	}
 
+	if err := fa.syncGPSPosition(); err != nil {
+		logging.LogWarn(moduleName, fmt.Sprintf("Unable to post the GPS position, the next poll tries again: %v", err))
+	}
+
 	fa.state.SetInitialization(fa.state.IsInitialization() && !resetChanges)
 	logging.LogDebug(moduleName, fmt.Sprintf("Finished getChangesList cycle with initialization: %v", fa.state.IsInitialization()))
 }

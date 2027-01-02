@@ -21,6 +21,8 @@ type configController struct {
 	failChanges bool
 	postStatus  int // answer to a post when it is not 0
 	posts       int
+	gpsStatus   int // answer to a GPS post when it is not 0
+	gpsPosts    int
 }
 
 func (c *configController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +42,13 @@ func (c *configController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply = map[string]any{"config": c.pending, "lastUpdated": "2026-01-01T00:00:00Z"}
 	case strings.HasSuffix(r.URL.Path, "/agent/config/changes"):
 		c.pending = false
+	case strings.HasSuffix(r.URL.Path, "/agent/config/gps"):
+		c.gpsPosts++
+		if c.gpsStatus != 0 {
+			http.Error(w, "refused", c.gpsStatus)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&c.config)
 	case strings.HasSuffix(r.URL.Path, "/agent/config") && r.Method == http.MethodGet:
 		reply = c.config
 	case strings.HasSuffix(r.URL.Path, "/agent/config"):

@@ -48,6 +48,9 @@ type FieldAgent struct {
 	wg           sync.WaitGroup
 	mu           sync.RWMutex
 
+	// gpsPosts is the position that the Controller has.
+	gpsPosts gpsPosts
+
 	// Callbacks for other modules (will be set by supervisor)
 	onMicroservicesUpdate func([]*models.Microservice) error
 	onRegistriesUpdate    func([]*models.Registry) error

@@ -14,14 +14,15 @@ Code: `internal/gps/`
 
 - Read coordinates from a serial GPS device, from IP geolocation, or from manual config
 - Expose `gpsStatus` on `edgelet system info` and on the Controller status post
-- Post latitude and longitude to the Controller when the stored coordinates change
+- Tell `fieldagent` about a new position, which sends it to the Controller
+- Keep the last position over a reload and a restart
 
 ## Dependencies
 
 | Depends on | Reason |
 |------------|--------|
 | `config` | GPS mode, manual coordinates, device path, scan frequency |
-| `fieldagent` | Posts latitude and longitude when the GPS callback runs |
+| `fieldagent` | Sends the position to the Controller, see [Controller sync](#controller-sync) |
 
 | Used by | Reason |
 |---------|--------|
@@ -33,8 +34,8 @@ Code: `internal/gps/`
 
 | Mode | Behavior |
 |------|----------|
-| `off` | No coordinate collection |
-| `manual` | Static `gpsCoordinates` from config. `POST /v1/system/gps` switches to this mode |
+| `off` | No coordinate collection. The last position stays, as in `manual` |
+| `manual` | Static `gpsCoordinates` from config or from the Controller. Without new coordinates, the last position stays when the mode is changed with `edgelet config`, the API or the Controller. After an edit of `config.yaml`, its `gpsCoordinates` count. `POST /v1/system/gps` switches to this mode |
 | `dynamic` | Serial NMEA device (`gpsDevice`). IP geolocation runs only when that device cannot be read |
 | `auto` | IP geolocation only |
 
@@ -63,7 +64,22 @@ After an error, and when the device is missing at the start, Edgelet opens the d
 
 The first position after the device was opened is stored at once. It does not wait for the next scan.
 
-The Controller GPS post (`config/gps`) runs only when that five-decimal string changes. The first position after a start counts as a change. Nothing is posted while the Controller is not connected. A repeated fix at the same rounded position does not post again. The status post still carries `gpsStatus` on its normal interval.
+## Controller sync
+
+Code: `internal/fieldagent/gps_position.go`
+
+`GET /v1/system/gps` always has the newest position. The Controller gets it with `PATCH config/gps`. Edgelet remembers the last position that the Controller accepted, and sends a new one:
+
+- at the first position after a start, or as another agent
+- after a movement of at least 10 meters, so the small differences of a receiver that stands still are not sent
+- at the latest one hour after the last post, when the position is different
+- at every change in the modes `manual` and `off`
+
+The check runs after each new position and after each poll for changes. A post that fails, or a position that is found while the Controller is not connected, is sent at a later poll. Nothing is sent while a config change from the Controller waits, so a position that was set there is not replaced. Coordinates `0,0` are the default and count as a position only in the mode `manual`.
+
+In the other direction, `latitude` and `longitude` from the Controller become `gpsCoordinates` when the mode is `manual` or `off` and the position was changed there. `0,0` from the Controller means that no position is set. In `auto` and `dynamic` the node does not use them, and replaces a different position on the Controller with its own.
+
+The status post carries `gpsStatus` on its normal interval.
 
 ## Lifecycle
 
@@ -75,19 +91,21 @@ Each set of GPS settings has a session: one goroutine that finds the position, a
 
 `Start()` starts a session and returns. It does not wait for the network or the receiver.
 
+In `auto` and `dynamic`, the last position comes from `gps-position.json` in `diskDirectory`, so it is known before the first lookup or fix. `gpsStatus` shows whether there is a new one. Edgelet writes this file at most every 5 minutes, and when it stops.
+
 ### Config update
 
-With the same GPS settings, the session goes on, the receiver stays open, and the position is found and stored again, because a reload replaces `gpsCoordinates` with the value in `config.yaml`. With other GPS settings, the old session ends, its device is closed, and a new session starts.
+With the same GPS settings, the session goes on, the receiver stays open, and the position is found again. In `auto` and `dynamic` the position stays over a reload; `gpsCoordinates` in `config.yaml` counts only until the first position is found. With other GPS settings, the old session ends, its device is closed, and a new session starts.
 
 ### Stop
 
-End the session and close the device.
+End the session, close the device and save the position.
 
 ## Configuration
 
 GPS settings live in config profiles and in Controller-pushed fog config. Keys: `gpsMode`, `gpsDevice`, `gpsScanFrequency`, `gpsCoordinates`. See [Edgelet configuration reference](../config.md).
 
-The supervisor registers `SetGPSConfigCallback`. That callback posts coordinates; it does not run on every config reload. A reload calls `InstanceConfigUpdated`, see [Config update](#config-update).
+The supervisor registers `SetGPSConfigCallback`. That callback runs after a new position; it does not run on every config reload. A reload calls `InstanceConfigUpdated`, see [Config update](#config-update).
 
 ## Module status
 
@@ -115,7 +133,7 @@ A change into `NO_FIX` logs `GPS no fix; keeping last coordinates`. A later vali
 | `GET /v1/system/gps` | Current `lat` and `lon` |
 | `POST /v1/system/gps` | Body `lat` and `lon`. Sets mode to `manual` and persists `gpsCoordinates` |
 
-Controller sync is `PATCH config/gps` with `latitude` and `longitude`, and `gpsStatus` on the status post.
+[Controller sync](#controller-sync) is `PATCH config/gps` with `latitude` and `longitude`, and `gpsStatus` on the status post.
 
 ## Observability
 
@@ -136,7 +154,8 @@ Controller sync is `PATCH config/gps` with `latitude` and `longitude`, and `gpsS
 
 | File | Role |
 |------|------|
-| `manager.go` | Sessions, status, Controller post gate |
+| `manager.go` | Sessions, status |
+| `position_file.go` | Last position for the next start |
 | `device.go` | Background reader of the receiver, reconnect |
 | `port_unix.go` | Opens the device |
 | `web.go` | IP geolocation |

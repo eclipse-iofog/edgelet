@@ -18,6 +18,7 @@ There is no backup command in the CLI or the EdgeletAPI. You stop the services a
 | Default directory | `/var/lib/edgelet/` |
 | Database file | `{diskDirectory}/edgelet.db` |
 | WAL sidecars | `{diskDirectory}/edgelet.db-wal`, `{diskDirectory}/edgelet.db-shm` (when WAL journal is active) |
+| Last GPS position | `{diskDirectory}/gps-position.json`. It needs no backup. |
 
 Resolve the path on a running node:
 

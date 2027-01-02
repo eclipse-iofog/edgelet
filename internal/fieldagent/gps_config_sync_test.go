@@ -13,9 +13,10 @@ import (
 	"github.com/eclipse-iofog/edgelet/internal/models"
 )
 
-func TestPostGPSConfig_SendsConfigGPSPayload(t *testing.T) {
+func TestSyncGPSPosition_SendsConfigGPSPayload(t *testing.T) {
 	cfg := config.GetInstance()
 	cfg.IOFogUUID = "agent-1"
+	cfg.GPSMode = "manual"
 	cfg.GPSCoordinates = "41.01510,28.97950"
 
 	var requestCount int32
@@ -23,6 +24,10 @@ func TestPostGPSConfig_SendsConfigGPSPayload(t *testing.T) {
 	var longitude float64
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/agent/config/changes" {
+			_, _ = w.Write([]byte(`{"config":false}`))
+			return
+		}
 		if r.Method != http.MethodPatch {
 			t.Fatalf("expected PATCH method, got %s", r.Method)
 		}
@@ -57,8 +62,8 @@ func TestPostGPSConfig_SendsConfigGPSPayload(t *testing.T) {
 	fa.state.SetControllerStatus(models.ControllerStatusOK)
 	fa.state.SetControllerVerified(true)
 
-	if err := fa.postGPSConfig(); err != nil {
-		t.Fatalf("postGPSConfig returned error: %v", err)
+	if err := fa.syncGPSPosition(); err != nil {
+		t.Fatalf("syncGPSPosition returned error: %v", err)
 	}
 
 	if got := atomic.LoadInt32(&requestCount); got != 1 {
@@ -69,9 +74,10 @@ func TestPostGPSConfig_SendsConfigGPSPayload(t *testing.T) {
 	}
 }
 
-func TestPostGPSConfig_SkipsInvalidCoordinates(t *testing.T) {
+func TestSyncGPSPosition_SkipsInvalidCoordinates(t *testing.T) {
 	cfg := config.GetInstance()
 	cfg.IOFogUUID = "agent-1"
+	cfg.GPSMode = "manual"
 	cfg.GPSCoordinates = "invalid"
 
 	var requestCount int32
@@ -96,7 +102,7 @@ func TestPostGPSConfig_SkipsInvalidCoordinates(t *testing.T) {
 	fa.state.SetControllerStatus(models.ControllerStatusOK)
 	fa.state.SetControllerVerified(true)
 
-	if err := fa.postGPSConfig(); err != nil {
+	if err := fa.syncGPSPosition(); err != nil {
 		t.Fatalf("expected nil error for invalid coordinates skip, got %v", err)
 	}
 	if got := atomic.LoadInt32(&requestCount); got != 0 {
@@ -104,9 +110,10 @@ func TestPostGPSConfig_SkipsInvalidCoordinates(t *testing.T) {
 	}
 }
 
-func TestInstanceGPSConfigUpdated_InvokesPostGPSConfig(t *testing.T) {
+func TestInstanceGPSConfigUpdated_SendsPosition(t *testing.T) {
 	cfg := config.GetInstance()
 	cfg.IOFogUUID = "agent-1"
+	cfg.GPSMode = "manual"
 	cfg.GPSCoordinates = "10.00000,20.00000"
 
 	var requestCount int32
