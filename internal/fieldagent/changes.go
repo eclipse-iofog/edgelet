@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -467,6 +466,9 @@ func (fa *FieldAgent) getFogConfig() error {
 
 	// Apply only keys that differ from local config (controller sends full snapshot).
 	cfg := config.GetInstance()
+	if coordinates, ok := fa.takeControllerPosition(configs); ok {
+		configMap["gpsc"] = coordinates
+	}
 	changedMap := cfg.FilterChangedConfigKeys(configMap)
 	if len(changedMap) > 0 {
 		logging.LogDebug(moduleName, fmt.Sprintf("Applying config changes: %+v", changedMap))
@@ -554,21 +556,6 @@ func (fa *FieldAgent) postFogConfig() error {
 
 	cfg := config.GetInstance()
 
-	// Parse GPS coordinates
-	latitude := 0.0
-	longitude := 0.0
-	if coordinates := cfg.GetGPSCoordinates(); coordinates != "" {
-		coords := strings.Split(coordinates, ",")
-		if len(coords) == 2 {
-			if lat, err := strconv.ParseFloat(strings.TrimSpace(coords[0]), 64); err == nil {
-				latitude = lat
-			}
-			if lon, err := strconv.ParseFloat(strings.TrimSpace(coords[1]), 64); err == nil {
-				longitude = lon
-			}
-		}
-	}
-
 	// Get network interface name
 	networkInterfaceName := cfg.NetworkInterface
 	if networkInterfaceName == "" {
@@ -593,12 +580,19 @@ func (fa *FieldAgent) postFogConfig() error {
 		"gpsDevice":              cfg.GPSDevice,
 		"gpsScanFrequency":       cfg.GPSScanFrequency,
 		"gpsMode":                strings.ToLower(cfg.GPSMode),
-		"latitude":               latitude,
-		"longitude":              longitude,
 		"logLevel":               strings.ToUpper(cfg.LogLevel),
 		"availableDiskThreshold": cfg.AvailableDiskThreshold,
 		"pruningFrequency":       cfg.PruningFrequency,
 		"upgradeScanFrequency":   cfg.UpgradeScanFrequency,
+	}
+
+	fa.gpsPosts.mu.Lock()
+	defer fa.gpsPosts.mu.Unlock()
+	uuid, _ := cfg.NodeIdentity()
+	position, _, hasPosition := currentGPSPosition(cfg)
+	if hasPosition {
+		configData["latitude"] = position.latitude
+		configData["longitude"] = position.longitude
 	}
 
 	// Post config using PATCH method
@@ -609,85 +603,9 @@ func (fa *FieldAgent) postFogConfig() error {
 	}
 
 	fa.postLocalConfigFirst.Store(false)
+	if hasPosition {
+		fa.gpsPosts.setLocked(uuid, position)
+	}
 	logging.LogInfo(moduleName, "Fog config posted to controller successfully")
 	return nil
-}
-
-// InstanceGPSConfigUpdated sends dedicated GPS config updates to the controller.
-func (fa *FieldAgent) InstanceGPSConfigUpdated() error {
-	logging.LogDebug(moduleName, "Start ioFog GPS configuration update")
-	if err := fa.postGPSConfig(); err != nil {
-		logging.LogError(moduleName, "Error posting updated GPS config", err)
-		return err
-	}
-	logging.LogDebug(moduleName, "Finished ioFog GPS configuration update")
-	return nil
-}
-
-// postGPSConfig posts dedicated GPS coordinates to controller.
-func (fa *FieldAgent) postGPSConfig() error {
-	logging.LogDebug(moduleName, "Post ioFog GPS config")
-
-	// Check if provisioned and connected
-	if fa.NotProvisioned() || !fa.IsControllerConnected(false) {
-		logging.LogDebug(moduleName, "Skipping postGPSConfig: not provisioned or not connected")
-		return nil
-	}
-
-	latitude, longitude, ok := parseGPSCoordinates(config.GetInstance().GetGPSCoordinates())
-	if !ok {
-		logging.LogWarn(moduleName, "Skipping postGPSConfig due to invalid or empty gpsCoordinates")
-		return nil
-	}
-
-	body := map[string]any{
-		"latitude":  latitude,
-		"longitude": longitude,
-	}
-
-	// Use context from FieldAgent (daemon mode) or create new one (CLI mode).
-	var ctx context.Context
-	var cancel context.CancelFunc
-	if fa.ctx != nil {
-		ctx, cancel = context.WithTimeout(fa.ctx, 30*time.Second)
-	} else {
-		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	}
-	defer cancel()
-
-	client := fa.getAPIClient()
-	if client == nil {
-		return errors.New("api client is not initialized")
-	}
-	_, err := client.Request(ctx, "config/gps", PATCH, nil, body)
-	if err != nil {
-		logging.LogError(moduleName, "Failed to post GPS config to controller", err)
-		return err
-	}
-
-	logging.LogInfo(moduleName, "GPS config posted to controller successfully")
-	return nil
-}
-
-func parseGPSCoordinates(raw string) (float64, float64, bool) {
-	coords := strings.TrimSpace(raw)
-	if coords == "" {
-		return 0, 0, false
-	}
-
-	parts := strings.Split(coords, ",")
-	if len(parts) != 2 {
-		return 0, 0, false
-	}
-
-	lat, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-	if err != nil {
-		return 0, 0, false
-	}
-	lon, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-	if err != nil {
-		return 0, 0, false
-	}
-
-	return lat, lon, true
 }

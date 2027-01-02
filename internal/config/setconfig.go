@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -318,6 +319,12 @@ func (c *Config) setConfigField(fieldName, value, _ string) error {
 		if err := c.setYamlProperty("gpsMode", normalized); err != nil {
 			logging.LogWarn(setConfigModuleName, fmt.Sprintf("Failed to persist config property: %v", err))
 		}
+		// From now on the coordinates come from the file, so it needs the last position.
+		if coordinates, err := normalizeGPSCoordinates(c.GPSCoordinates); err == nil && (normalized == "manual" || normalized == "off") {
+			if err := c.setYamlProperty("gpsCoordinates", coordinates); err != nil {
+				logging.LogWarn(setConfigModuleName, fmt.Sprintf("Failed to persist config property: %v", err))
+			}
+		}
 
 	case "gpsCoordinates":
 		normalized, err := normalizeGPSCoordinates(value)
@@ -535,10 +542,10 @@ func normalizeGPSCoordinates(value string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid longitude: %w", err)
 	}
-	if lat < -90 || lat > 90 {
+	if math.IsNaN(lat) || lat < -90 || lat > 90 {
 		return "", errors.New("latitude must be between -90 and 90")
 	}
-	if lon < -180 || lon > 180 {
+	if math.IsNaN(lon) || lon < -180 || lon > 180 {
 		return "", errors.New("longitude must be between -180 and 180")
 	}
 

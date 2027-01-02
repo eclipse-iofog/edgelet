@@ -68,11 +68,11 @@ sequenceDiagram
 | First provisioning | Edgelet posts its local config to the Controller (`PATCH /api/v3/agent/config`), whatever the `config` change flag says. The Controller does not know the values of this node yet, such as its engine URL. Provisioning after a deprovision counts as the first one. |
 | Start, local change, provisioning as the same agent without a deprovision | Edgelet reads the change flags (`GET /api/v3/agent/config/changes`). Without a `config` flag it posts its local config. With the flag it does not post, and applies the Controller config at the next poll. |
 | Poll, also the first one after a start | On `config` change flag: `GET /api/v3/agent/config`, map Controller JSON keys to local short codes, apply only changed values (`FilterChangedConfigKeys`), persist YAML, reload modules. |
-| GPS coordinates | Local updates can also `PATCH /api/v3/agent/config/gps` with latitude/longitude (derived from `gpsCoordinates` when posting full config). |
+| GPS position | Edgelet sends a new position with `PATCH /api/v3/agent/config/gps`, and tries again at the next poll when that fails. See [GPS module](modules/gps.md#controller-sync). |
 
 Pull (Controller → Edgelet): keys Edgelet understands when present on `GET config`:
 
-`diskLimit`, `diskDirectory`, `memoryLimit`, `cpuLimit`, `controllerUrl`, `controllerCert`, `containerEngineUrl`, `containerEngine`, `networkInterface`, `logLimit`, `logDirectory`, `logFileCount`, `logLevel`, `statusFrequency`, `changeFrequency`, `watchdogEnabled`, `edgeGuardFrequency`, `gpsMode`, `gpsDevice`, `gpsScanFrequency`, `arch`, `secureMode`, `pruningFrequency`, `availableDiskThreshold`, `upgradeScanFrequency`, `devMode`, `timeZone`.
+`diskLimit`, `diskDirectory`, `memoryLimit`, `cpuLimit`, `controllerUrl`, `controllerCert`, `containerEngineUrl`, `containerEngine`, `networkInterface`, `logLimit`, `logDirectory`, `logFileCount`, `logLevel`, `statusFrequency`, `changeFrequency`, `watchdogEnabled`, `edgeGuardFrequency`, `gpsMode`, `gpsDevice`, `gpsScanFrequency`, `latitude` and `longitude` (only with `gpsMode` `manual` or `off`), `arch`, `secureMode`, `pruningFrequency`, `availableDiskThreshold`, `upgradeScanFrequency`, `devMode`, `timeZone`.
 
 Push (Edgelet → Controller): subset sent on `PATCH /api/v3/agent/config` (`postFogConfig`):
 
@@ -164,9 +164,9 @@ Columns:
 | `gpsMode` | `--gps-mode` / `gpsMode` | Yes | Yes | `auto` | `auto`, `dynamic`, `manual`, `off`. |
 | `gpsDevice` | `--gps-device` / `gpsDevice` | Yes | Yes | `/dev/ttyUSB0` | Serial device for dynamic GPS. On a node with several USB serial devices, give the receiver a fixed name with a udev rule. |
 | `gpsScanFrequency` | `--gps-scan-frequency` / `gpsScanFrequency` | Yes | Yes | `60` | Scan interval (seconds). With `0`, a GPS device is not read. |
-| `gpsCoordinates` | `--gps-coordinates` / `gpsCoordinates` | No* | Yes† | `0,0` | `lat,lon` string. `POST /v1/system/gps` sets manual coordinates and persists here. †Push sends `latitude`/`longitude` fields, not the raw string. |
+| `gpsCoordinates` | `--gps-coordinates` / `gpsCoordinates` | Yes* | Yes* | `0,0` | `lat,lon` string, for `manual` mode. `POST /v1/system/gps` sets manual coordinates and persists here. In `auto` and `dynamic` mode, Edgelet uses the position that it finds and doesn't write it here. |
 
-\*Controller config JSON may expose latitude/longitude separately on GET; Edgelet maps GPS-related pull keys listed above.
+\*As `latitude` and `longitude`. Edgelet takes them from the Controller only in the modes `manual` and `off`, and doesn't send `0,0` except in `manual` mode.
 
 ### Container security
 
